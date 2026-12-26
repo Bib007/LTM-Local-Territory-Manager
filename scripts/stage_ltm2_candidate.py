@@ -13,6 +13,7 @@ TOP = ("LICENSE", "scripts/start_ltm2_fixture.py", "docs/ltm2/first-fixture.md",
        "docs/ltm2/E67-mobile-check.md", "docs/ltm2/E69-local-proposal.md",
        "docs/ltm2/E69-local-statistics.md", "docs/ltm2/publisher-local-candidate.md",
        "portal/requirements.txt", "portal/package.json")
+CI_FIXTURE_FILES = ("haos_ci_fixture_service.py", "haos_pair_stdio.py", "haos_supervisor_first_offer.py")
 V2_EXTRA = ("scripts/ltm2_fictional_desktop_store.py", "scripts/ltm2_fictional_sync_witness.py",
             "scripts/ltm2_fictional_desktop_receipt.py", "scripts/ltm2_haos_private_runtime_probe.py",
             "scripts/ltm2_haos_private_browser_login.py",
@@ -24,6 +25,10 @@ V2_EXTRA = ("scripts/ltm2_fictional_desktop_store.py", "scripts/ltm2_fictional_s
             "scripts/ltm2_v2_fictional_seed.py", "scripts/ltm2_v2_fictional_workspace.py",
             "scripts/ltm2_v2_loopback.py", "scripts/preflight_ltm2_private_https.py",
             "scripts/ltm2_v2_fictional_certificates.py", "scripts/ltm2_v2_fictional_chromium.py",
+            "scripts/ltm2_fictional_pair_marker.py", "scripts/ltm2_fictional_a05_exchange.py",
+            "scripts/g41-fictional-marker/fixture-bridge.mjs", "scripts/g41-fictional-marker/marker.mjs",
+            "scripts/g41-fictional-marker/worker.mjs", "scripts/g41-fictional-marker/package.json",
+            "scripts/g41-fictional-marker/package-lock.json",
             "docs/ltm2/private-v2-runner.md")
 DIRECTORIES = ("distrikt/app", "distrikt/templates", "distrikt/translations",
                "portal/frontend", "portal/migrations", "shared/contracts")

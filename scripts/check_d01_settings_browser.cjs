@@ -32,6 +32,66 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   }
   const restricted=await browser.newContext();await restricted.addCookies([fixture.restricted]);await restricted.route('**/*',r=>new URL(r.request().url()).origin===fixture.origin?r.continue():r.abort());const rp=await restricted.newPage();await rp.goto(fixture.origin);await rp.waitForFunction(()=>typeof state!=='undefined'&&state);assert.equal(await rp.locator('#nav [data-welcome=open]').count(),0);await rp.evaluate(()=>Navigation.go('2:2'));assert.equal(await rp.locator('[data-work=settings-tab][data-value=general]').count(),0);assert.equal(await rp.locator('[data-work=settings-tab][data-value=connections]').count(),1);await restricted.close();
   const reader=await browser.newContext();await reader.addCookies([fixture.reader]);await reader.route('**/*',r=>new URL(r.request().url()).origin===fixture.origin?r.continue():r.abort());const rpage=await reader.newPage();await rpage.goto(fixture.origin);await rpage.waitForFunction(()=>typeof state!=='undefined'&&state);await rpage.evaluate(()=>Navigation.go('1:0'));await rpage.locator('[data-split-suggestions=open]').click();assert.equal(await rpage.locator('[data-split-suggestions=save-limit]').count(),0);await reader.close();
+  // Check the actual settings entry and form with a disposable HAOS-like
+  // response. No email delivery, version witness or real addresses are used.
+  const beta=await browser.newContext({viewport:{width:390,height:900}});
+  await beta.addCookies([fixture.admin]);
+  await beta.addInitScript(()=>localStorage.setItem('ltm-language','en'));
+  await beta.route('**/*',r=>new URL(r.request().url()).origin===fixture.origin?r.continue():r.abort());
+  await beta.route('**/api/state',async route=>{
+   const response=await route.fetch(), data=await response.json();
+   data.haos_deployment_state='configured';
+   data.settings.portal_setup={state:'setup',origin:'https://betaportal.localterritorymanager.com',can_preview_publisher:true};
+   data.publishers=[...data.publishers,{id:'test-invite',name:'TEST-Publisher',group:'TEST-PORTAL'}];
+   await route.fulfill({response,json:data});
+  });
+  const mail='approved@example.test', permit='reviewed-fictional-permit', code='a'.repeat(64);
+  await beta.route('**/api/portal/publisher-preview',route=>{
+   assert.deepEqual(route.request().postDataJSON(),{publisher_id:'test-invite'});
+   return route.fulfill({json:{status:'preview_only',name:'TEST-Publisher',group:'TEST-PORTAL',
+    confirmation:permit,delivery:true,mail_recipients:[mail],access_action:true,access_stage:'unapproved'}});
+  });
+  let sends=0;
+  await beta.route('**/api/portal/publisher-confirm',route=>{
+   sends++;
+   assert.deepEqual(route.request().postDataJSON(),{confirmation:permit,recipient:mail});
+   return route.fulfill({json:{status:'mail_accepted',code,expires_at:Math.floor(Date.now()/1000)+360}});
+  });
+  const portal=await beta.newPage();await portal.goto(fixture.origin);
+  await portal.waitForFunction(()=>typeof state!=='undefined'&&state);
+  await portal.evaluate(()=>Navigation.go('2:2'));
+  await portal.locator('[data-work=settings-tab][data-value=portal]').click();
+  await portal.locator('#settings-portal-page').waitFor();
+  assert.equal(await portal.getByRole('heading',{name:'Invitations',exact:true}).count(),0);
+  await portal.locator('.mobileMenu').click();
+  await portal.locator('#nav [data-navigation="2:3"]').click();
+  await portal.getByRole('heading',{name:'Invitations',exact:true}).waitFor();
+  await portal.getByLabel('Publisher for Portal').selectOption('test-invite');
+  await portal.getByRole('button',{name:'Review selection',exact:true}).click();
+  const send=portal.getByRole('button',{name:'Send invitation by email',exact:true});
+  await send.click();
+  await portal.getByText('Choose the test email address to receive the invitation.',{exact:true}).waitFor();
+  assert.equal(sends,0);
+  await portal.getByLabel('Approved test email address').selectOption(mail);
+  const review = [];
+  portal.once('dialog', async dialog => {
+   review.push([dialog.type(),dialog.message()]);
+   await dialog.accept();
+  });
+  await send.click();
+  assert.equal(review[0]?.[0],'confirm');
+  assert.match(review[0][1],/approved@example\.test/);
+  await portal.getByText('The mail service accepted the invitation. Inbox delivery is not confirmed.',{exact:true}).waitFor();
+  assert.equal(sends,1);
+  const codeValue=portal.locator('#portalInviteCodeValue');
+  assert.equal(await codeValue.textContent(),'');
+  await portal.getByRole('button',{name:'Show one-time code',exact:true}).click();
+  assert.equal(await codeValue.textContent(),code);
+  await portal.getByRole('button',{name:'Hide one-time code',exact:true}).click();
+  assert.equal(await codeValue.textContent(),'');
+  assert.equal(await portal.getByRole('button',{name:'Enable Portal access',exact:true}).isVisible(),true);
+  assert.ok(await portal.locator('[data-portal-admin-page]').evaluate(panel=>panel.scrollWidth-panel.clientWidth)<=2);
+  await beta.close();
   console.log(`D01 ${process.env.LTM_BROWSER_ENGINE||'chromium'}: 9 tabs × 2 languages × 2 themes × 3 widths, setup reopening, saved settings and restricted account passed.`);
  }finally{await browser?.close();child.kill('SIGTERM');}
 })().catch(error=>{console.error(error);process.exitCode=1;});

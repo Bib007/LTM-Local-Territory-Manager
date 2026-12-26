@@ -4,7 +4,7 @@ The out-of-band witness exists ONLY in tests. It cannot provide G41 proof
 or activate the shipped D19 listener. No real data or network inside a TX.
 """
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 from dataclasses import replace
 import copy
 import json
@@ -62,7 +62,7 @@ def digest(value):
 class DurableAssignmentTests(d19.DesktopBindingTests):
     def setUp(self):
         lifecycle = self._testMethodName.startswith(("test_d24_", "test_d66_"))
-        self.ib_enabled = self._testMethodName.startswith(("test_d66_c65_", "test_d66_paired_v2_passkey_and_card_"))
+        self.ib_enabled = self._testMethodName.startswith(("test_d66_c65_", "test_d66_targeted_desktop", "test_d66_paired_v2_passkey_and_card_"))
         ib_updates = self._testMethodName.startswith(
             ("test_d66_c65_r2_", "test_d66_paired_v2_passkey_and_card_synthetic_ib_"))
         self.desktop_invite_fixture = self._testMethodName.startswith(
@@ -93,6 +93,9 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
             db.execute("BEGIN IMMEDIATE")
             admin = AccountAdministration(db,verify_desktop=lambda c,i,e: (
                 (i,e) == (self.binding.portal_id,self.binding.epoch_id) and (c.account_id,c.publisher_id) in self.accounts))
+            if self._testMethodName == "test_d66_targeted_desktop_joint_group_drain_current_role_journals":
+                self.transfer_target_group_id=uid()
+                db.execute("INSERT INTO groups VALUES (?,?)",(self.transfer_target_group_id,"TEST-SYD"))
             for account,publisher in self.accounts:
                 group = db.execute("SELECT group_id FROM publishers WHERE publisher_id=?",(publisher,)).fetchone()[0]
                 admin.apply(AccountCommand("create",account,publisher,0,1))
@@ -123,6 +126,11 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
                     publisher_ids[person_id] = publisher["publisher_id"]
                     if "group_role" in values:
                         directory_accounts[person_id] = (publisher["publisher_id"],self.accounts[1][0])
+            if self._testMethodName == "test_d66_targeted_desktop_joint_group_drain_current_role_journals":
+                with closing(sqlite3.connect(self.path)) as db:
+                    old,=db.execute("SELECT group_id FROM publishers WHERE publisher_id=?",(self.accounts[0][1],)).fetchone()
+                directory_groups = [(old,"TEST-NORD",120),(self.transfer_target_group_id,"TEST-SYD",120)]
+                person.update(group="TEST-NORD")
             self.publisher = store.mutate("publisher.save",person)["id"]
             store.mutate("loan.issue",{"card_id":self.physical,"publisher_id":self.publisher,
                                        "date":date.today().isoformat(),"initial":True})
@@ -130,8 +138,10 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
             self.ib_address = uid() if ib_updates else None
             guarded_cards = [(self.digital,"desktop"),(self.physical,"desktop")]
             self.digital_cards = [self.digital]
-            if self._testMethodName == "test_d24_r1_three_returns_shared_ack_lost_reply_and_restart":
-                for number in (2,3):
+            extra_cards = {"test_d24_r1_three_returns_shared_ack_lost_reply_and_restart":(2,3),
+                           "test_d66_targeted_desktop_second_witnessed_span":(2,)}
+            if self._testMethodName in extra_cards:
+                for number in extra_cards[self._testMethodName]:
                     local = store.mutate("card.save",dict(number="D21-D"+str(number),
                         name="TEST-D21-DIGITAL-"+str(number),temporary=True,kind="By"))["id"]
                     self.digital_cards.append(local)
@@ -142,6 +152,7 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
                 delivery=(self.pstream,hashlib.sha256(self.witness_key).hexdigest()),
                 inbound=lifecycle or self._testMethodName.startswith('test_d23_'),
                 contract_version=self.CONTRACT_VERSION,reconciliation=lifecycle,
+                targeted=self._testMethodName.startswith("test_d66_targeted_desktop"),
                 ib_front=static_pdf(b"BT /F1 14 Tf 30 40 Td (TEST-D66) Tj ET\n") if self.ib_enabled else None,
                 directory_groups=directory_groups,publisher_ids=publisher_ids,
                 ib_addresses=[(self.digital,self.ib_address,1,"TEST-D66 Address 1")] if ib_updates else (),
@@ -341,6 +352,1344 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
                 for operation in operations:
                     with self.assertRaises(AccessDenied):
                         operation()
+
+    @unittest.skipUnless(os.environ.get("LTM_G41_WORKERD")=="1","requires independent workerd witness")
+    def test_d66_targeted_desktop_joint_group_drain_current_role_journals(self):
+        """Exact local integrated test; not a mounted Supervisor or release run."""
+        from socket import socketpair
+        from time import monotonic
+        from uuid import UUID
+        from distrikt.app.haos_card_workspace import observe_joint_group_drain,retire_jointly_drained_old_scope,stage_reviewed_group_card_remap,read_reviewed_group_card_side_stage,write_reviewed_disabled_target_snapshot
+        from distrikt.app.store import Store as CardStore
+        from haos_publisher_approvals import DesktopPublisherApprovals
+        from haos_publisher_selection import select_publisher
+        from profile_accounts import ProfileAccounts
+        from store import Store
+        from portal import content_profile as p
+        from portal.assignment_inbox import _read_guard
+        from portal.beta_data_version import BetaDataVersion
+        from portal.haos_account_store import HAOSAccountStore
+        from portal.haos_account_version import (adopt_verified_group_retirement,portal_account_pointer,
+            stage_verified_group_target,transfer_recovery_invitation,complete_staged_transfer_registration,
+            read_staged_target_credential,accept_pending_target_remap,read_committed_group_side_plan)
+        from portal.haos_deployment import BETA_ORIGIN, HAOSDeployment
+        from portal.haos_directory_portal import (PortalDirectoryProjectionJournal,
+            initial_portal_directory_pointer, prepare_portal_directory)
+        from portal.haos_directory_receipts import (DesktopDirectoryReceipts,
+            initial_desktop_directory_pointer, prepare_desktop_directory_receipts)
+        from portal.haos_peer_registry import HAOSPortalPeerRegistry
+        from portal.haos_peer_transport import (GroupIntentQuery, GroupRetirementQuery, WitnessedGroupDrain, checked_group_side_agreement,
+            _answer_desktop_scope, _query_desktop_scope)
+        from portal.haos_version_gate import HAOSVersionGate, VersionPointer
+        from scripts.ltm2_fictional_pair_marker import _open_pair_marker_rpc, _pointer, open_pair_marker
+
+        account,publisher = self.accounts[0]
+        target_group_id=self.transfer_target_group_id
+        with closing(sqlite3.connect(self.path)) as db:
+            group,=db.execute("SELECT group_id FROM publishers WHERE publisher_id=?",(publisher,)).fetchone()
+        root=Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        droot,proot=(root/"desktop",root/"portal")
+        for folder in (droot,proot):
+            folder.mkdir(mode=0o700)
+        settings=HAOSDeployment(self.binding.desktop_id,"desktop",BETA_ORIGIN,"https://version.example.test")
+        settings.write_new(droot)
+        replace(settings,role="portal").write_new(proot)
+        self.enterContext(patch("portal.haos_pair_setup.DESKTOP",droot))
+        self.enterContext(patch("portal.haos_pair_setup.PORTAL",proot))
+        self.enterContext(patch("portal.haos_peer_registry.DEPLOYMENT_ROOT",proot))
+        (proot/"portal-peer").mkdir(mode=0o700)
+        registry=HAOSPortalPeerRegistry(admin_public_key=self.key.public_key())
+        # Bind this distinct V1 test slot to the IDs of our actual paired V2
+        # TLS fixture. Role-domain databases and all witness writes are real.
+        self.enterContext(patch.object(HAOSPortalPeerRegistry,"installation_identity",
+                                        return_value=(self.binding.portal_id,self.binding.epoch_id)))
+        paccount=HAOSAccountStore(registry)
+        paccount.initialize()
+        with paccount.open() as db:
+            create=AccountCommand("create",account,publisher,0,1)
+            enable=AccountCommand("snapshot",account,publisher,1,1,role="publisher",group_id=group,enabled=True)
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("INSERT INTO groups VALUES (?,?)",(group,"TEST-NORD"))
+            db.execute("INSERT INTO groups VALUES (?,?)",(target_group_id,"TEST-SYD"))
+            db.execute("INSERT INTO publishers VALUES (?,?,?)",(publisher,group,"TEST-HAOS Same"))
+            owner=AccountAdministration(db,verify_desktop=lambda c,i,e: c in (create,enable)
+                and (i,e)==(self.binding.portal_id,self.binding.epoch_id))
+            owner.apply(create)
+            owner.apply(enable)
+            db.execute("INSERT INTO b12_credentials VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                (b"fictional-existing-key",b"fixture-key",0,account,publisher,self.binding.portal_id,
+                 self.binding.epoch_id,1,BETA_ORIGIN,"betaportal.localterritorymanager.com","e"*64,0))
+            db.commit()
+        acct_pointer=portal_account_pointer(paccount)
+        journal=DesktopPublisherApprovals(droot)
+        journal.initialize()
+        ordinary=Store(droot.parent/"ltm-2.0-beta-fictional"/"workspace")
+        self.addCleanup(ordinary.close)
+        admins=ProfileAccounts(ordinary.root)
+        admins.bootstrap("Example","Fictional-admin-12345")
+        token=admins.login("Example","Fictional-admin-12345","test")
+        local=ordinary.mutate("publisher.save",{"name":"TEST-HAOS Same","group":"TEST-NORD"})["id"]
+        target_local=ordinary.mutate("publisher.save",{"name":"TEST-HAOS Target anchor","group":"TEST-SYD"})["id"]
+        with ordinary.transaction():
+            cfg=ordinary.require("settings","config")
+            ordinary.put("settings",dict(cfg,portal_opt_in=True,portal_browser_origin=BETA_ORIGIN))
+        prepare_desktop_directory_receipts(directory=droot/"directory-journal",binding=self.binding,approve_fictional=True)
+        prepare_portal_directory(proot/"directory-journal",self.binding,approve_fictional=True)
+        acct,dirs,cards=(root/"acct-witness",root/"dir-witness",root/"cards-witness")
+        for folder in (acct,dirs,cards):
+            folder.mkdir(mode=0o700)
+        independent=(droot,proot,self.root,self.folder)
+        acct_rpc=self.enterContext(_open_pair_marker_rpc(acct,independent_of=independent))
+        dir_rpc=self.enterContext(_open_pair_marker_rpc(dirs,independent_of=independent))
+        marker=self.enterContext(open_pair_marker(cards,independent_of=independent))
+        def initial_pair(rpc, desktop, portal):
+            self.assertTrue(rpc({"op":"provision","pair":{
+                "desktop":desktop.request_value(),"portal":portal.request_value()}}))
+        initial_pair(acct_rpc,journal.pointer(),acct_pointer)
+        ddir=initial_desktop_directory_pointer(droot/"directory-journal",self.binding)
+        pdir=initial_portal_directory_pointer(proot/"directory-journal",self.binding)
+        initial_pair(dir_rpc,ddir,pdir)
+        transport={"account":acct_rpc,"directory":dir_rpc}
+        self.enterContext(patch.object(BetaDataVersion,"__call__",lambda client, msg:transport[client.channel](msg)))
+        def gate(role,channel):
+            return HAOSVersionGate(replace(settings,role=role),BetaDataVersion(settings.data_version_origin,role,
+                                                                               "a"*43,channel=channel))
+        def until():
+            return monotonic()+18
+
+        acct_gate=gate("desktop","account")
+        opts=dict(gate=acct_gate,read_portal=lambda:acct_pointer,deadline=until())
+        selection=select_publisher(ordinary,admins,token,settings,{"publisher_id":local})
+        self.assertTrue(selection.fictional_workspace)
+        with patch("haos_publisher_approvals.uuid4",side_effect=[UUID(account),UUID(publisher),UUID(group)]):
+            journal.approve_guarded(ordinary,admins,token,expected=selection,**opts)
+        journal.record_portal_access(ordinary,admins,token,expected=selection,enable=True,**opts)
+        anchor_selection=select_publisher(ordinary,admins,token,settings,{"publisher_id":target_local})
+        with patch("haos_publisher_approvals.uuid4",side_effect=[UUID(uid()),UUID(uid()),UUID(target_group_id)]):
+            journal.approve_guarded(ordinary,admins,token,expected=anchor_selection,**opts)
+        journal.record_portal_access(ordinary,admins,token,expected=anchor_selection,enable=True,**opts)
+        from threading import Lock
+        from haos_publisher_selection import guarded_group_intent
+
+        fields=dict(publisher_id=local,target_group="TEST-SYD")
+        route_lock=Lock()
+        with patch.object(HAOSVersionGate,"load",return_value=acct_gate), patch(
+            "portal.haos_peer_transport.read_verified_portal_pointer",side_effect=lambda:portal_account_pointer(paccount)):
+            with self.assertRaises(PermissionError):
+                guarded_group_intent(journal,ordinary,admins,"invalid-profile",fields,lock=route_lock)
+            preview=guarded_group_intent(journal,ordinary,admins,token,fields,lock=route_lock)
+            self.assertEqual(preview["status"],"review_only")
+            review={k:v for k,v in preview.items() if k!="status"}
+            self.assertEqual(guarded_group_intent(journal,ordinary,admins,token,dict(fields,review=review),
+                                                  lock=route_lock)["status"],"intent_recorded")
+        desktop_pointer=journal.pointer()
+        pair=replace(self.binding,contract_version="1.0.0")
+        query=GroupIntentQuery(publisher,group,1,"TEST-SYD")
+
+        def paired(inquiry):
+            client,desktop=socketpair()
+            deadline=until()
+            accepted=[]
+            def answer():
+                with desktop:
+                    return _answer_desktop_scope(desktop,authorize=lambda:pair,journal=journal,store=ordinary,
+                        binding=pair,gate=acct_gate,current=desktop_pointer,portal=acct_pointer,deadline=deadline)
+            with ThreadPoolExecutor(max_workers=1) as pool,client:
+                result=pool.submit(answer)
+                _query_desktop_scope(client,(account,accepted.append,inquiry),authorize=lambda:pair,
+                    portal_pointer=lambda:portal_account_pointer(paccount),current=acct_pointer,peer=desktop_pointer,
+                    identity=(pair.portal_id,pair.epoch_id),deadline=deadline)
+                received=result.result(timeout=5)
+            return accepted[0],received
+
+        from socket import socket, create_connection
+        from portal.haos_access_scope_broker import HAOSAccessScopeBroker
+        from portal.haos_account_runtime import open_haos_account_runtime
+        from portal.haos_login_keys import initialize_keys
+        from portal.haos_peer_transport import ReviewedGroupWake,_send_scope_frame,_read_scope_frame
+
+        initialize_keys(paccount)
+        broker=HAOSAccessScopeBroker()
+        with open_haos_account_runtime(paccount,gate("portal","account"),read_desktop=journal.pointer,
+            verify_desktop_decision=lambda *_:False,freshness_for=lambda *_:None,scope_broker=broker,
+            _reviewed_transfer_browser=True) as runtime:
+            wake=ReviewedGroupWake(account,query,review["desktop_revision"]+1)
+            for _ in range(2):  # The exact replay revalidates, never changes account or grant.
+                deadline=until()
+                with socket() as listener:
+                    listener.bind(("127.0.0.1",0));listener.listen(1)
+                    with create_connection(listener.getsockname()) as client,listener.accept()[0] as owner:
+                        _send_scope_frame(client,wake.body(),deadline)
+                        received=ReviewedGroupWake.parse(_read_scope_frame(owner,deadline))
+                        with self.assertRaises(AccessDenied):
+                            runtime._schedule_group_intent_wake(received,
+                                replace(acct_pointer,revision=acct_pointer.revision+1),desktop_pointer,deadline)
+                        runtime._schedule_group_intent_wake(received,acct_pointer,desktop_pointer,deadline)
+                    with create_connection(listener.getsockname()) as desktop,listener.accept()[0] as portal:
+                        with ThreadPoolExecutor(max_workers=1) as pool:
+                            answer=pool.submit(_answer_desktop_scope,desktop,authorize=lambda:pair,journal=journal,
+                                store=ordinary,binding=pair,gate=acct_gate,current=desktop_pointer,portal=acct_pointer,
+                                deadline=deadline,expected_wake=wake)
+                            with broker.claim() as task:
+                                _query_desktop_scope(portal,task,authorize=lambda:pair,portal_pointer=broker.claimed_pointer,
+                                    current=acct_pointer,peer=desktop_pointer,identity=(pair.portal_id,pair.epoch_id),deadline=deadline)
+                            answer.result(timeout=4)
+                observed=runtime._wake_job.result(timeout=4)
+                self.assertEqual(observed.query,query)
+                self.assertEqual(observed.committed_revision,wake.intent_revision)
+                self.assertEqual(runtime.pointer(),acct_pointer)
+        broker.close()
+
+        intent,_=paired(query)
+        scope=intent.scope
+        # Reopen that exact D20 working slot as the qualified worker Store.
+        self.store.close()
+        from distrikt.app.haos_card_workspace import desktop_v2_contract_root
+        card_store=CardStore.__new__(CardStore)
+        card_store._initialize(self.root)
+        card_store._open_sealed_d20(desktop_v2_contract_root(),None)
+        self.store=card_store
+        outbox=card_store._desktop_outbox
+        portal_snapshot=_read_guard(self.inbox.guard)
+        marker.provision(outbox.verify(),portal_snapshot)
+        outbox._fixture_marker=marker.participant("desktop")
+        self.inbox=SyntheticInbox(self.path,self.registry,self.binding,self.credential,self.dstream,self.pstream,
+            witness_key=self.witness_key,tls=self.tls,synthetic_ib_enabled=self.ib_enabled,
+            fixture_marker=marker.participant("portal"))
+        def authorize():
+            self.assertEqual(self.registry.transport_binding(self.server,local_pin=self.binding.portal_pin,
+                                                             binding=self.binding),self.credential)
+            return self.binding
+        card_store._haos_card_exchange=(self.server,self.desktop,self.credential,authorize,None,marker)
+        portal_dir=PortalDirectoryProjectionJournal(gate=gate("portal","directory"),binding=self.binding,
+            read_desktop=lambda:ddir,authorize=authorize,deadline=until())
+        anchor={"account_id":account,"publisher_id":publisher,"epoch_id":pair.epoch_id,
+                "auth_revision":1,"card_number":"TEST-71"}
+        case=uid()
+        raw=p.canonical(dict(anchor=anchor,case_id=case,request_id=case,operation_id=uid(),
+                             payload_sha256="e"*64,new_date="2026-12-02"))
+        accepted=portal_dir.fictional_ib_case(anchor,guard=lambda:anchor,submission=raw,prove_commit=lambda value:value==raw)
+        self.assertEqual(accepted["status"],"pending_admin")
+        fence_broker=HAOSAccessScopeBroker()
+        with open_haos_account_runtime(paccount,gate("portal","account"),read_desktop=journal.pointer,
+            verify_desktop_decision=lambda *_:False,freshness_for=lambda *_:None,scope_broker=fence_broker,
+            _reviewed_transfer_browser=True) as runtime, patch("portal.haos_ib_anchor.normal_ib_journal",return_value=portal_dir):
+            deadline=until()
+            runtime._schedule_group_ib_fence(wake,acct_pointer,desktop_pointer,deadline)
+            with socket() as listener:
+                listener.bind(("127.0.0.1",0));listener.listen(1)
+                with create_connection(listener.getsockname()) as desktop,listener.accept()[0] as portal:
+                    with ThreadPoolExecutor(max_workers=1) as pool:
+                        answer=pool.submit(_answer_desktop_scope,desktop,authorize=lambda:pair,journal=journal,
+                            store=ordinary,binding=pair,gate=acct_gate,current=desktop_pointer,portal=acct_pointer,
+                            deadline=deadline,expected_wake=wake)
+                        with fence_broker.claim() as task:
+                            _query_desktop_scope(portal,task,authorize=lambda:pair,portal_pointer=fence_broker.claimed_pointer,
+                                current=acct_pointer,peer=desktop_pointer,identity=(pair.portal_id,pair.epoch_id),deadline=deadline)
+                        answer.result(timeout=4)
+                    fence_receipt=runtime._group_ib_fence_receipt(task,acct_pointer,deadline)
+                    self.assertEqual(fence_receipt["status"],"pilot_ib_admission_fenced")
+                    self.assertEqual(portal_dir.staged_group_ib_obligations(scope,recheck=lambda:scope,intent=intent),
+                                     (VersionPointer("portal",**fence_receipt["directory_pointer"]),True))
+                    self.assertEqual(runtime.pointer(),acct_pointer)
+        fence_broker.close()
+        from portal.haos_card_delivery_transport import fence_and_read_reviewed_transfer_cards
+
+        with self.assertRaises(AccessDenied):
+            fence_and_read_reviewed_transfer_cards(self.inbox,connection=self.server,intent=intent,
+                                                   read_current=lambda:replace(scope,enabled=False),deadline=until())
+        pointer,pending=fence_and_read_reviewed_transfer_cards(self.inbox,connection=self.server,intent=intent,
+                                                             read_current=lambda:scope,deadline=until())
+        self.assertEqual(pending,{"cards_pending":False,"card_ib_pending":False})
+        self.assertEqual(VersionPointer("portal",**marker._pair["portal"]),pointer)
+        self.assertEqual(fence_and_read_reviewed_transfer_cards(self.inbox,connection=self.server,intent=intent,
+                         read_current=lambda:scope,deadline=until()),(pointer,pending))
+
+        def joint(source):
+            pp,pending=portal_dir.staged_group_ib_obligations(scope,recheck=lambda:scope,intent=intent)
+            mark,status=self.inbox._read_fenced_transfer_cards(connection=self.server,source=source,intent=intent,
+                                                              recheck=lambda:scope)
+            report=WitnessedGroupDrain(intent,pp,VersionPointer("portal",**_pointer("portal",mark)),
+                                       pending or status["card_ib_pending"],status["cards_pending"])
+            _, received=paired(report)
+            self.assertEqual(received,report)
+            desktop_dir=DesktopDirectoryReceipts(gate=gate("desktop","directory"),binding=self.binding,
+                read_pair=lambda:pp,recheck=authorize,deadline=until())
+            return observe_joint_group_drain(card_store,desktop_dir,ordinary,observation=received),received
+
+        source=self.witness()
+        blocked,blocked_receipt=joint(source)
+        from distrikt.app.haos_card_workspace import apply_reviewed_joined_group_drain
+
+        def owner_joined(observation, *, retire):
+            desktop_dir=DesktopDirectoryReceipts(gate=gate("desktop","directory"),binding=self.binding,
+                read_pair=lambda:observation.directory_pointer,recheck=authorize,deadline=until())
+            return apply_reviewed_joined_group_drain(card_store,desktop_dir,ordinary,admins,token,
+                local_publisher_id=local,observation=observation,account_gate=acct_gate,
+                read_portal=lambda:acct_pointer,authorize=authorize,deadline=until(),retire=retire)
+
+        self.assertEqual(owner_joined(blocked_receipt,retire=True),
+                         {"status":"old_group_obligations_pending","cards_pending":True,"ib_pending":True})
+        self.assertEqual(journal.pointer(),desktop_pointer)
+        self.assertTrue(blocked["cards_pending"])
+        self.assertTrue(blocked["ib_pending"])
+        local_loan,=[row["id"] for row in card_store.all("loans") if row["card_id"]==self.physical]
+        # Execute the exact Store loan command in its guarded transaction.
+        # Generic UI housekeeping attempts a separate no-op revision first.
+        with card_store.transaction():
+            card_store._mutate("loan.finish",{"id":local_loan,"date":date.today().isoformat(),"complete":False})
+
+        # Use the existing reviewed result paths for both sides' pending case.
+        pp,_=portal_dir.staged_group_ib_obligations(scope,recheck=lambda:scope,intent=intent)
+        desktop_dir=DesktopDirectoryReceipts(gate=gate("desktop","directory"),binding=self.binding,
+            read_pair=lambda:pp,recheck=authorize,deadline=until())
+        receipt=desktop_dir.receive_fictional_ib(raw,verify_active_anchor=lambda value:value==anchor)
+        self.assertTrue(desktop_dir.observe_old_group_ib_drain(intent)[2])
+        outcome=desktop_dir.receive_fictional_ib(raw,verify_active_anchor=lambda value:value==anchor,
+            decision={**receipt,"status":"rejected","actor":"TEST admin"})
+        ddir=desktop_dir.observe_old_group_ib_drain(intent)[0]
+        # Existing guarded directory projection available to the status adopter.
+        group_envelope="{}"
+        with portal_dir._open() as (db,observed):
+            portal_dir._write(db,observed,lambda:db.execute("INSERT INTO views VALUES (?,?,?,?,?,?)",
+                ("group.status.project",scope.group_id,1,group_envelope,ddir.digest,ddir.revision)))
+        portal_dir.adopt_fictional_ib_result(raw,outcome,scope,
+            reviewed_group_sha256=hashlib.sha256(group_envelope.encode()).hexdigest(),
+            verify_active_anchor=lambda value:value==anchor)
+        clear,receipt=joint(self.witness())
+        self.assertFalse(clear["cards_pending"])
+        self.assertFalse(clear["ib_pending"])
+        self.assertEqual(owner_joined(receipt,retire=False),
+            {"status":"portal_readiness_recorded"})
+        self.assertTrue(journal.read_portal_access(ordinary,account_id=account,**opts).enabled)
+        with self.assertRaises(AccessDenied):
+            owner_joined(receipt,retire=True) # A durable receipt is not a reusable authorization.
+        desktop_pointer=journal.pointer()
+        intent,_=paired(query)
+        scope=intent.scope
+        fresh,receipt=joint(self.witness())
+        self.assertEqual(owner_joined(receipt,retire=False),
+            {"status":"portal_readiness_recorded"})
+        self.assertEqual(journal.pointer(),desktop_pointer)
+        fences_before=portal_dir.staged_group_ib_obligations(scope,recheck=lambda:scope,intent=intent)
+        card_before=_read_guard(self.inbox.guard)
+        self.assertFalse(fresh["cards_pending"] or fresh["ib_pending"])
+        self.assertEqual(owner_joined(receipt,retire=True),{"status":"old_group_scope_retired"})
+        retired=journal.read_portal_access(ordinary,account_id=account,**opts)
+        self.assertEqual((retired.enabled,retired.account_id,retired.publisher_id,retired.group_id,retired.revision),
+                         (False,account,publisher,group,2))
+        self.assertEqual(ordinary.get("publishers",local)["group"],"TEST-NORD")
+        self.assertEqual(portal_account_pointer(paccount),acct_pointer)
+        self.assertEqual(_read_guard(self.inbox.guard),card_before)
+        self.assertEqual(portal_dir.staged_group_ib_obligations(scope,recheck=lambda:scope,intent=intent),fences_before)
+        with self.assertRaises(AccessDenied):
+            owner_joined(receipt,retire=True)
+
+        # Fetch an exact paired retirement receipt after the Desktop commit.
+        # Neither a guessed target nor stale scope can act as this receipt.
+        desktop_pointer=journal.pointer()
+        retired_proof,_=paired(GroupRetirementQuery(query))
+        wrong=replace(retired_proof,query=replace(query,target_group="TEST-OTHER"))
+        # The typed owner routine accepts only evidence from the completed
+        # private paired exchange; a wrong target request fails on the wire.
+        with self.assertRaises((AccessDenied, OSError)):
+            paired(GroupRetirementQuery(wrong.query))
+        portal_gate=gate("portal","account")
+        def run_post(stage, *, handoff_sink=None):
+            broker=HAOSAccessScopeBroker()
+            current=portal_account_pointer(paccount)
+            deadline=until()
+            try:
+                with open_haos_account_runtime(paccount,portal_gate,read_desktop=journal.pointer,
+                    verify_desktop_decision=lambda *_:False,freshness_for=lambda *_:None,scope_broker=broker,
+                    _reviewed_transfer_browser=True,_transfer_handoff_sink=handoff_sink) as owner:
+                    with socket() as listener:
+                        listener.bind(("127.0.0.1",0));listener.listen(1)
+                        with create_connection(listener.getsockname()) as client,listener.accept()[0] as receiver:
+                            _send_scope_frame(client,wake.body(),deadline)
+                            exact=ReviewedGroupWake.parse(_read_scope_frame(receiver,deadline))
+                            owner._schedule_post_retirement(exact,current,desktop_pointer,deadline,stage=stage)
+                        with create_connection(listener.getsockname()) as desktop,listener.accept()[0] as portal:
+                            with ThreadPoolExecutor(max_workers=1) as pool:
+                                answer=pool.submit(_answer_desktop_scope,desktop,authorize=lambda:pair,journal=journal,
+                                    store=ordinary,binding=pair,gate=acct_gate,current=desktop_pointer,portal=current,
+                                    deadline=deadline,expected_wake=wake,expected_retirement=stage)
+                                with broker.claim() as task:
+                                    _query_desktop_scope(portal,task,authorize=lambda:pair,
+                                        portal_pointer=broker.claimed_pointer,current=current,peer=desktop_pointer,
+                                        identity=(pair.portal_id,pair.epoch_id),deadline=deadline,
+                                        staged_provider=owner._staged_provider_for_task(task,current))
+                                observed=answer.result(timeout=4)
+                            if stage=="side_plan":
+                                return owner._wake_job.result(timeout=4)
+                            result=owner._post_retirement_receipt(task,current,deadline)
+                            _send_scope_frame(portal,result,deadline)
+                            readback=_read_scope_frame(desktop,deadline)
+                            if stage=="key_offer":
+                                self.assertEqual(journal.record_pending_group_remap(ordinary,staged=observed,
+                                    gate=acct_gate,read_portal=lambda:current,deadline=deadline,authorize=lambda:pair),
+                                    {"status":"pending_remap_recorded"})
+                            return readback
+            finally:
+                broker.close()
+
+        self.assertEqual(run_post("adopt_retirement")["status"],"old_scope_quarantined")
+        from portal.access_policy import AccessPolicy,Freshness,Session
+        from portal.passkey_auth import PasskeyAuth
+        from types import SimpleNamespace
+        from urllib.parse import urlsplit
+        with paccount.open() as db:
+            db.execute("BEGIN")
+            now=datetime.now(timezone.utc)
+            authority=AccountAdministration(db,freshness_for=lambda _,i,e:
+                Freshness(i,e,now,now+timedelta(minutes=1),True))
+            state=authority.state(account)
+            self.assertEqual((state.enabled,state.group_id,state.role,state.revision),(False,group,"publisher",2))
+            stale=Session(account,publisher,pair.portal_id,pair.epoch_id,1,"authenticated")
+            with self.assertRaises(AccessDenied):
+                AccessPolicy(db,authority)._actor(stale)
+            old_key = db.execute("SELECT revision,revoked FROM b12_credentials WHERE account_id=?",(account,)).fetchall()
+            self.assertEqual(old_key,[(1,1)])
+            verifier=object.__new__(PasskeyAuth)
+            verifier.db,verifier.origin,verifier.rp_id=db,BETA_ORIGIN,urlsplit(BETA_ORIGIN).hostname
+            ctx=SimpleNamespace(installation_id=pair.portal_id,epoch_id=pair.epoch_id)
+            self.assertEqual(verifier._credentials(ctx,replace(state,revision=1)),[])
+            quarantined=db.execute("SELECT publisher_id,old_group_id,target_group,access_revision FROM haos_group_quarantine "
+                                   "WHERE account_id=?",(account,)).fetchone()
+            self.assertEqual(quarantined,(publisher,group,"TEST-SYD",2))
+            for action in ("snapshot","reactivate"):
+                with self.assertRaises(AccessDenied):
+                    AccountAdministration(db,verify_desktop=lambda *_:True).apply(AccountCommand(
+                        action,account,publisher,2,3,role="publisher",group_id=group,enabled=True))
+            db.rollback()
+        with self.assertRaises(AccessDenied):
+            journal.approve_guarded(ordinary,admins,token,expected=selection,for_mail=True,reset=True,**opts)
+        with self.assertRaises(AccessDenied):
+            adopt_verified_group_retirement(paccount,portal_gate,witnessed=retired_proof,
+                read_desktop=lambda:desktop_pointer,deadline=until())
+        self.assertEqual(_read_guard(self.inbox.guard),card_before)
+
+        acct_pointer=portal_account_pointer(paccount)
+        params=dict(local_id=local,gate=acct_gate,read_portal=lambda:acct_pointer,deadline=until())
+        self.assertEqual(journal.quarantined_target_review_label(ordinary,admins,token,local_id=local),"TEST-SYD")
+        target_request={"publisher_id":local,"target_review":True}
+        with patch.object(HAOSVersionGate,"load",return_value=acct_gate), patch(
+            "portal.haos_peer_transport.read_verified_portal_pointer",side_effect=lambda:portal_account_pointer(paccount)):
+            preview=guarded_group_intent(journal,ordinary,admins,token,target_request,lock=route_lock)
+            self.assertEqual(preview["status"],"target_review_only")
+            review={k:v for k,v in preview.items() if k!="status"}
+            self.assertEqual(review["target_group_id"],target_group_id)
+            with self.assertRaises(AccessDenied):
+                guarded_group_intent(journal,ordinary,admins,token,
+                    dict(target_request,review=dict(review,target_group_id=group)),lock=route_lock)
+            self.assertEqual(guarded_group_intent(journal,ordinary,admins,token,
+                dict(target_request,review=review),lock=route_lock)["status"],"target_review_recorded")
+        self.assertIsNone(journal.quarantined_target_review_label(ordinary,admins,token,local_id=local))
+        desktop_pointer=journal.pointer()
+        checked,_=paired(GroupRetirementQuery(query,with_reviewed_target=True))
+        self.assertEqual(checked.target_group_id,target_group_id)
+        for wrong in (replace(checked,target_group_id=group),replace(checked,target_group_id=uid()),
+                      replace(checked,query=replace(query,target_group="TEST-VEST"))):
+            with self.assertRaises(AccessDenied):
+                stage_verified_group_target(paccount,portal_gate,witnessed=wrong,
+                    read_desktop=lambda:desktop_pointer,deadline=until())
+        self.assertEqual(run_post("prepare_target")["status"],"target_recovery_prepared")
+        with paccount.open() as db:
+            self.assertEqual(db.execute("SELECT target_group_id,target_label FROM haos_group_target_ready WHERE account_id=?",
+                                       (account,)).fetchone(),(target_group_id,"TEST-SYD"))
+            self.assertEqual(db.execute("SELECT group_id FROM publishers WHERE publisher_id=?",(publisher,)).fetchone(),(group,))
+            self.assertEqual(db.execute("SELECT enabled FROM accounts WHERE account_id=?",(account,)).fetchone(),(0,))
+            self.assertEqual(db.execute("SELECT revoked FROM b12_credentials WHERE account_id=?",(account,)).fetchall(),[(1,)])
+        self.assertEqual(ordinary.get("publishers",local)["group"],"TEST-NORD")
+        self.assertEqual(_read_guard(self.inbox.guard),card_before)
+
+        from portal.content_transport import VerifiedEnvelope
+        from portal.session_security import Context,VerifiedBinding
+        from portal.invitations import PURPOSE
+
+        def transfer_proof():
+            nonlocal acct_pointer
+            acct_pointer=portal_account_pointer(paccount)
+            result,_=paired(GroupRetirementQuery(query,with_reviewed_target=True))
+            return result
+        def owner_recovery(proof,redemption=None):
+            return transfer_recovery_invitation(paccount,portal_gate,witnessed=proof,
+                read_desktop=lambda:desktop_pointer,deadline=until(),redemption=redemption)
+
+        from contextlib import ExitStack
+        from time import sleep
+        from portal.haos_access_scope_broker import HAOSAccessScopeBroker
+        from portal.haos_account_runtime import open_haos_account_runtime
+        def run_owned(method="_reviewed_transfer_recovery",**step):
+            broker=HAOSAccessScopeBroker()
+            deadline=until()
+            def peer():
+                with ExitStack() as claimed:
+                    while True:
+                        try:
+                            task=claimed.enter_context(broker.claim())
+                            break
+                        except AccessDenied:
+                            if monotonic()>=deadline:
+                                raise
+                            sleep(.01)
+                    current=broker.claimed_pointer()
+                    client,desktop=socketpair()
+                    with ThreadPoolExecutor(max_workers=1) as pool,client,desktop:
+                        result=pool.submit(_answer_desktop_scope,desktop,authorize=lambda:pair,journal=journal,
+                            store=ordinary,binding=pair,gate=acct_gate,current=desktop_pointer,portal=current,deadline=deadline)
+                        _query_desktop_scope(client,task,authorize=lambda:pair,portal_pointer=broker.claimed_pointer,
+                            current=current,peer=desktop_pointer,identity=(pair.portal_id,pair.epoch_id),deadline=deadline)
+                        result.result(timeout=4)
+            try:
+                with open_haos_account_runtime(paccount,portal_gate,read_desktop=journal.pointer,
+                    verify_desktop_decision=lambda *_:False,freshness_for=lambda *_:None,scope_broker=broker,
+                    _reviewed_transfer_browser=method=="browser") as runtime:
+                    def dispatch(action):
+                        with ThreadPoolExecutor(max_workers=1) as pool:
+                            waiting=pool.submit(peer)
+                            try:
+                                return action()
+                            finally:
+                                waiting.result(timeout=4)
+                    if method=="browser":
+                        from test_portal_content_encryption import Client
+                        from types import SimpleNamespace
+                        from asyncio import run
+                        from portal.haos_browser_login import create_haos_browser_login
+
+                        from urllib.parse import urlsplit
+                        from test_portal_haos_smoke import request
+                        from portal.content_transport import Reply
+                        from portal.session_security import COOKIE
+
+                        mounted=create_haos_browser_login(runtime,bundle=b"export const fixtureOnly=true;")
+                        host=[(b"host",urlsplit(BETA_ORIGIN).netloc.encode())]
+                        status,_,html=run(request(mounted,None,"/",scheme="https",headers=host))
+                        self.assertEqual(status,200)
+                        self.assertIn(b"data-reviewed-transfer-recovery",html)
+
+                        def exchange(origin,token,encrypted):
+                            headers=host+[(b"origin",origin.encode()),(b"content-type",b"application/jose")]
+                            if token is not None:
+                                headers.append((b"cookie",(COOKIE+"="+token).encode()))
+                            status,headers,payload=run(request(mounted,None,"/v1/content",method="POST",
+                                body=encrypted.encode("ascii"),scheme="https",headers=headers))
+                            cookie=headers.get(b"set-cookie")
+                            return Reply(status,payload.decode(),cookie.decode() if cookie else None,
+                                         headers.get(b"content-type")==b"application/jose")
+
+                        client=Client(SimpleNamespace(transport=SimpleNamespace(descriptor=runtime.descriptor,
+                            exchange=exchange),clock=lambda:datetime.now(timezone.utc)))
+                        from test_portal_passkeys import denied
+
+                        client.begin()
+                        original_session=client.session
+                        options=dispatch(lambda:client.send("auth.transfer.redeem",{"invitation_token":step["handoff"]}))
+                        self.assertEqual(options["kind"],"registration")
+                        self.assertEqual(options["publicKey"]["excludeCredentials"],[])
+                        staged=dispatch(lambda:client.send("auth.transfer.register",
+                                      {"credential":step["authenticator"].respond(options)}))
+                        self.assertEqual(staged,{"status":"credential_staged"})
+                        self.assertEqual(client.session,original_session)
+                        self.assertIsNone(client.rev)
+                        self.assertTrue(denied(client.send("auth.transfer.redeem",{"invitation_token":step["handoff"]})))
+                        return
+                    return dispatch(lambda:getattr(runtime,method)(account,query=query,deadline=deadline,**step))
+            finally:
+                broker.close()
+
+        handoffs=[]
+        result=run_post("issue_handoff",handoff_sink=lambda account,code:handoffs.append((account,code)))
+        self.assertEqual(result["status"],"reviewed_transfer_handoff_issued")
+        (recipient,recovery),=handoffs
+        self.assertEqual(recipient,account)
+        self.assertEqual(result.keys(),{"status","portal"})
+        fresh=transfer_proof()
+        with self.assertRaises(AccessDenied):
+            owner_recovery(fresh)
+        ctx=Context(uid(),"pre_auth",pair.portal_id,pair.epoch_id,None,None,None,None)
+        stamp=int(datetime.now(timezone.utc).timestamp())
+        body=p.canonical({"invitation_token":recovery})
+        evidence=VerifiedEnvelope(PURPOSE,body,p.digest(p.loads(body)),uid(),uid(),uid(),"fixture-sign","fixture-encrypt",
+            pair.portal_id,pair.epoch_id,ctx.session_id,None,BETA_ORIGIN,"fixture-server-sign","fixture-server-encrypt",
+            uid(),stamp,stamp+30,"a"*64)
+        with self.assertRaises(AccessDenied):
+            owner_recovery(replace(fresh,target_group_id=group),(ctx,evidence))
+        with self.assertRaises(AccessDenied):
+            owner_recovery(fresh,(replace(ctx,session_id=uid()),evidence))
+        bogus=p.canonical({"invitation_token":"f"*64})
+        with self.assertRaises(AccessDenied):
+            owner_recovery(fresh,(ctx,replace(evidence,body=bogus,payload_sha256=p.digest(p.loads(bogus)))))
+        self.assertEqual(portal_account_pointer(paccount),fresh.portal_pointer)
+        from test_haos_owned_pair import _FictionalAuthenticator
+        authenticator=_FictionalAuthenticator()
+        run_owned(method="browser",handoff=recovery,authenticator=authenticator)
+        with self.assertRaises(AccessDenied):
+            owner_recovery(transfer_proof(),(ctx,evidence))
+        with paccount.open() as db:
+            self.assertEqual(db.execute("SELECT credential_id FROM haos_group_registration WHERE account_id=?",
+                                        (account,)).fetchone(),(authenticator.credential_id,))
+            self.assertEqual(db.execute("SELECT 1 FROM b12_credentials WHERE credential_id=?",
+                                        (authenticator.credential_id,)).fetchall(),[])
+            self.assertEqual(db.execute("SELECT group_id FROM publishers WHERE publisher_id=?",
+                                        (publisher,)).fetchone(),(group,))
+        with paccount.open() as db:
+            self.assertEqual(db.execute("SELECT enabled FROM accounts WHERE account_id=?",(account,)).fetchone(),(0,))
+            self.assertEqual(db.execute("SELECT token_hash IS NULL FROM c13_invitations WHERE account_id=?",
+                (account,)).fetchone(),(1,))
+            self.assertEqual(db.execute("SELECT state,target_group_id FROM haos_group_recovery_ticket WHERE account_id=?",
+                (account,)).fetchone(),("redeemed",target_group_id))
+            self.assertEqual(db.execute("SELECT revoked FROM b12_credentials WHERE account_id=?",(account,)).fetchall(),[(1,)])
+
+        def pending_proof():
+            nonlocal acct_pointer,desktop_pointer
+            acct_pointer=portal_account_pointer(paccount)
+            desktop_pointer=journal.pointer()
+            result,_=paired(GroupRetirementQuery(query,with_reviewed_target=True,with_pending_remap=True))
+            return result
+
+        with self.assertRaises((AccessDenied,OSError)):
+            pending_proof()
+        prospective=read_staged_target_credential(paccount,portal_gate,witnessed=transfer_proof(),
+                                                  read_desktop=lambda:desktop_pointer,deadline=until())
+        offered=run_post("key_offer")
+        self.assertEqual(offered["status"],"reviewed_staged_key_transferred")
+        self.assertEqual(offered.keys(),{"status","portal"})
+        proof=pending_proof()
+        self.assertEqual(proof.pending_credential_digest,prospective.digest)
+        with self.assertRaises(AccessDenied):
+            read_committed_group_side_plan(paccount,portal_gate,witnessed=proof,
+                                          read_desktop=lambda:desktop_pointer,deadline=until())
+        with self.assertRaises(AccessDenied):
+            accept_pending_target_remap(paccount,portal_gate,witnessed=replace(proof,pending_credential_digest="f"*64),
+                                        read_desktop=lambda:desktop_pointer,deadline=until())
+        self.assertEqual(run_post("key_ack")["status"],"pending_remap_confirmed")
+        first=portal_account_pointer(paccount)
+        with self.assertRaises(AccessDenied):
+            accept_pending_target_remap(paccount,portal_gate,witnessed=proof,
+                                        read_desktop=lambda:desktop_pointer,deadline=until())
+        proof=pending_proof()
+        self.assertEqual(accept_pending_target_remap(paccount,portal_gate,witnessed=proof,
+            read_desktop=lambda:desktop_pointer,deadline=until()),{"status":"pending_remap_confirmed"})
+        self.assertEqual(portal_account_pointer(paccount),first)
+        replay=read_staged_target_credential(paccount,portal_gate,witnessed=proof,
+                                             read_desktop=lambda:desktop_pointer,deadline=until())
+        _, received=paired(replay)
+        self.assertEqual(journal.record_pending_group_remap(ordinary,staged=received,gate=acct_gate,
+            read_portal=lambda:acct_pointer,deadline=until(),authorize=lambda:pair),{"status":"pending_remap_recorded"})
+        self.assertEqual(journal.pointer(),desktop_pointer)
+        with paccount.open() as db:
+            self.assertEqual(db.execute("SELECT target_group_id,credential_digest FROM haos_group_pending_remap WHERE account_id=?",
+                                        (account,)).fetchone(),(target_group_id,prospective.digest))
+            self.assertEqual(db.execute("SELECT enabled FROM accounts WHERE account_id=?",(account,)).fetchone(),(0,))
+            self.assertEqual(db.execute("SELECT 1 FROM b12_credentials WHERE credential_id=?",
+                                        (authenticator.credential_id,)).fetchall(),[])
+        self.assertEqual(ordinary.get("publishers",local)["group"],"TEST-NORD")
+        self.assertEqual(_read_guard(self.inbox.guard),card_before)
+
+        plan=run_post("side_plan")
+        self.assertEqual(plan.side_row(self.binding)[4:6],(target_group_id,"TEST-SYD"))
+        # Both roles share one witnessed directory pair; each step reuses
+        # the newly committed counterpart pointer rather than a stale one.
+        portal_dir=PortalDirectoryProjectionJournal(gate=gate("portal","directory"),binding=self.binding,
+            read_desktop=lambda:ddir,authorize=authorize,deadline=until())
+        from portal.haos_card_delivery_transport import stage_reviewed_transfer_portal_side
+        pdir=stage_reviewed_transfer_portal_side(self.inbox,portal_dir,connection=self.server,plan=plan,
+                                                 recheck=lambda:plan,deadline=until())
+        desktop_dir=DesktopDirectoryReceipts(gate=gate("desktop","directory"),binding=self.binding,
+            read_pair=lambda:pdir,recheck=authorize,deadline=until())
+        ddir=desktop_dir.stage_reviewed_group_remap(plan,recheck=lambda:plan)
+        self.assertEqual(portal_dir.stage_reviewed_group_remap(plan,recheck=lambda:plan),pdir)
+        self.assertEqual(desktop_dir.stage_reviewed_group_remap(plan,recheck=lambda:plan),ddir)
+        bad=replace(plan,credential_digest="f"*64)
+        with self.assertRaises(AccessDenied):
+            desktop_dir.stage_reviewed_group_remap(bad,recheck=lambda:bad)
+        stage_source=self.witness()
+        self.inbox._stage_pending_group_remap(connection=self.server,source=stage_source,plan=plan,recheck=lambda:plan)
+        after_cards=_read_guard(self.inbox.guard)
+        self.inbox._stage_pending_group_remap(connection=self.server,source=stage_source,plan=plan,recheck=lambda:plan)
+        self.assertEqual(_read_guard(self.inbox.guard),after_cards)
+        source_before=card_store._desktop_outbox.verify()
+        before_card_role=self.inbox._read_reviewed_group_card_side_stage(connection=self.server,
+            source=stage_source,plan=plan,recheck=lambda:plan,marker=marker)
+        with self.assertRaises((AccessDenied,OutboxQuarantined)):
+            read_reviewed_group_card_side_stage(card_store,plan=plan,recheck=lambda:plan)
+        result=stage_reviewed_group_card_remap(card_store,plan=plan,recheck=lambda:plan)
+        self.assertEqual(result["revision"],source_before["guard_revision"]+1)
+        self.assertEqual(card_store._desktop_outbox.verify()["stream_sequence"],source_before["stream_sequence"])
+        self.assertEqual(stage_reviewed_group_card_remap(card_store,plan=plan,recheck=lambda:plan),result)
+        self.assertEqual([tuple(row) for row in card_store.db.execute("SELECT * FROM main.d20_transfer_side_stage")],
+                         [plan.side_row(self.binding)])
+        self.assertEqual(_read_guard(self.inbox.guard),after_cards)
+        desktop_card=read_reviewed_group_card_side_stage(card_store,plan=plan,recheck=lambda:plan)
+        portal_card=self.inbox._read_reviewed_group_card_side_stage(connection=self.server,
+            source=self.witness(),plan=plan,recheck=lambda:plan,marker=marker)
+        desktop_dir_proof=desktop_dir.read_reviewed_group_side_stage(plan,recheck=lambda:plan)
+        portal_dir_proof=portal_dir.read_reviewed_group_side_stage(plan,recheck=lambda:plan)
+        with self.assertRaises(AccessDenied):
+            checked_group_side_agreement(plan,(desktop_card,before_card_role,desktop_dir_proof,portal_dir_proof))
+        with self.assertRaises(AccessDenied):
+            checked_group_side_agreement(plan,(desktop_card,portal_card,desktop_dir_proof))
+        agreement=checked_group_side_agreement(plan,(desktop_card,portal_card,desktop_dir_proof,portal_dir_proof))
+        self.assertEqual(agreement["status"],"side_stages_agree_not_active")
+        self.assertEqual(agreement["directory"],(ddir,pdir))
+        # The exact old→target event stays disabled on the authentic D21
+        # inbound adapter. Its acknowledgement is real, not an authority grant.
+        receipts=(desktop_card,portal_card,desktop_dir_proof,portal_dir_proof)
+
+        from distrikt.app.haos_reviewed_card_sender import _deliver_reviewed_disabled_stage
+        from portal.haos_card_delivery_transport import receive_owned_disabled_target_frames
+        from desktop_outbox import delivery_high
+
+        source_before=outbox.verify()["stream_sequence"]
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            receiving=pool.submit(receive_owned_disabled_target_frames,self.server,
+                inbox_for_marker=lambda _:self.inbox,plan=plan,prior_marker=marker,recheck=lambda:plan,
+                authorize=authorize,compare_versions=lambda:marker,deadline=until())
+            delivered=_deliver_reviewed_disabled_stage(card_store,ordinary,(admins,token,local),plan,receipts,
+                peers=self.desktop,connection=self.client,credential_id=self.credential,witness_key=self.witness_key,
+                authorize=lambda:self.desktop.authorize_transport(self.client,self.credential),compare=lambda:marker,
+                recheck=lambda:plan,deadline=until())
+            receiving.result(timeout=5)
+        self.assertEqual(delivered,{"status":"disabled_target_delivered"})
+        sequence=source_before+1
+        self.assertEqual(delivery_high(outbox.db),sequence)
+        event=json.loads(outbox.db.execute("SELECT body FROM main.d20_events WHERE sequence=?",(sequence,)).fetchone()[0])
+        self.assertEqual((event["event_type"],event["payload"]["enabled"]),("authorization.snapshot",False))
+
+        from distrikt.app.haos_card_workspace import read_acknowledged_disabled_target
+        from portal.haos_peer_transport import checked_disabled_target_agreement
+
+        def read_desktop():
+            return read_acknowledged_disabled_target(card_store,plan=plan,event=event,recheck=lambda:plan)
+
+        def read_current():
+            return (read_desktop(),self.inbox._read_acknowledged_disabled_target(
+                connection=self.server,source=self.witness(),plan=plan,event=event,recheck=lambda:plan,marker=marker),
+                (desktop_dir.read_reviewed_group_side_stage(plan,recheck=lambda:plan),
+                 portal_dir.read_reviewed_group_side_stage(plan,recheck=lambda:plan)))
+
+        dack,pack,directory=read_current()
+        self.assertEqual(checked_disabled_target_agreement(plan,dack,pack,directory,read_current=read_current)["status"],
+                         "disabled_target_acknowledged_not_active")
+        with self.assertRaises(AccessDenied):
+            checked_disabled_target_agreement(plan,dack,pack,directory[:1],read_current=read_current)
+        with self.assertRaises(AccessDenied):
+            checked_disabled_target_agreement(plan,replace(dack,side=desktop_card),
+                replace(pack,side=replace(portal_card,old_card_revision=None)),directory,read_current=read_current)
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("SELECT enabled,auth_revision FROM accounts WHERE account_id=?",(account,)).fetchone(),
+                             (0,portal_card.old_card_revision+1))
+            self.assertEqual(db.execute("SELECT group_id FROM publishers WHERE publisher_id=?",(publisher,)).fetchone(),
+                             (target_group_id,))
+            self.assertEqual(db.execute("SELECT old_group_id FROM d21_transfer_admission_fence WHERE account_id=?",
+                                        (account,)).fetchone(),(group,))
+        with paccount.open() as db:
+            self.assertEqual(db.execute("SELECT enabled FROM accounts WHERE account_id=?",(account,)).fetchone(),(0,))
+            self.assertEqual(db.execute("SELECT 1 FROM b12_credentials WHERE credential_id=?",
+                                        (authenticator.credential_id,)).fetchall(),[])
+
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("SELECT * FROM transfer_group_side_stage").fetchall(),
+                             [plan.side_row(self.binding)])
+            self.assertEqual(db.execute("SELECT group_id FROM publishers WHERE publisher_id=?",
+                                        (publisher,)).fetchone(),(target_group_id,))
+            self.assertEqual(db.execute("SELECT account_id FROM d21_transfer_admission_fence").fetchall(),[(account,)])
+        with paccount.open() as db:
+            self.assertEqual(db.execute("SELECT enabled FROM accounts WHERE account_id=?",(account,)).fetchone(),(0,))
+            self.assertEqual(db.execute("SELECT 1 FROM b12_credentials WHERE credential_id=?",
+                                        (authenticator.credential_id,)).fetchall(),[])
+
+        from distrikt.app.haos_reviewed_card_sender import _deliver_reviewed_active_stage
+        from portal.haos_card_delivery_transport import receive_owned_active_target_frames
+        from distrikt.app.haos_card_workspace import read_acknowledged_active_target
+        from portal.haos_peer_transport import checked_active_target_agreement
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            receiving=pool.submit(receive_owned_active_target_frames,self.server,
+                inbox_for_marker=lambda _:self.inbox,plan=plan,prior_marker=marker,directory=portal_dir,
+                recheck=lambda:plan,authorize=authorize,compare_versions=lambda:marker,deadline=monotonic()+5)
+            try:
+                delivered=_deliver_reviewed_active_stage(card_store,ordinary,(admins,token,local),plan,marker=marker,
+                    peers=self.desktop,connection=self.client,credential_id=self.credential,witness_key=self.witness_key,
+                    authorize=lambda:(self.desktop.authorize_transport(self.client,self.credential),self.binding)[1],
+                    compare=lambda:marker,
+                    recheck=lambda:plan,deadline=monotonic()+5,directory_gate=gate("desktop","directory"),_terminal=True)
+            except TimeoutError:
+                receiving.result(timeout=1)
+                raise
+            activated=receiving.result(timeout=5)
+        self.assertEqual(delivery_high(outbox.db),sequence+1)
+        successor=json.loads(outbox.db.execute("SELECT body FROM main.d20_events WHERE sequence=?",(sequence+1,)).fetchone()[0])
+        self.assertEqual((successor["payload"]["account_id"],successor["payload"]["group_id"],
+                          successor["payload"]["auth_revision"],successor["payload"]["enabled"]),
+                         (account,target_group_id,event["payload"]["auth_revision"]+1,True))
+
+        def read_directory():
+            return (desktop_dir.read_reviewed_group_side_stage(plan,recheck=lambda:plan),
+                    portal_dir.read_reviewed_group_side_stage(plan,recheck=lambda:plan))
+
+        def read_desktop_active():
+            return read_acknowledged_active_target(card_store,plan=plan,event=successor,recheck=lambda:plan,predecessor=dack)
+
+        def read_active():
+            return (read_desktop_active(),self.inbox._read_acknowledged_active_target(connection=self.server,
+                source=self.witness(),plan=plan,event=successor,recheck=lambda:plan,marker=marker,predecessor=pack),
+                read_directory())
+
+        left,right,final_directory=read_active()
+        self.assertEqual(checked_active_target_agreement(plan,left,right,final_directory,read_current=read_active)["status"],
+                         "active_target_cards_agree_no_ordinary_credential")
+        with self.assertRaises(AccessDenied):
+            checked_active_target_agreement(plan,replace(left,predecessor=replace(dack,commit_id=left.commit_id)),
+                                            right,final_directory,read_current=read_active)
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("SELECT enabled,auth_revision FROM accounts WHERE account_id=?",(account,)).fetchone(),
+                             (1,successor["payload"]["auth_revision"]))
+            self.assertEqual(db.execute("SELECT old_group_id FROM d21_transfer_admission_fence WHERE account_id=?",
+                                        (account,)).fetchone(),(group,))
+        with paccount.open() as db:
+            self.assertEqual(db.execute("SELECT enabled FROM accounts WHERE account_id=?",(account,)).fetchone(),(0,))
+            self.assertEqual(db.execute("SELECT 1 FROM b12_credentials WHERE credential_id=?",
+                                        (authenticator.credential_id,)).fetchall(),[])
+
+        from distrikt.app.haos_reviewed_card_sender import _finish_reviewed_target_account
+        from portal.haos_card_delivery_transport import finish_owned_target_account
+
+        terminal_broker=HAOSAccessScopeBroker()
+        with open_haos_account_runtime(paccount,portal_gate,read_desktop=journal.pointer,
+            verify_desktop_decision=lambda *_:False,freshness_for=lambda *_:None,scope_broker=terminal_broker,
+            _reviewed_transfer_browser=True) as owner_runtime:
+            deadline=monotonic()+5
+
+            def recheck_old_selection():
+                # Match the mounted Desktop callback: the selection and
+                # pre-publication witnessed pointer must still be original.
+                self.assertEqual(ordinary.get("publishers",local)["group"],"TEST-NORD")
+                self.assertEqual(journal.pointer(),plan.retired.scope.desktop_pointer)
+                return plan
+
+            def serve_scope(expected_target):
+                current=terminal_broker._pending.pointer
+                dcurrent=journal.pointer()
+                client,desktop=socketpair()
+                with ThreadPoolExecutor(max_workers=1) as pool,client,desktop:
+                    response=pool.submit(_answer_desktop_scope,desktop,authorize=lambda:pair,journal=journal,
+                        store=ordinary,binding=pair,gate=acct_gate,current=dcurrent,portal=current,
+                        deadline=deadline,expected_target=expected_target)
+                    with terminal_broker.claim() as task:
+                        _query_desktop_scope(client,task,authorize=lambda:pair,portal_pointer=terminal_broker.claimed_pointer,
+                            current=current,peer=dcurrent,identity=(pair.portal_id,pair.epoch_id),deadline=deadline)
+                    response.result(timeout=4)
+                return True
+
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                finishing=pool.submit(finish_owned_target_account,self.server,runtime=owner_runtime,
+                    inbox_for_marker=lambda _:self.inbox,plan=plan,activated=activated,directory=portal_dir,
+                    authorize=authorize,compare_versions=lambda:marker,deadline=deadline)
+                try:
+                    finished=_finish_reviewed_target_account(card_store,ordinary,(admins,token,local),plan,delivered,
+                        connection=self.client,authorize=lambda:(self.desktop.authorize_transport(self.client,self.credential),self.binding)[1],
+                        compare=lambda:marker,recheck=recheck_old_selection,deadline=deadline,owner=journal,account_gate=acct_gate,
+                        serve_scope=serve_scope)
+                except TimeoutError:
+                    finishing.result(timeout=1)
+                    raise
+                finishing.result(timeout=5)
+                self.assertEqual(finished,{"status":"reviewed_target_credential_published"})
+        terminal_broker.close()
+        result=journal.read_portal_access(ordinary,account_id=account,gate=acct_gate,
+            read_portal=lambda:portal_account_pointer(paccount),deadline=until())
+        self.assertEqual((result.account_id,result.publisher_id,result.group_id,result.revision,result.enabled),
+                         (account,publisher,target_group_id,plan.retired.scope.revision+1,True))
+        self.assertEqual(ordinary.get("publishers",local)["group"],"TEST-SYD")
+        desktop_pointer=journal.pointer()
+        acct_pointer=portal_account_pointer(paccount)
+        cold_store=HAOSAccountStore(registry)
+        with cold_store.open() as db:
+            self.assertEqual(db.execute("SELECT enabled,auth_revision FROM accounts WHERE account_id=?",
+                                        (account,)).fetchone(),(1,result.revision))
+            self.assertEqual(db.execute("SELECT group_id FROM publishers WHERE publisher_id=?",
+                                        (publisher,)).fetchone(),(target_group_id,))
+            self.assertEqual(db.execute("SELECT revision,revoked FROM b12_credentials WHERE credential_id=?",
+                                        (b"fictional-existing-key",)).fetchone(),(1,1))
+            self.assertEqual(db.execute("SELECT revision,revoked FROM b12_credentials WHERE credential_id=?",
+                                        (authenticator.credential_id,)).fetchone(),(result.revision,0))
+
+        from time import sleep
+        from types import SimpleNamespace
+        from portal.haos_access_scope_broker import HAOSAccessScopeBroker
+        from portal.haos_login import open_haos_login
+        from portal.haos_login_keys import initialize_keys
+        from test_portal_content_encryption import Client
+        from test_portal_passkeys import denied
+
+        broker=HAOSAccessScopeBroker()
+        self.addCleanup(broker.close)
+        now=lambda:datetime.now(timezone.utc)
+        with open_haos_login(cold_store,verify_desktop_decision=lambda *_:False,freshness_for=lambda *_:None,
+            gate=portal_gate,read_desktop=journal.pointer,scope_broker=broker,clock=now) as (login,_):
+            browser=Client(SimpleNamespace(transport=login,clock=now))
+            browser.begin()
+
+            def peer():
+                with ExitStack() as claimed:
+                    deadline=monotonic()+3
+                    while True:
+                        try:
+                            task=claimed.enter_context(broker.claim())
+                            break
+                        except AccessDenied:
+                            if monotonic()>=deadline:
+                                raise
+                            sleep(.01)
+                    current=broker.claimed_pointer()
+                    observed,accept=task
+                    def verify_scope(value):
+                        if observed==account:
+                            self.assertEqual((value.group_id,value.revision,value.enabled),
+                                             (target_group_id,result_access.revision,True))
+                        else:
+                            self.assertIsNone(value)
+                        accept(value)
+                    task=(observed,verify_scope)
+                    client,desktop=socketpair()
+                    with ThreadPoolExecutor(max_workers=1) as pool,client,desktop:
+                        result=pool.submit(_answer_desktop_scope,desktop,authorize=lambda:pair,journal=journal,
+                            store=ordinary,binding=pair,gate=acct_gate,current=desktop_pointer,portal=current,deadline=deadline)
+                        _query_desktop_scope(client,task,authorize=lambda:pair,portal_pointer=broker.claimed_pointer,
+                            current=current,peer=desktop_pointer,identity=(pair.portal_id,pair.epoch_id),deadline=deadline)
+                        result.result(timeout=4)
+
+            def send(operation,body):
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    waiting=pool.submit(peer)
+                    response=browser.send(operation,body)
+                    waiting.result(timeout=4)
+                    return response
+
+            from contextlib import ExitStack
+            result_access=result
+            options=send("auth.options",{"account_id":account})
+            self.assertEqual(options["kind"],"authentication")
+            self.assertEqual(options["publicKey"]["allowCredentials"],
+                [{"type":"public-key","id":p.b64(authenticator.credential_id)}])
+            obsolete=authenticator.respond(options)
+            obsolete["id"]=obsolete["rawId"]=p.b64(b"fictional-existing-key")
+            self.assertTrue(denied(send("auth.complete",{"credential":obsolete})))
+            options=send("auth.options",{"account_id":account})
+            self.assertEqual(send("auth.complete",{"credential":authenticator.respond(options)})["kind"],"authenticated")
+            self.assertEqual(send("session.logout",{}),{"closed":True})
+
+
+    def test_d66_targeted_desktop_old_scope_custody_read(self):
+        from haos_card_offer import CardOfferCandidate
+        account,publisher = self.accounts[0]
+        with closing(sqlite3.connect(self.path)) as db:
+            group, = db.execute("SELECT group_id FROM publishers WHERE publisher_id=?",(publisher,)).fetchone()
+        from distrikt.app.haos_card_workspace import _old_group_card_rows
+        outbox = self.store._desktop_outbox
+        with outbox.lock:
+            outbox.verify()
+            self.assertEqual(_old_group_card_rows(outbox.db,account=account,publisher=publisher),
+                             {"cards_pending":True,"card_ib_pending":False})
+        local, = [item["id"] for item in self.store.all("loans") if item["card_id"] == self.physical]
+        self.store.mutate("loan.finish",{"id":local,"date":date.today().isoformat(),"complete":False})
+        with outbox.lock:
+            before = outbox.verify()
+            self.assertEqual(_old_group_card_rows(outbox.db,account=account,publisher=publisher),
+                             {"cards_pending":False,"card_ib_pending":False})
+            self.assertEqual(outbox.verify(),before)
+        candidate = CardOfferCandidate(self.digital,account,publisher,group,self.store.revision)
+        with self.store.transaction():
+            outbox.stage_targeted_assignment(self.store,candidate,expected_revision=1,
+                                             paper_removed=True,authorization_revision=1)
+        with outbox.lock:
+            before = outbox.verify()
+            self.assertEqual(_old_group_card_rows(outbox.db,account=account,publisher=publisher),
+                             {"cards_pending":True,"card_ib_pending":False})
+            self.assertEqual(outbox.verify(),before)
+
+    def test_d66_targeted_desktop_persists_recipient_and_blocks_legacy_export(self):
+        from distrikt.app.haos_card_workspace import _old_group_card_rows
+        from haos_card_offer import CardOfferCandidate
+        from distrikt.app.assignment_sync import read_targeted_synthetic_offer
+        from portal.haos_peer_transport import _read
+        from time import monotonic
+        from portal.haos_targeted_reservation import (decode_recipient_binding, encode_targeted_offer,
+                                                       decode_targeted_offer)
+
+        account, publisher = self.accounts[0]
+        with closing(sqlite3.connect(self.path)) as db:
+            group, = db.execute("SELECT group_id FROM publishers WHERE publisher_id=?", (publisher,)).fetchone()
+        candidate = CardOfferCandidate(self.digital, account, publisher, group, self.store.revision)
+        with self.assertRaises((OutboxQuarantined,ValueError)), self.store.transaction():
+            self.store._desktop_outbox.stage_targeted_assignment(self.store, candidate,
+                expected_revision=1, paper_removed=False, authorization_revision=1)
+        self.assertEqual(self.store.db.execute("SELECT COUNT(*) FROM main.d20_targeted_recipients").fetchone()[0],0)
+        with self.store.transaction():
+            self.store._desktop_outbox.stage_targeted_assignment(self.store, candidate,
+                expected_revision=1, paper_removed=True, authorization_revision=1)
+        self.store.close()
+        self.store = d20.suite_module.open_fixture(self.root, contract_version=self.CONTRACT_VERSION)
+        self.assertEqual(self.store.db.execute("SELECT ownership FROM main.d20_cards WHERE local_id=?",
+                                              (self.digital,)).fetchone()[0], "reserved")
+        outbox = self.store._desktop_outbox
+        with outbox.lock:
+            outbox.verify()
+            self.assertEqual(_old_group_card_rows(outbox.db,account=account,publisher=publisher),
+                             {"cards_pending":True,"card_ib_pending":False})
+        first, last, raw = self.store.db.execute("""SELECT first_sequence,grant_sequence,binding
+            FROM main.d20_targeted_recipients""").fetchone()
+        self.assertEqual((first,last), (1,3))
+        recipient = decode_recipient_binding(raw)
+        self.assertEqual((recipient.account_id,recipient.publisher_id,recipient.group_id),
+                         (account,publisher,group))
+        message = read_targeted_synthetic_offer(self.store,self.desktop,self.client,self.credential)
+        self.client.sendall(message)
+        incoming = bytes(_read(self.server, len(message), monotonic()+2))
+        received, batch = decode_targeted_offer(incoming)
+        self.assertEqual(received, recipient)
+        self.assertEqual((batch["from_sequence"],batch["to_sequence"]), (first,last))
+        self.assertEqual([event["event_type"] for event in batch["events"]],
+                         ["reservation.freeze","card.projection.upsert","reservation.grant"])
+        with self.assertRaises((AccessDenied,ValueError)):
+            encode_targeted_offer(replace(received,generation=received.generation+1),batch)
+        changed = copy.deepcopy(batch)
+        changed["events"][1]["payload"]["card_id"] = uid()
+        with self.assertRaises(AccessDenied):
+            encode_targeted_offer(received,changed)
+        self.assertEqual(read_targeted_synthetic_offer(self.store,self.desktop,self.client,self.credential),message)
+        self.assertEqual(d20_guard.delivery_high(self.store.db),0)
+        for limit in (1,3):
+            with self.assertRaises((OutboxQuarantined,ValueError)):
+                read_synthetic_batch(self.store,self.desktop,self.client,self.credential,limit=limit)
+        with self.assertRaises((OutboxQuarantined,ValueError)):
+            self.witness()  # A legacy proof snapshot cannot drop the recipient.
+        outbox = self.store._desktop_outbox
+        with self.assertRaises((OutboxQuarantined,ValueError)):
+            d20_guard.journal_batch(outbox.db,outbox.verify(),3,3)
+
+        from server import Server
+        with Server(("127.0.0.1",0),self.store) as desktop_ui:
+            self.assertNotIn("portal_card_delivery",desktop_ui.app_state())
+            accounts = desktop_ui.accounts
+            accounts.bootstrap("TEST Admin","TEST-Password-12345")
+            admin = accounts.login("TEST Admin","TEST-Password-12345","test-admin")
+            role = accounts.save_role(admin,"TEST Reader",["cards.view","loans.view"])
+            accounts.save_user(admin,"TEST Reader",[role],password="TEST-Password-54321")
+            reader = accounts.login("TEST Reader","TEST-Password-54321","test-reader")
+            self.assertEqual(desktop_ui.app_state(admin)["portal_card_delivery"],
+                             {self.digital:"awaiting_receipt"})
+            self.assertNotIn("portal_card_delivery",desktop_ui.app_state(reader))
+
+        from distrikt.app.assignment_sync import (accept_synthetic_ack,
+            prepare_synthetic_exchange, prepare_targeted_synthetic_exchange)
+        from portal.targeted_card_delivery import verified_reservation_recipient
+
+        source = CommittedSource.capture(store=self.store,desktop=self.desktop,connection=self.client,
+            registry=self.registry,binding=self.binding,credential_id=self.credential,
+            desktop_stream=self.dstream,portal_stream=self.pstream,accounts=self.accounts,
+            ib_enabled=self.ib_enabled,targeted=message)
+        ids = dict(desktop_id=self.binding.desktop_id,installation_id=self.binding.portal_id,
+                   epoch_id=self.binding.epoch_id)
+        target = verified_reservation_recipient(recipient,grant=batch["events"][-1]["payload"],
+                                                freshness=source.freshness,**ids)
+        self.inbox = SyntheticInbox(self.path,self.registry,self.binding,self.credential,self.dstream,
+            self.pstream,witness_key=self.witness_key,tls=self.tls,
+            synthetic_ib_enabled=self.ib_enabled,trusted_recipient=lambda *_: target)
+        self.deliver(source,self.sync_message("/v1/sync/hello",{"state":source.hello_state()}))
+        request = _pack(self.exchange(source,1,3))
+        with self.assertRaises((OutboxQuarantined,ValueError)):
+            prepare_synthetic_exchange(self.store,self.desktop,self.client,self.credential,request,
+                                       witness_key=self.witness_key)
+        attempt = prepare_targeted_synthetic_exchange(self.store,self.desktop,self.client,self.credential,
+                                                       request,message,witness_key=self.witness_key)
+        reply = self.inbox.receive_targeted(request,incoming,connection=self.server,source=source)
+        self.assertEqual(d20_guard.delivery_high(self.store.db),0)  # Lost response is not a delivery.
+        self.assertEqual(self.inbox.receive_targeted(request,incoming,connection=self.server,source=source),reply)
+        with self.assertRaises(AccessDenied):
+            self.inbox.committed_receipt(request,reply,connection=self.server)
+        wrong = encode_targeted_offer(replace(recipient,account_id=uid()),batch)
+        with self.assertRaises(AccessDenied):
+            self.inbox.committed_targeted_receipt(request,reply,wrong,connection=self.server)
+        receipt = self.inbox.committed_targeted_receipt(request,reply,incoming,connection=self.server)
+        self.assertEqual(receipt["proof"]["targeted_offer_sha256"],hashlib.sha256(message).hexdigest())
+        self.server.sendall(reply)
+        response = self.read_exact(self.client,len(reply))
+        ack = accept_synthetic_ack(attempt,response,receipt)
+        self.assertEqual(ack["contiguous_sequence"],3)
+        self.assertEqual(accept_synthetic_ack(attempt,response,receipt),ack)
+        self.store.close()
+        self.store = d20.suite_module.open_fixture(self.root,contract_version=self.CONTRACT_VERSION)
+        self.assertEqual(d20_guard.delivery_high(self.store.db),3)
+        with Server(("127.0.0.1",0),self.store) as desktop_ui:
+            admin = desktop_ui.accounts.login("TEST Admin","TEST-Password-12345","test-reopened")
+            self.assertEqual(desktop_ui.app_state(admin)["portal_card_delivery"],
+                             {self.digital:"portal_received"})
+        self.assertEqual(self.store.db.execute("SELECT COUNT(*) FROM main.d21_delivery").fetchone()[0],1)
+        self.assertEqual(self.store.db.execute("SELECT ownership FROM main.d20_cards WHERE local_id=?",
+                                              (self.digital,)).fetchone()[0],"reserved")
+
+    @unittest.skipUnless(os.environ.get("LTM_G41_WORKERD")=="1","requires independent workerd witness")
+    def test_d66_targeted_desktop_second_witnessed_span(self):
+        from haos_card_offer import CardOfferCandidate
+        from distrikt.app.assignment_sync import (read_targeted_synthetic_offer,
+             accept_synthetic_ack,prepare_targeted_synthetic_exchange)
+        from portal.assignment_inbox import _read_guard
+        from portal.haos_targeted_reservation import decode_targeted_offer
+        from portal.targeted_card_delivery import verified_reservation_recipient
+        from scripts.ltm2_fictional_pair_marker import open_pair_marker
+        from scripts.ltm2_fictional_next_card import prepare_fictional_next_receipt,adopt_fictional_next_receipt
+
+        marker_dir = Path(self.enterContext(tempfile.TemporaryDirectory(prefix="second-span-witness-")))
+        marker = self.enterContext(open_pair_marker(marker_dir,independent_of=(self.root,self.folder)))
+        outbox = self.store._desktop_outbox
+        marker.provision(outbox.verify(),_read_guard(self.inbox.guard))
+        outbox._fixture_marker = marker.participant("desktop")
+        proof_by_scope = {}
+        self.inbox = SyntheticInbox(self.path,self.registry,self.binding,self.credential,self.dstream,self.pstream,
+            witness_key=self.witness_key,tls=self.tls,synthetic_ib_enabled=self.ib_enabled,
+            fixture_marker=marker.participant("portal"),
+            trusted_recipient=lambda source,card_id,generation,*rest:proof_by_scope.get((card_id,generation)))
+
+        account,publisher = self.accounts[0]
+        with closing(sqlite3.connect(self.path)) as db:
+            group, = db.execute("SELECT group_id FROM publishers WHERE publisher_id=?",(publisher,)).fetchone()
+        ids = dict(desktop_id=self.binding.desktop_id,installation_id=self.binding.portal_id,
+                   epoch_id=self.binding.epoch_id)
+
+        def prepare(local):
+            candidate = CardOfferCandidate(local,account,publisher,group,self.store.revision)
+            with self.store.transaction():
+                outbox.stage_targeted_assignment(self.store,candidate,
+                    expected_revision=1,paper_removed=True,authorization_revision=1)
+            raw = read_targeted_synthetic_offer(self.store,self.desktop,self.client,self.credential)
+            target,batch = decode_targeted_offer(raw)
+            source = CommittedSource.capture(store=self.store,desktop=self.desktop,connection=self.client,
+                registry=self.registry,binding=self.binding,credential_id=self.credential,
+                desktop_stream=self.dstream,portal_stream=self.pstream,accounts=self.accounts,
+                ib_enabled=self.ib_enabled,targeted=raw,next_targeted_span=batch["from_sequence"]>1)
+            proof_by_scope[target.card_id,target.generation] = verified_reservation_recipient(
+                target,grant=batch["events"][-1]["payload"],freshness=source.freshness,**ids)
+            self.deliver(source,self.sync_message("/v1/sync/hello",{"state":source.hello_state()}))
+            request = _pack(self.exchange(source,batch["from_sequence"],batch["to_sequence"]))
+            attempt = prepare_targeted_synthetic_exchange(self.store,self.desktop,self.client,self.credential,
+                request,raw,witness_key=self.witness_key)
+            return raw,target,batch,source,request,attempt
+
+        def deliver_offer(raw,source,request):
+            self.client.sendall(raw+request)
+            wire = self.read_exact(self.server,len(raw))
+            observed_request = self.read_exact(self.server,len(request))
+            reply = self.inbox.receive_targeted(observed_request,wire,connection=self.server,source=source)
+            receipt = self.inbox.committed_targeted_receipt(observed_request,reply,wire,connection=self.server)
+            self.server.sendall(reply)
+            return self.read_exact(self.client,len(reply)),receipt
+
+        raw,first,batch,source,request,attempt = prepare(self.digital)
+        reply,receipt = deliver_offer(raw,source,request)
+        first_ack = accept_synthetic_ack(attempt,reply,receipt)
+        self.assertEqual(first_ack["contiguous_sequence"],3)
+        first_loan = self.domain(source,"claim",evidence=self.claim_evidence(source,batch["events"][1]["payload"]))
+        self.assertEqual(adopt_portal_poll(*self.d23_poll(source))["contiguous_sequence"],1)
+        first_desktop_loan = self.store.active_loan(self.digital)
+        self.assertIsNotNone(first_desktop_loan)
+        first_portal_loan = self.snapshot_portal()["c64_loans"]
+        first_binding = self.store.db.execute("""SELECT binding FROM main.d20_targeted_recipients
+                                               WHERE first_sequence=1""").fetchone()[0]
+        old_reply,old_receipt = reply,receipt
+
+        second_raw,second,second_batch,second_source,second_request,second_attempt = prepare(self.digital_cards[1])
+        self.assertNotEqual(first.card_id,second.card_id)
+        self.assertEqual((second_batch["from_sequence"],second_batch["to_sequence"]),(4,6))
+        with self.assertRaises((OutboxQuarantined,ValueError)):
+            CommittedSource.capture(store=self.store,desktop=self.desktop,connection=self.client,
+                registry=self.registry,binding=self.binding,credential_id=self.credential,
+                desktop_stream=self.dstream,portal_stream=self.pstream,accounts=self.accounts,
+                ib_enabled=self.ib_enabled,targeted=second_raw)
+        prepared = prepare_fictional_next_receipt(self.store,self.desktop,self.client,self.credential,
+            second_request,second_raw,witness_key=self.witness_key,inbox=self.inbox,marker=marker,previous_span=1)
+        before = self.snapshot_portal()
+        with self.assertRaises((OutboxQuarantined,ValueError)):
+            accept_synthetic_ack(second_attempt,old_reply,old_receipt)
+        self.assertEqual(self.snapshot_portal(),before)
+        second_reply,second_receipt = deliver_offer(second_raw,second_source,second_request)
+        self.assertEqual(d20_guard.delivery_high(self.store.db),3)
+        with self.assertRaises(OutboxQuarantined):
+            adopt_fictional_next_receipt(prepared,old_reply,old_receipt)
+        self.assertEqual(adopt_fictional_next_receipt(prepared,second_reply,second_receipt)["contiguous_sequence"],6)
+        with self.assertRaises(OutboxQuarantined):
+            adopt_fictional_next_receipt(prepared,second_reply,second_receipt)
+        self.assertEqual(self.snapshot_portal()["c64_loans"],first_portal_loan)
+        self.assertEqual(self.store.active_loan(self.digital),first_desktop_loan)
+        self.assertEqual(self.store.db.execute("""SELECT binding FROM main.d20_targeted_recipients
+             WHERE first_sequence=1""").fetchone()[0],first_binding)
+        self.assertEqual([x["card_id"] for x in self.domain(second_source,"mine")["assignments"]],[first.card_id])
+        self.assertEqual([x["card_id"] for x in self.domain(second_source,"available")["cards"]],[second.card_id])
+        self.assertEqual(self.domain(second_source,"available",index=1),{"cards":[]})
+        self.assertEqual(self.domain(second_source,"mine",index=1),{"assignments":[]})
+        second_evidence = self.claim_evidence(second_source,second_batch["events"][1]["payload"])
+        second_loan = self.domain(second_source,"claim",evidence=second_evidence)
+        self.assertNotEqual(second_loan["loan_id"],first_loan["loan_id"])
+        self.assertEqual(adopt_portal_poll(*self.d23_poll(second_source))["contiguous_sequence"],2)
+        self.assertEqual(self.store.active_loan(self.digital),first_desktop_loan)
+        self.assertIsNotNone(self.store.active_loan(self.digital_cards[1]))
+        self.assertEqual(marker._pair["desktop"]["revision"],outbox.verify()["guard_revision"])
+        self.assertEqual(marker._pair["portal"]["revision"],_read_guard(self.inbox.guard)["state"]["revision"])
+        self.assertEqual(first_loan["card_id"],first.card_id)
+        self.store.close()
+        self.store = d20.suite_module.open_fixture(self.root,contract_version="2.0.0",
+            fixture_marker=marker.participant("desktop"))
+        self.assertEqual(self.store.active_loan(self.digital),first_desktop_loan)
+        self.assertIsNotNone(self.store.active_loan(self.digital_cards[1]))
+        self.assertEqual(d20_guard.delivery_high(self.store.db),6)
+        self.assertEqual(self.store.db.execute("""SELECT count(*) FROM main.d23_inbox
+            WHERE json_extract(envelope,'$.event_type')='digital.claim'""").fetchone()[0],2)
+
+    def test_d66_c65_targeted_card_requires_exact_recipient_before_list_and_claim(self):
+        from portal.haos_targeted_reservation import (TargetedReservationBinding,
+            encode_recipient_binding, decode_recipient_binding, encode_targeted_offer)
+        from portal.targeted_card_delivery import verified_reservation_recipient
+
+        self.stage(self.digital, digital=True)
+        source = self.witness()
+        hello = self.sync_message("/v1/sync/hello", {"state":source.hello_state()})
+        self.deliver(source, hello)
+        data = source.snapshot["events"][1]["payload"]
+        account, publisher = self.accounts[0]
+        with closing(sqlite3.connect(self.path)) as db:
+            group, = db.execute("SELECT group_id FROM publishers WHERE publisher_id=?", (publisher,)).fetchone()
+        binding = dict((k, data[k]) for k in ("card_id", "generation", "handover_id",
+                                               "card_revision", "projection_revision"))
+        ids = dict(desktop_id=self.binding.desktop_id, installation_id=self.binding.portal_id,
+                   epoch_id=self.binding.epoch_id)
+        frame = TargetedReservationBinding(**ids, **binding, account_id=account, publisher_id=publisher,
+                                           group_id=group, authorization_revision=1)
+        raw = encode_recipient_binding(frame)
+        # Test-only handoff over the authenticated local peer socket. Normal
+        # D21 framing is unchanged; production must journal this separately.
+        from portal.haos_peer_transport import _read
+        from time import monotonic
+        self.client.sendall(raw)
+        from_peer = bytes(_read(self.server, len(raw), monotonic() + 2))
+        self.assertEqual(decode_recipient_binding(from_peer), frame)
+        for malformed in (raw + b" ", raw[:-1] + b',"name":"TEST"}',
+                          raw[:-1] + b',"generation":1}', raw.replace(b'"generation":1', b'"generation":true')):
+            with self.assertRaises((AccessDenied, ValueError)):
+                decode_recipient_binding(malformed)
+        with self.assertRaises(AccessDenied):
+            frame.match_grant(binding, **dict(ids, epoch_id=uid()))
+        with self.assertRaises(AccessDenied):
+            frame.match_grant(dict(binding, generation=binding["generation"]+1), **ids)
+        target = verified_reservation_recipient(decode_recipient_binding(from_peer), grant=binding,
+                                                freshness=source.freshness, **ids)
+        states = [None]
+        def new_receiver():
+            return SyntheticInbox(self.path,self.registry,self.binding,self.credential,
+                self.dstream,self.pstream,witness_key=self.witness_key,tls=self.tls,
+                synthetic_ib_enabled=True, trusted_recipient=lambda *_: states[0])
+
+        self.inbox = new_receiver()
+        original = self.snapshot_portal()
+        exchange = self.exchange(source, 1, 3)
+        request = _pack(exchange)
+        offer = encode_targeted_offer(frame,exchange["body"]["batch"])
+        with self.assertRaises(AccessDenied):
+            self.inbox.receive(request,endpoint=exchange["endpoint"],connection=self.server,source=source)
+        with self.assertRaises(AccessDenied):
+            self.inbox.receive_targeted(request,offer,connection=self.server,source=source)
+        self.assertEqual(self.snapshot_portal(), original)
+        states[0] = target
+        changed = encode_targeted_offer(replace(frame,account_id=uid()),exchange["body"]["batch"])
+        with self.assertRaises(AccessDenied):
+            self.inbox.receive_targeted(request,changed,connection=self.server,source=source)
+        self.client.sendall(offer)
+        wire = bytes(_read(self.server, len(offer), monotonic()+2))
+        ack = self.inbox.receive_targeted(request,wire,connection=self.server,source=source)
+        self.assertEqual(_load(ack)["result"]["ack"]["contiguous_sequence"],3)
+        self.inbox = new_receiver()
+        self.assertEqual(self.inbox.receive_targeted(request,wire,connection=self.server,source=source),ack)
+        with self.assertRaises(AccessDenied):
+            self.inbox.receive_targeted(request,changed,connection=self.server,source=source)
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute("""SELECT account_id,publisher_id,group_id,authorization_revision
+                FROM c64_reservation_recipients""").fetchall(), [(account,publisher,group,1)])
+        for invalid in (None, replace(target, generation=target.generation+1),
+                        replace(target, handover_id=uid()), replace(target, group_id=uid()),
+                        replace(target, authorization_revision=2),
+                        replace(target, freshness=replace(source.freshness, expires_at=self.inbox.clock()))):
+            states[0] = invalid
+            self.assertEqual(self.domain(source, "available"), {"cards":[]})
+            with self.assertRaises(AccessDenied):
+                self.domain(source, "claim", evidence=self.claim_evidence(source,data))
+        other_account, other_publisher = self.accounts[1]
+        with closing(sqlite3.connect(self.path)) as db:
+            other_group, = db.execute("SELECT group_id FROM publishers WHERE publisher_id=?",
+                                      (other_publisher,)).fetchone()
+        states[0] = replace(target, account_id=other_account, publisher_id=other_publisher,
+                           group_id=other_group)
+        self.assertEqual(self.domain(source, "available", index=1), {"cards":[]})
+        states[0] = target
+        self.assertEqual(self.domain(source, "available", index=1), {"cards":[]})
+        with self.assertRaises(AccessDenied):
+            self.domain(source, "claim", index=1, evidence=self.claim_evidence(source,data))
+        self.assertEqual(len(self.domain(source, "available")["cards"]), 1)
+        evidence = self.claim_evidence(source,data)
+        claimed = self.domain(source, "claim", evidence=evidence)
+        self.assertEqual(self.domain(source, "claim", evidence=evidence), claimed)
+        self.assertEqual(self.domain(source, "available"), {"cards":[]})
+
+    def test_d66_c65_targeted_offer_fence_blocks_new_old_recipient_without_blocking_others(self):
+        from portal.haos_peer_transport import GroupIntentQuery, VerifiedDesktopScope, VerifiedGroupIntent
+        from portal.haos_version_gate import VersionPointer
+        from portal.haos_targeted_reservation import TargetedReservationBinding, encode_targeted_offer
+        from portal.targeted_card_delivery import verified_reservation_recipient
+
+        self.stage(self.digital,digital=True)
+        source = self.witness()
+        self.deliver(source,self.sync_message("/v1/sync/hello",{"state":source.hello_state()}))
+        exchange = self.exchange(source,1,3)
+        data = source.snapshot["events"][1]["payload"]
+        definition = {k:data[k] for k in ("card_id","generation","handover_id","card_revision","projection_revision")}
+        ids = dict(desktop_id=self.binding.desktop_id,installation_id=self.binding.portal_id,epoch_id=self.binding.epoch_id)
+        states=[]
+        self.inbox = SyntheticInbox(self.path,self.registry,self.binding,self.credential,
+                self.dstream,self.pstream,witness_key=self.witness_key,tls=self.tls,
+                synthetic_ib_enabled=True,trusted_recipient=lambda *_:states[-1])
+        pair = replace(self.binding,contract_version="1.0.0")
+
+        def record(index):
+            account,publisher=self.accounts[index]
+            with closing(sqlite3.connect(self.path)) as db:
+                group,=db.execute("SELECT group_id FROM publishers WHERE publisher_id=?",(publisher,)).fetchone()
+            return TargetedReservationBinding(**ids,**definition,account_id=account,publisher_id=publisher,
+                                              group_id=group,authorization_revision=1)
+
+        def fence(frame):
+            scope=VerifiedDesktopScope(frame.account_id,frame.publisher_id,frame.group_id,1,True,pair.portal_id,
+                                       pair.epoch_id,VersionPointer("desktop",3,"a"*64),binding=pair)
+            intent=VerifiedGroupIntent(scope,GroupIntentQuery(scope.publisher_id,scope.group_id,1,"TEST-SYD"),
+                                       3,VersionPointer("portal",1,"b"*64))
+            self.inbox._fence_transfer_admission(connection=self.server,source=source,intent=intent,recheck=lambda:scope)
+
+        def offer(frame):
+            states.append(verified_reservation_recipient(frame,grant=definition,freshness=source.freshness,**ids))
+            return self.inbox.receive_targeted(_pack(exchange),encode_targeted_offer(frame,exchange["body"]["batch"]),
+                connection=self.server,source=source)
+
+        old=record(0)
+        fence(old)
+        before=self.snapshot_portal()
+        with self.assertRaises(AccessDenied):
+            offer(old)
+        self.assertEqual(self.snapshot_portal(),before)
+        other=record(1)
+        accepted=offer(other)
+        self.assertEqual(_load(accepted)["result"]["ack"]["contiguous_sequence"],3)
+        fence(other)
+        self.assertEqual(offer(other),accepted)
 
     def test_first_sync_physical_update_freeze_projection_grant_and_exclusive_claim(self):
         self.stage(self.physical)
@@ -2299,26 +3648,37 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
     @unittest.skipUnless(os.environ.get("PORTAL_PRIVATE_DNS_BROWSER") == "1"
                          and os.environ.get("B62_BROWSER_BUNDLE"), "Dedicated V2 Chromium fixture")
     def test_d66_paired_v2_passkey_and_card_browser_journey(self):
+        self._paired_v2_browser()
+
+    def _paired_v2_browser(self, *, desktop_write=nullcontext, portal_write=nullcontext,
+                           delivered_source=None, frontend=None):
         from portal.fixture_v2_channel import (_open_fixture_v2_channel,
             _FixtureV2AuthTransport, FIXTURE_V2_COOKIE)
         from portal.fixture_content_v2 import ENDPOINT
-        self.stage(self.digital,digital=True)
-        source = self.witness()
-        self.deliver(source,self.exchange(source,1,3))
+        if delivered_source is None:
+            with desktop_write():
+                self.stage(self.digital,digital=True)
+            source = self.witness()
+            with portal_write():
+                self.deliver(source,self.exchange(source,1,3))
+        else:
+            source = delivered_source
         origin = "https://ltm-portal-fixture.test:18443"
-        frontend = Path(__file__).resolve().parents[2] / "portal/frontend"
+        frontend = frontend if frontend is not None else Path(__file__).resolve().parents[2] / "portal/frontend"
         modules = {"/login.mjs": frontend/"portal-login.mjs",
                    "/passkey.mjs": frontend/"passkey.mjs",
                    "/portal.css": frontend/"portal.css",
                    "/crypto.mjs": Path(os.environ["B62_BROWSER_BUNDLE"])}
         steps = []
 
-        with _open_fixture_v2_channel(self.inbox,connection=self.server,source=source,
-                                      origin=origin) as channel:
-            wire = _FixtureV2AuthTransport(channel,monotonic=lambda:self.ticks)
-            descriptor = wire.descriptor()
-            account = self.session().account_id
-            invitation = wire._issue_fixture_invitation(account)
+        with ExitStack() as lifetime:
+            with portal_write():
+                channel = lifetime.enter_context(_open_fixture_v2_channel(
+                    self.inbox, connection=self.server, source=source, origin=origin))
+                wire = _FixtureV2AuthTransport(channel,monotonic=lambda:self.ticks)
+                descriptor = wire.descriptor()
+                account = self.session().account_id
+                invitation = wire._issue_fixture_invitation(account)
             def route(request_route):
                 request = request_route.request
                 if request.method == "GET" and request.url == origin + "/":
@@ -2338,8 +3698,9 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
                            if part.partition("=")[0].strip() == FIXTURE_V2_COOKIE]
                 self.assertLessEqual(len(matches),1)
                 self.assertEqual(request.header_value("content-type"),"application/jose")
-                reply = wire.exchange(request.header_value("origin"),
-                                      matches[0] if matches else None,request.post_data)
+                with portal_write():
+                    reply = wire.exchange(request.header_value("origin"),
+                                          matches[0] if matches else None,request.post_data)
                 headers = {"content-type": "application/jose" if reply.encrypted else "text/plain",
                            "cache-control": "no-store"}
                 if reply.cookie:
@@ -2351,8 +3712,12 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
             self._v2_browser_journey(origin,descriptor,account,invitation,route=route)
             self.assertTrue(steps and all(status == 200 for status in steps))
 
-        receipt = adopt_portal_poll(*self.d23_poll(source))
+        with portal_write():
+            acknowledgment = self.d23_poll(source)
+        with desktop_write():
+            receipt = adopt_portal_poll(*acknowledgment)
         self.assertEqual(receipt["contiguous_sequence"],3)
+        return receipt
 
 
     @unittest.skipUnless(os.environ.get("PORTAL_PRIVATE_DNS_BROWSER") == "1"
@@ -2365,7 +3730,8 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
     def test_d66_paired_v2_passkey_and_card_synthetic_ib_loopback_tls(self):
         self._paired_v2_loopback_tls(synthetic_ib_display=True)
 
-    def _paired_v2_loopback_tls(self, *, synthetic_ib_display=False):
+    def _paired_v2_loopback_tls(self, *, synthetic_ib_display=False, delivered_source=None,
+                                desktop_write=nullcontext, portal_write=nullcontext):
         import time
 
         from cryptography.hazmat.primitives import serialization
@@ -2375,14 +3741,18 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         from scripts.ltm2_v2_loopback import prepare_listener, trial_server
         from test_portal_private_https_preflight import FixtureCA, issue
 
-        self.stage(self.digital,digital=True)
-        if synthetic_ib_display:
-            from scripts.ltm2_v2_fictional_seed import provision_trial_invitation
+        if delivered_source is None:
+            self.stage(self.digital,digital=True)
+            if synthetic_ib_display:
+                from scripts.ltm2_v2_fictional_seed import provision_trial_invitation
 
-            provision_trial_invitation(self.store, self.session().account_id)
-            self.now = max(self.now,int(datetime.now(timezone.utc).timestamp())+1)
-        source = self.witness()
-        self.deliver(source,self.exchange(source,1,len(source.snapshot["events"])),adopt=synthetic_ib_display)
+                provision_trial_invitation(self.store, self.session().account_id)
+                self.now = max(self.now,int(datetime.now(timezone.utc).timestamp())+1)
+            source = self.witness()
+            self.deliver(source,self.exchange(source,1,len(source.snapshot["events"])),adopt=synthetic_ib_display)
+        else:
+            self.assertFalse(synthetic_ib_display)
+            source = delivered_source
         listener = self.enterContext(socket.socket(socket.AF_INET,socket.SOCK_STREAM))
         listener.bind(("127.0.0.1",0))
         listener.listen(64)
@@ -2407,8 +3777,8 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         launch = dict(env={**os.environ,"HOME":str(home),"XDG_DATA_HOME":str(home/".local/share")},
                       args=[f"--host-resolver-rules=MAP {PRIVATE_FIXTURE_RP} 127.0.0.1","--no-proxy-server"])
 
-        with _open_fixture_v2_channel(self.inbox,connection=self.server,source=source,
-                                      origin=origin) as channel:
+        with portal_write(), _open_fixture_v2_channel(self.inbox,connection=self.server,source=source,
+                                                      origin=origin) as channel:
             wire = _FixtureV2AuthTransport(channel,monotonic=lambda:self.ticks,
                                             synthetic_ib_display=synthetic_ib_display)
             descriptor = wire.descriptor()
@@ -2436,8 +3806,12 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
                 server.run()
                 job.result(timeout=30)
 
-        receipt = adopt_portal_poll(*self.d23_poll(source))
+        with portal_write():
+            acknowledgment = self.d23_poll(source)
+        with desktop_write():
+            receipt = adopt_portal_poll(*acknowledgment)
         self.assert_portal_return_saved_in_desktop(receipt)
+        return receipt
 
     def test_d66_owned_writer_cohorts_ingress_replay_and_domain(self):
         # Rehearse the transaction boundary, not a browser or WebAuthn login.
@@ -2681,7 +4055,24 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         source = self.witness()
         self.deliver(source,self.exchange(source,1,3),adopt=True)
         digital = source.snapshot["events"][1]["payload"]
-        self.domain(source,"claim",evidence=self.claim_evidence(source,digital))
+        claim = self.claim_evidence(source,digital)
+        accepted_claim = self.domain(source,"claim",evidence=claim)
+        from types import SimpleNamespace
+        from portal.haos_card_journal import _old_member_card_rows
+        from portal.assignment_inbox import _mark
+
+        def old_drain():
+            account,publisher = self.accounts[0]
+            with closing(sqlite3.connect(self.path)) as db:
+                db.execute("PRAGMA query_only=ON")
+                db.execute("BEGIN")
+                group, = db.execute("SELECT group_id FROM publishers WHERE publisher_id=?",(publisher,)).fetchone()
+                before = _mark(db)
+                rows = _old_member_card_rows(db,SimpleNamespace(account_id=account,publisher_id=publisher,group_id=group))
+                self.assertEqual(_mark(db),before)
+                return rows
+
+        self.assertEqual(old_drain(),{"cards_pending":True,"card_ib_pending":False})
         material = self.material_evidence(source,digital)
         day = self.d23_v2_day()
         note = dict(_load(material.body),note="TEST-D66 note",ib_date=day,idempotency_key=uid())
@@ -2689,7 +4080,33 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         with self.assertRaises(AccessDenied):
             self.domain(source,evidence.operation,evidence=evidence,index=1)
         submitted = self.domain(source,evidence.operation,evidence=evidence)
+        self.assertEqual(old_drain(),{"cards_pending":True,"card_ib_pending":True})
         self.assertEqual(self.domain(source,evidence.operation,evidence=evidence),submitted)
+        from portal.haos_peer_transport import GroupIntentQuery, VerifiedDesktopScope, VerifiedGroupIntent
+        from portal.haos_version_gate import VersionPointer
+
+        with closing(sqlite3.connect(self.path)) as db:
+            account,publisher = self.accounts[0]
+            group, = db.execute("SELECT group_id FROM publishers WHERE publisher_id=?",(publisher,)).fetchone()
+        pair = replace(self.binding,contract_version="1.0.0")
+        scope = VerifiedDesktopScope(account,publisher,group,2,True,pair.portal_id,pair.epoch_id,
+                                    VersionPointer("desktop",5,"a"*64),binding=pair)
+        intent = VerifiedGroupIntent(scope,GroupIntentQuery(publisher,group,2,"TEST-SYD"),
+                                     5,VersionPointer("portal",2,"b"*64))
+        self.inbox._fence_transfer_admission(connection=self.server,source=source,intent=intent,recheck=lambda:scope)
+        with self.assertRaises(AccessDenied):
+            self.inbox._fence_transfer_admission(connection=self.server,source=source,
+                intent=replace(intent,query=replace(intent.query,target_group="TEST-VEST")),recheck=lambda:scope)
+        self.inbox._fence_transfer_admission(connection=self.server,source=source,intent=intent,recheck=lambda:scope)
+        self.assertEqual(self.domain(source,"claim",evidence=claim),accepted_claim)
+        self.assertEqual(self.domain(source,evidence.operation,evidence=evidence),submitted)
+        with self.assertRaises(AccessDenied):
+            self.domain(source,"retain",evidence=self.d22_action_evidence(source,digital,"loans.retain"))
+        fresh_note = dict(note,note="TEST-D66 second note",idempotency_key=uid())
+        with self.assertRaises(AccessDenied):
+            self.domain(source,evidence.operation,evidence=replace(evidence,body=_pack(fresh_note),
+                payload_sha256=digest(fresh_note),request_id=uid(),operation_id=uid()))
+
         other = dict(note,note="TEST-D66 conflicting replay")
         with self.assertRaises(AccessDenied):
             self.domain(source,evidence.operation,evidence=replace(evidence,body=_pack(other),payload_sha256=digest(other)))
@@ -2700,6 +4117,8 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
                     body=_pack(body),payload_sha256=digest(body),request_id=uid(),operation_id=uid()))
 
         self.domain(source,"return",evidence=self.d22_action_evidence(source,digital,"loans.return",complete=False))
+        # A local return alone has not reconciled the old membership's obligations.
+        self.assertEqual(old_drain(),{"cards_pending":True,"card_ib_pending":True})
         poll,raw,receipt = self.d24_poll(source,0)
         events = _load(raw)["result"]["batch"]["events"]
         self.assertEqual([e["event_type"] for e in events], ["digital.claim","ib.note.request","digital.return"])
@@ -3104,6 +4523,13 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         token = accounts.login("TEST-D66 Directory","Fictional test password 20!","TEST-D66")
         account_id = self.accounts[0][0]
 
+        from desktop_directory import read_delivered_account_scope
+
+        def desktop_scope(group, revision, now=None):
+            return read_delivered_account_scope(self.store,account_id=account_id,
+                publisher_id=self.accounts[0][1],group_id=group,role="group_assistant",
+                revision=revision,now=now)
+
         def publish(kind,target):
             publish_directory(self.store,accounts,token,kind=kind,target_id=target)
 
@@ -3124,12 +4550,32 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         self.now = max(self.now,int(datetime.now(timezone.utc).timestamp()))
         source = self.witness()
         initial = self.exchange(source,2,4)
+        with self.assertRaises(OutboxQuarantined):
+            desktop_scope(first,2)
         with patch.object(source,"verify_account_event",return_value=False):
             with self.assertRaises(AccessDenied):
                 self.deliver(source,initial)
         reply = self.deliver(source,initial,drop=True)
         self.d24_r1_reopen()
         self.assertEqual(self.deliver(self.witness(),initial,adopt=True),reply)
+
+        scope = desktop_scope(first,2)
+        self.assertEqual(scope.delivered_sequence,4)
+        self.assertEqual(_load(scope.event)["payload"]["group_id"],first)
+        from scripts.ltm2_haos_peer_bridge import _receive_account_scope, _send_account_scope
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            result = pool.submit(_receive_account_scope,self.inbox,self.server)
+            self.assertTrue(_send_account_scope(self.client,read_scope=lambda:desktop_scope(first,2),
+                authorize=lambda:self.desktop.authorize_transport(self.client,self.credential)))
+            result.result(timeout=3)
+        self.assertTrue(self.inbox.verify_committed_account_scope(scope.event,
+            stream_id=scope.stream_id,watermark=scope.delivered_sequence,
+            delivery_commit=scope.delivered_commit_id,connection=self.server))
+        with self.assertRaises(AccessDenied):
+            self.inbox.verify_committed_account_scope(scope.event,stream_id=scope.stream_id,
+                watermark=scope.delivered_sequence,delivery_commit=uid(),connection=self.server)
+        with self.assertRaises(OutboxQuarantined):
+            desktop_scope(first,2,datetime.fromisoformat(_load(scope.event)["payload"]["expires_at"]))
 
         source = self.witness()
         assistant = replace(self.session(),auth_revision=2)
@@ -3154,6 +4600,8 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         self.assertNotIn(b"4512345678",_pack(source.snapshot["events"]))
 
         self.store.mutate("publisher.save",dict(id=self.publisher,name="TEST-D21-PUBLISHER",group="TEST-GROUP-02"))
+        with self.assertRaises(OutboxQuarantined):
+            desktop_scope(first,2)
         publish("authorization.snapshot",account_id)
         publish("group.status.project",first)
         publish("group.status.project",second)

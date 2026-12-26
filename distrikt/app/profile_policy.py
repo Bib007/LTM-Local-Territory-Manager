@@ -76,6 +76,27 @@ POST={
  '/api/geo/download':('geo.view','geo.edit','connections.manage'), '/api/geo/pause':('geo.edit',),
  '/api/photo/read':('ib.view','ib.edit'), '/api/photo/cancel':('ib.view','ib.edit'),
  '/api/portal/connection-test':('settings.manage','users.manage','roles.manage'),
+ '/api/portal/publisher-preview':('settings.manage','users.manage','roles.manage','publishers.view'),
+ '/api/portal/publisher-confirm':('settings.manage','users.manage','roles.manage','publishers.view'),
+ '/api/portal/invite-mail-settings':('settings.manage','users.manage','roles.manage','publishers.view'),
+ '/api/portal/origin-policy':('settings.manage','users.manage','roles.manage','publishers.view'),
+ '/api/portal/publisher-access':('settings.manage','users.manage','roles.manage','publishers.view'),
+ # Group moves require both Portal administration and publisher management.
+ '/api/portal/publisher-group-intent':('settings.manage','users.manage','roles.manage',
+                                      'publishers.view','publishers.manage'),
+ '/api/portal/card-plan':('settings.manage','users.manage','roles.manage','cards.view','loans.view','loans.issue'),
+ '/api/portal/card-preview':('settings.manage','users.manage','roles.manage',
+                             'publishers.view','cards.view','loans.view','loans.issue'),
+ '/api/portal/card-issue':('settings.manage','users.manage','roles.manage',
+                           'publishers.view','cards.view','loans.view','loans.issue'),
+ # First authenticate the local operator; the paired handlers then recheck
+ # the chosen publisher, current access and the exact operation independently.
+ '/api/portal/directory-publish':('settings.manage','users.manage','roles.manage','publishers.view'),
+ '/api/portal/directory-proposal':('settings.manage','users.manage','roles.manage','publishers.view'),
+ '/api/portal/fictional-ib-review':('settings.manage','users.manage','roles.manage','publishers.view',
+                                  'ib.view','ib.edit'),
+ '/api/portal/fixture-owned-card-scope':('settings.manage','users.manage','roles.manage',
+                                      'publishers.view','cards.view','loans.view','loans.issue'),
  '/api/portal/fixture-proposal-decision':('settings.manage','users.manage','roles.manage'),
  '/api/open-data':('settings.manage',), '/api/shutdown':('settings.manage',),
 }

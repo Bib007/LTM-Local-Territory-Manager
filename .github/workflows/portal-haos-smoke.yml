@@ -34,6 +34,15 @@ on:
       - 'scripts/ltm2_fictional_tls_exporter.py'
       - 'scripts/ltm2_fictional_exporter_hello.py'
       - 'tests/integration/haos_peer_bridge.sh'
+      - 'tests/integration/haos_installed_pair_contact.sh'
+      - 'tests/integration/haos_desktop_operator_browser.py'
+      - 'tests/integration/test_portal_haos_desktop_beta.py'
+      - 'tests/integration/haos_installed_pair_roundtrip.sh'
+      - 'tests/integration/test_portal_haos_peer_bridge.py'
+      - 'tests/integration/haos_staged_desktop_first_offer.py'
+      - 'scripts/ltm2_fictional_pair_marker.py'
+      - 'scripts/ltm2_fictional_a05_exchange.py'
+      - 'scripts/g41-fictional-marker/**'
       - 'scripts/ltm2_v2_fictional_certificates.py'
       - 'tests/integration/test_portal_v2_peer_process_probe.py'
       - 'tests/integration/test_portal_haos_private_runtime_probe.py'
@@ -529,6 +538,7 @@ jobs:
           PYTHONPATH=tests/integration:. python3 -m unittest test_private_haos_desktop_transfer test_private_haos_vm_boot_gate -v
           python3 scripts/rehearse_haos_beta10_upgrade.py --private-fictional
           python3 tests/integration/rehearse_haos_beta10_staged_update.py --private-fictional --commit "$(git rev-parse HEAD)"
+          python3 tests/integration/rehearse_haos_beta10_staged_update.py --private-fictional --commit "$(git rev-parse HEAD)" --private-pc-route
 
       - name: Build private local Supervisor app and run provisioned login shell
         if: matrix.arch == 'amd64'
@@ -545,8 +555,10 @@ jobs:
           export_container=
           capsule=
           browser_scratch=
+          desktop_pair_volume=
           cleanup() {
-            docker rm -f "$app" >/dev/null 2>&1 || true
+            docker rm -f "$app" "$app-desktop" >/dev/null 2>&1 || true
+            if [ -n "$desktop_pair_volume" ]; then docker volume rm "$desktop_pair_volume" >/dev/null 2>&1 || true; fi
             if [ -n "$export_container" ]; then docker rm -f "$export_container" >/dev/null 2>&1 || true; fi
             if [ -n "$capsule" ]; then rm -rf -- "$capsule"; fi
             if [ -n "$proof_network" ]; then docker network rm "$proof_network" >/dev/null 2>&1 || true; fi
@@ -631,6 +643,34 @@ jobs:
             --mount "type=bind,source=$temp/enabled.json,target=/data/options.json,readonly" \
             --mount "$mounted,readonly" --mount "$helper" --mount "$client_trust" ltm-haos-portal-app:ci >/dev/null
           test "$(docker inspect --format '{{len .HostConfig.PortBindings}}' "$app")" = 0
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' ltm-desktop-haos-fixture:ci)" = "$(git rev-parse HEAD)"
+          desktop_pair_volume="$(docker volume create)"
+          test "$desktop_pair_volume" != "$identity"
+          docker run -d --name "$app-desktop" "${restrictions[@]}" --ip 172.30.32.3 \
+            --cap-add CHOWN --cap-add SETUID --cap-add SETGID \
+            --mount "type=volume,source=$desktop_pair_volume,target=/data" ltm-desktop-haos-fixture:ci >/dev/null
+          test "$(docker inspect --format '{{len .HostConfig.PortBindings}}' "$app-desktop")" = 0
+          docker run --rm -i "${restrictions[@]}" --ip 172.30.32.2 --user 10002:10002 \
+            --entrypoint python ltm-desktop-haos-fixture:ci - <<'PY'
+          import json, time
+          from http.client import HTTPConnection
+
+          deadline = time.monotonic() + 20
+          while time.monotonic() < deadline:
+              conn = HTTPConnection("172.30.32.3", 8099, timeout=2)
+              try:
+                  conn.request("GET", "/api/bootstrap", headers={
+                      "X-Forwarded-Prefix": "/api/hassio_ingress/desktop-fictional-smoke-123"})
+                  reply = conn.getresponse()
+                  assert reply.status == 200 and not json.loads(reply.read())["signed_in"]
+                  break
+              except OSError:
+                  time.sleep(.2)
+              finally:
+                  conn.close()
+          else:
+              raise RuntimeError("Independent Desktop frontend did not start")
+          PY
           direct="$(docker exec "$app" python -c 'import json,sys,time; sys.path.insert(0,"/proof"); from hop import inspect
           deadline=time.monotonic()+12
           while time.monotonic()<deadline:
@@ -659,3 +699,46 @@ jobs:
               --mount "$browser_volatile" --mount "type=bind,source=$PWD/tests/integration/portal_private_rp_hop.py,target=/proof/portal_private_rp_hop.py,readonly" \
               --mount "$client_trust" --mount "$browser_proof" --entrypoint python \
               ltm-haos-browser-proof:ci /proof/browser.py --private-fictional
+          test "$(docker inspect --format '{{.State.Running}}' "$app-desktop")" = true
+          test "$(docker inspect --format '{{.State.Running}}' "$app")" = true
+          echo "Both exact app services ran side by side on an internal network; their persistent volumes were separate. No Supervisor installation or paired sync."
+          # Drop the previous isolated subnet before the same two images start
+          # with their explicit private peer profiles.
+          docker rm -f "$app" "$app-desktop" >/dev/null
+          docker network rm "$proof_network" >/dev/null
+          proof_network=
+          bash tests/integration/haos_installed_pair_contact.sh ltm-haos-portal-app:ci ltm-desktop-haos-fixture:ci ltm-haos-browser-proof:ci
+      - name: Build the ARM64 Portal app for the paired card test
+        if: matrix.arch == 'arm64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          stage="$(python3 -m scripts.stage_haos_portal_app --private-fictional --bundle "$RUNNER_TEMP/ltm-haos-runtime-content.mjs")"
+          trap 'rm -rf -- "$stage"' EXIT
+          docker build -t ltm-haos-portal-app:ci "$stage"
+          test "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' ltm-haos-portal-app:ci)" = "$(git rev-parse HEAD)"
+
+      - name: Verify the full fictional card round trip inside the exact two HAOS images
+        shell: bash
+        run: |
+          npm --prefix scripts/g41-fictional-marker ci --ignore-scripts --no-audit --no-fund
+          bash tests/integration/haos_installed_pair_roundtrip.sh ltm-haos-portal-app:ci ltm-desktop-haos-fixture:ci
+      - name: Verify the full card round trip under the existing HAOS beta app identities
+        if: matrix.arch == 'amd64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          temp="$(mktemp -d)"
+          trap 'rm -rf -- "$temp"' EXIT
+          revision="$(git rev-parse HEAD)"
+          bundle="$RUNNER_TEMP/ltm-haos-runtime-content.mjs"
+          git fetch --no-tags --depth=1 origin 27da3ae7e89c2cfdc64ac6f8c4e764ee80eaa620
+          portal="$(python3 -m scripts.stage_haos_device_preview --private-fictional --public-tunnel --paired-connection \
+            --bundle "$bundle" --expected-revision "$revision" --expected-bundle-sha256 "$(sha256sum "$bundle" | cut -d' ' -f1)")"
+          trap 'rm -rf -- "$temp" "$(dirname "$portal")"' EXIT
+          python3 scripts/stage_private_haos_beta10_upgrade.py --private-fictional --paired-connection \
+            --commit "$revision" --output "$temp/desktop"
+          test "$(basename "$portal")" = ltm_portal_fixture_preview
+          docker build -t ltm-existing-portal:ci "$portal"
+          docker build -t ltm-existing-desktop:ci "$temp/desktop/distrikt"
+          bash tests/integration/haos_installed_pair_roundtrip.sh ltm-existing-portal:ci ltm-existing-desktop:ci existing-channel

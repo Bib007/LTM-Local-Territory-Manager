@@ -931,14 +931,19 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   const period=state.settings.dashboard_chart_period==='calendar'?'calendar':'service';
   openDialog(`<h2>${ui('Redigér forside')}</h2><form data-work-form="dashboard-goals">${input('queue','Grænse for ældste ledige kort · dage')}${input('loan','Grænse for gennemsnitlig udleveringstid · dage')}<p class="hint">${ui('Grænserne er vejledende og ændrer ikke gennemgangsstatistik eller regler for udlån. Et tomt felt slår grænsen fra.')}</p><label for="dashboardChartPeriod">${ui('Gennemgange pr. måned')}</label><select id="dashboardChartPeriod" name="chart_period"><option value="service" ${period==='service'?'selected':''}>${esc(I18n.text('Tjenesteår (sep.–aug.)'))}</option><option value="calendar" ${period==='calendar'?'selected':''}>${esc(I18n.text('Kalenderår (jan.–dec.)'))}</option></select>${formEnd()}</form>`,I18n.language());
  },
+ portalPairingLabel(){
+  if(state.haos_pairing_state==='paired')return 'Portal er parret med Desktop.';
+  if(state.haos_pairing_state==='setup')return 'Portal er ikke parret. Ingen distriktsdata bliver synkroniseret.';
+  return 'Portalens parring er ikke bekræftet.';
+ },
  portalSetupNotice(){
   // Only the administrator's server projection carries setup state.
-  // A manual probe is deliberately not treated as an online Portal.
+  // Saved pairing is separate from connectivity and synchronization.
   if(state.settings?.portal_setup?.state!=='setup')return '';
   return `<section class="panel dashboardStart" data-portal-setup-notice aria-labelledby="dashboard-portal-setup-title">
     <div><h3 id="dashboard-portal-setup-title">${ui('LTM Portal')} · ${ui('Opsætning')}</h3>
-    <p class="hint">${ui('Portal er ikke parret. Ingen distriktsdata bliver synkroniseret.')}</p></div>
-    ${this.settingsTabs().some(([key])=>key==='connections')?'<button type="button" class="attentionLink" data-work="connections">'+ui('Åbn forbindelsesindstillinger')+'</button>':''}
+    <p class="hint" role="status">${ui(this.portalPairingLabel())}</p></div>
+    ${typeof ProfilesUI!=='undefined'&&ProfilesUI.pageAllowed('Portal')?'<button type="button" class="attentionLink" data-navigation="2:3">'+ui('Åbn Portaladministration')+'</button>':this.settingsTabs().some(([key])=>key==='connections')?'<button type="button" class="attentionLink" data-work="connections">'+ui('Åbn forbindelsesindstillinger')+'</button>':''}
   </section>`;
  },
  dashboard(){
@@ -1241,9 +1246,16 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   this.remember();this.followupFilter=filter;this.followupQuery='';this.followupLimit=100;GeoUI.dirty=false;page='Opfølgninger';this.menu(false);render();
  },
  followupsSummary(){const loaded=(typeof GeoUI!=='undefined'&&GeoUI.loaded)||!!state?.ib_reviews?.length||!!(state?.profile&&typeof ProfilesUI!=='undefined'&&!ProfilesUI.has('geo.view')),items=loaded?this.followupItems():[];return `<section class="panel dashboardAttention"><span class="eyebrow">${ui('NÆSTE SKRIDT')}</span><h3>${ui('Opfølgninger')}</h3><p class="hint">${ui('Kortkontrol, genprint og adresseændringer samlet ét sted. For gamle udleveringer findes under Forkyndere.')}</p>${loaded?`<p><b>${ui('Til opfølgning: {count}',{count:items.length})}</b></p>${items.slice(0,3).map(r=>`<button class="attentionCard" data-work="followups" data-value="${r.category}"><span>${r.card?`${ui('Kort')} ${esc(r.card.number)}`:esc(r.change.after.label||'')}<small>${ui(r.text,r.params)}</small></span><span aria-hidden="true">→</span></button>`).join('')}`:''}<button class="attentionLink" data-work="followups">${ui('Åbn opfølgninger →')}</button></section>`;},
+ portalAdminEnabled(){
+  return this.separatePortalSettings() && state.settings.portal_setup.state==='setup';
+ },
+ separatePortalSettings(){
+  return ['configured','not_configured','invalid'].includes(state?.haos_deployment_state)
+   && ['disabled','setup'].includes(state?.settings?.portal_setup?.state);
+ },
  settingsTabs(){
   const allowed=k=>typeof ProfilesUI==='undefined'||ProfilesUI.settingsAllowed(k);
-  return [['general','Menighedstilpasning'],['areas','Områder'],['printing','Print'],...(typeof UsageStatsUI!=='undefined'?[['usage','Brugsstatistik']]:[]),['connections','Forbindelser'],['import','Import'],['data','Backup og eksport'],['sharing','Deling og QR'],...(typeof ProfilesUI!=='undefined'?[['users','Brugere og roller']]:[])].filter(([k])=>allowed(k));
+  return [['general','Menighedstilpasning'],['areas','Områder'],['printing','Print'],...(typeof UsageStatsUI!=='undefined'?[['usage','Brugsstatistik']]:[]),['connections','Forbindelser'],...(this.separatePortalSettings()?[['portal','LTM Portal']]:[]),['import','Import'],['data','Backup og eksport'],['sharing','Deling og QR'],...(typeof ProfilesUI!=='undefined'?[['users','Brugere og roller']]:[])].filter(([k])=>allowed(k));
  },
  normalizeSettingsSection(){
   const tabs=this.settingsTabs();
@@ -1321,7 +1333,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
  },
  afterRender(){if(typeof window.requestAnimationFrame!=='function')return;const same=this.lastPage===page,y=same?(window.scrollY||0):this.scroll;this.lastPage=page;this.scroll=0;
   const app=el('app');if(!app)return;
-  if(page==='Indstillinger'){app.insertAdjacentHTML('afterbegin',this.settingsNav());if(Navigation.settingsSection==='import'&&typeof SetupUI!=='undefined')app.querySelector('.foot')?.insertAdjacentHTML('beforebegin',SetupUI.imports());for(const key of ['general','areas','printing','connections','import','data','sharing','advanced','users']){const n=el('settings-'+key);if(n){const panel=n.closest('.panel');if(typeof ProfilesUI!=='undefined'&&!ProfilesUI.settingsAllowed(key))panel.remove();else panel.hidden=key!==Navigation.settingsSection;}}if(Navigation.settingsSection==='connections'){AddressSourceUI.load();if(typeof ShareUI.connectionHTML==='function'){el('settings-connections')?.closest('.panel').insertAdjacentHTML('beforeend',ShareUI.connectionHTML());ShareUI.loadConnection();}if(typeof ConnectionBackupUI!=='undefined')el('settings-connections')?.closest('.panel').insertAdjacentHTML('beforeend',ConnectionBackupUI.html());}if(Navigation.settingsSection==='data'&&(typeof ProfilesUI==='undefined'||ProfilesUI.has('settings.manage')))el('settings-data')?.insertAdjacentHTML('afterend',`<div class="notice"><b>${ui('Installeret version {version}',{version:state.version})}</b><p>${ui('Hent en frisk privat backup før en Home Assistant-opdatering. Afinstaller ikke appen.')}</p>${this.backupHistory()}</div>`);}
+  if(page==='Indstillinger'){app.insertAdjacentHTML('afterbegin',this.settingsNav());if(Navigation.settingsSection==='import'&&typeof SetupUI!=='undefined')app.querySelector('.foot')?.insertAdjacentHTML('beforebegin',SetupUI.imports());for(const key of ['general','areas','printing','connections','portal','import','data','sharing','advanced','users']){const n=el(key==='portal'?'settings-portal-page':'settings-'+key);if(n){const panel=n.closest('.panel');if(typeof ProfilesUI!=='undefined'&&!ProfilesUI.settingsAllowed(key))panel.remove();else panel.hidden=key!==Navigation.settingsSection;}}if(Navigation.settingsSection==='connections'){AddressSourceUI.load();if(typeof ShareUI.connectionHTML==='function'){el('settings-connections')?.closest('.panel').insertAdjacentHTML('beforeend',ShareUI.connectionHTML());ShareUI.loadConnection();}if(typeof ConnectionBackupUI!=='undefined')el('settings-connections')?.closest('.panel').insertAdjacentHTML('beforeend',ConnectionBackupUI.html());}if(Navigation.settingsSection==='data'&&(typeof ProfilesUI==='undefined'||ProfilesUI.has('settings.manage')))el('settings-data')?.insertAdjacentHTML('afterend',`<div class="notice"><b>${ui('Installeret version {version}',{version:state.version})}</b><p>${ui('Hent en frisk privat backup før en Home Assistant-opdatering. Afinstaller ikke appen.')}</p>${this.backupHistory()}</div>`);}
   if(page==='Indstillinger'&&Navigation.settingsSection==='data'&&typeof ProfileBackupUI!=='undefined')el('settings-data')?.closest('.panel').insertAdjacentHTML('beforeend',ProfileBackupUI.html());
   if(page==='Indstillinger'&&Navigation.settingsSection==='data')el('settings-data')?.closest('.panel').insertAdjacentHTML('beforeend',this.runtimePanel());
   if(page==='Kortoversigt')app.insertAdjacentHTML('beforeend',this.filters());

@@ -1,4 +1,4 @@
-"""Private Supervisor app entry point: only an explicit fictional login trial."""
+"""Private Supervisor entry point: explicit fictional login or peer trial."""
 import json
 import os
 from pathlib import Path
@@ -13,9 +13,11 @@ from scripts.preflight_ltm2_private_https import origin_identity
 
 OPTIONS = Path("/data/options.json")
 TRUST = Path("/config/fictional-trust")
+PEER_TRUST = Path("/config/fictional-peer")
 HANDOFF_PARENT = Path("/tmp/ltm-portal-beta1-control")
 WINDOW = 45
 PROFILE = "fictional_auth_loopback"
+PEER_PROFILE = "fictional_peer_only"
 
 
 def strict_options(path):
@@ -33,6 +35,8 @@ def strict_options(path):
         raise ValueError("Invalid Portal test options")
     if options["profile"] == "disabled" and options["origin"] == "":
         return None
+    if options["profile"] == PEER_PROFILE and options["origin"] == "":
+        return PEER_PROFILE
     if options["profile"] != PROFILE or type(options["origin"]) is not str:
         raise ValueError("Invalid Portal test profile")
     host, _, port = origin_identity(options["origin"])
@@ -50,12 +54,31 @@ def _write_handoff(folder, server, url, invitation):
         json.dump({"profile": PROFILE, "url": url, "invitation": invitation}, file)
 
 
+def serve_peer_fixture(options_path, peer_dir, action, **data):
+    """Run the paired test from Portal startup, never from Supervisor ingress.
+
+    This Python-only entry is for an isolated launcher carrying the marker
+    and handoff. Options by themselves never open a write path.
+    """
+    if strict_options(options_path) != PEER_PROFILE:
+        raise ValueError("An explicit isolated peer profile is required")
+    from scripts.ltm2_haos_peer_bridge import portal_first_offer, portal_return_poll
+    operations = {"offer": portal_first_offer, "return": portal_return_poll}
+    if action not in operations:
+        raise ValueError("Unsupported Portal fixture action")
+    return operations[action](peer_dir, **data)
+
+
 def serve(*, options_path=OPTIONS, trust_dir=TRUST, bundle_path=BUNDLE, handoff=HANDOFF_PARENT,
-          on_ready=None):
+          on_ready=None, peer_dir=PEER_TRUST):
     """Boot the existing real sign-in flow without exposing the listener."""
     origin = strict_options(options_path)
     if origin is None:
         return "disabled"
+    if origin == PEER_PROFILE:
+        from scripts.ltm2_haos_peer_bridge import portal_once
+        portal_once(peer_dir, idle_timeout=30, bound=True)
+        return "peer_finished"
     credentials = _credentials(trust_dir)
     for path in credentials.values():
         _private(path)
@@ -95,6 +118,9 @@ def main():
         return 78
     if state == "disabled":
         print("Private Portal trial is disabled; no listener was opened.")
+        return 0
+    if state == "peer_finished":
+        print("Private Portal peer trial ended. Synchronization remains disabled.")
         return 0
     print("Private Portal trial ended. Container-local fictional data and launch credentials were discarded.")
     return 0

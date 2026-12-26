@@ -31,6 +31,8 @@ Default: disabled; manual-only boot; no Host networking, Ingress, published
 ports, or Supervisor access. The opt-in fictional HTTPS profile still
 requires isolated test credentials and only binds container loopback. Do not
 put keys, database files, login invitations or app data in this source tree.
+The separate fictional peer profile requires a read-only test capsule and
+allows authenticated contact on the isolated app network, not data sync.
 This layout does not enable user sign-in from a phone, public access or sync.
 """
 
@@ -46,7 +48,7 @@ def _verify_config(path):
             or config["boot"] != "manual_only" or config["host_network"] is not False
             or config["ingress"] is not False or config["map"] != [{"type": "app_config", "read_only": True}]
             or config["options"] != {"profile": "disabled", "origin": ""}
-            or config["schema"] != {"profile": "list(disabled|fictional_auth_loopback)", "origin": "str"}):
+            or config["schema"] != {"profile": "list(disabled|fictional_auth_loopback|fictional_peer_only)", "origin": "str"}):
         raise ValueError("The reviewed default-disabled Portal manifest changed")
 
 

@@ -36,6 +36,16 @@ jobs:
             grep -E "^${test} .*[.][.][.] ok$" "$RUNNER_TEMP/f33.log"
           done
         shell: bash
+      - name: HAOS isolated card workspace and signed pairing
+        env:
+          PYTHONPATH: .:distrikt/app
+        run: python -m unittest discover -s tests/integration -p test_haos_card_provision.py -v
+      - name: Paired Portal login with real peer checks and passkey reuse
+        env:
+          PYTHONPATH: .:distrikt/app
+        run: |
+          python -m pip install --only-binary=:all: httpx==0.28.1
+          python -m unittest discover -s tests/integration -p test_haos_owned_pair.py -k both_owned_registries -v
       - name: Portal own-group presentation regressions
         run: node --test tests/integration/portal-group-roster.test.mjs
       - name: A05 exact contract regression

@@ -242,11 +242,17 @@ class Reservations(CardAssignments):
         return body
 
     def _request(self, session, evidence):
-        require(type(evidence) is VerifiedEnvelope and evidence.contract_version == self._contract_version
-                and evidence.operation == "cards.claim"
-                and (evidence.installation_id, evidence.epoch_id, evidence.auth_revision)
-                    == (session.installation_id, session.epoch_id, session.auth_revision)
-                and hashlib.sha256(evidence.body).hexdigest() == evidence.payload_sha256)
+        from .paired_beta_local_action import PairedBetaLocalAction
+        if type(evidence) is PairedBetaLocalAction:
+            require(self._contract_version == V2)
+            evidence.verify(session, "cards.claim", peer=(journal_peer(self._db), session.installation_id,
+                            session.epoch_id), stream_id=self._stream_id)
+        else:
+            require(type(evidence) is VerifiedEnvelope and evidence.contract_version == self._contract_version
+                    and evidence.operation == "cards.claim"
+                    and (evidence.installation_id, evidence.epoch_id, evidence.auth_revision)
+                    == (session.installation_id, session.epoch_id, session.auth_revision))
+        require(hashlib.sha256(evidence.body).hexdigest() == evidence.payload_sha256)
         uuid(evidence.request_id)
         uuid(evidence.operation_id)
         require(self._clock().timestamp() < evidence.expires_at)
@@ -288,8 +294,14 @@ class Reservations(CardAssignments):
                     and self._record(status.card_id) == record
                     and self._latest(status.card_id) == reservation
                     and self._db.execute("SELECT * FROM assignments WHERE loan_id=?", (loan,)).fetchone() == assignment)
-            return self._fresh_all((actor.freshness,status.freshness,final.freshness),
-                                   expiry=_time_from_evidence(evidence))
+            until = self._fresh_all((actor.freshness,status.freshness,final.freshness),
+                                    expiry=_time_from_evidence(evidence))
+            from .paired_beta_local_action import PairedBetaLocalAction
+            if type(evidence) is PairedBetaLocalAction:
+                until = min(until, evidence.verify(session, "cards.claim",
+                    peer=(journal_peer(self._db), session.installation_id, session.epoch_id),
+                    stream_id=self._stream_id))
+            return until
         check()
         if final_checks is not None:
             final_checks.append(check)
@@ -316,6 +328,8 @@ class Reservations(CardAssignments):
             existing = self._receipt(actor,evidence,request)
             if existing is not None:
                 return self._retry_locked(policy,session,evidence,request,actor,existing,final_checks=final_checks)
+            from .storage import require_open_d21_admission
+            require_open_d21_admission(self._db,session)
             card = request["card_id"]
             proof, data = self._ready(policy,instance,card)
             require(all(request[k] == data[k] for k in
@@ -357,7 +371,13 @@ class Reservations(CardAssignments):
                     self._latest(card),self._loan_row(loan),
                     self._db.execute("SELECT * FROM assignments WHERE loan_id=?", (loan,)).fetchone()))
                 readiness_proofs = readiness(True) if readiness is not None else ()
-                return self._fresh_all((*proofs,*readiness_proofs), expiry=_time_from_evidence(evidence))
+                until = self._fresh_all((*proofs,*readiness_proofs), expiry=_time_from_evidence(evidence))
+                from .paired_beta_local_action import PairedBetaLocalAction
+                if type(evidence) is PairedBetaLocalAction:
+                    until = min(until, evidence.verify(session, "cards.claim",
+                        peer=(journal_peer(self._db), session.installation_id, session.epoch_id),
+                        stream_id=self._stream_id))
+                return until
             check()
             if final_checks is not None:
                 final_checks.append(check)

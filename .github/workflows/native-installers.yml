@@ -40,10 +40,12 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && inputs.publish_direct_assets && inputs.confirmed_installation == 'INSTALLERS-VERIFIED' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop')
     uses: ./.github/workflows/check.yml
   windows-installer:
+    if: github.event_name != 'pull_request' || github.head_ref != 'feature/ltm2-haos-congregation-beta'
     uses: ./.github/workflows/windows-installer.yml
     with:
       artifact_name: ltm-native-Windows installer
   native:
+    if: github.event_name != 'pull_request' || github.head_ref != 'feature/ltm2-haos-congregation-beta'
     name: ${{ matrix.label }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 50

@@ -133,7 +133,12 @@ class HaosDesktopCapsuleTests(unittest.TestCase):
         desktop_peer = root / runner.PEER_FOLDER
         for path in (base, portal, desktop_peer):
             path.mkdir(mode=0o700)
+        from scripts.ltm2_haos_portal_app import PEER_PROFILE, serve
         bridge.prepare(portal, desktop_peer)
+        bridge.prepare_journal(desktop_peer)
+        options = root / "portal-options.json"
+        options.write_text(json.dumps({"profile": PEER_PROFILE, "origin": ""}))
+        before = (portal / "portal.sqlite3").read_bytes()
         addresses = {bridge.PORTAL: "127.0.0.2", bridge.DESKTOP: "127.0.0.3"}
         with socket.socket() as test_socket:
             test_socket.bind((addresses[bridge.PORTAL], 0))
@@ -165,12 +170,22 @@ class HaosDesktopCapsuleTests(unittest.TestCase):
             ready = threading.Event()
             with patch.object(bridge, "_address", addresses.__getitem__), patch.object(bridge, "PORT", peer_port), \
                     patch.object(bridge, "print", lambda *_a, **_kw: ready.set(), create=True), ThreadPoolExecutor(1) as pool:
-                receiver = pool.submit(bridge.portal_once, portal)
+                receiver = pool.submit(serve, options_path=options, peer_dir=portal)
                 self.assertTrue(ready.wait(5))
                 self.assertEqual(call(endpoint, value={}, **session)[1]["result"]["transport"], "fixture_quarantined")
-                self.assertFalse(receiver.result(5)["portal_domain_writes"])
+                view = call("/api/state", **session)[1]["settings"]["portal_setup"]
+                self.assertEqual(view["last_probe"], "fixture_quarantined")
+                self.assertEqual(view["state"], "setup")
+                self.assertTrue(view["can_test_connection"])
+                self.assertGreater(view["last_probe_remaining_ms"], 0)
+                self.assertLessEqual(view["last_probe_remaining_ms"], 300000)
+
+                self.assertEqual(receiver.result(5), "peer_finished")
+                self.assertEqual((portal / "portal.sqlite3").read_bytes(), before)
                 # Same paired material without an answering peer cannot re-use the old proof.
                 self.assertEqual(call(endpoint, value={}, **session)[1]["result"]["transport"], "unverified")
+                self.assertEqual(call("/api/state", **session)[1]["settings"]["portal_setup"]["last_probe"],
+                                 "unverified")
             state = call("/api/state", **session)[1]["settings"]["portal_setup"]
             self.assertEqual(state["state"], "setup")
             self.assertEqual(state["origin"], "https://browser-only.invalid")

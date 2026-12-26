@@ -1,0 +1,1033 @@
+"""Private HAOS card baseline setup and checks after normal account pairing."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
+import os
+import socket
+import socketserver
+import sqlite3
+from threading import Thread
+from time import monotonic
+
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+from .access_policy import emergency_stopped, require
+from .beta_data_version import BetaDataVersion
+from .contract_version import V2
+from .haos_card_activation import (initialize_portal_card_baseline, read_desktop_card_baseline,
+                                   read_portal_card_baseline)
+from .haos_deployment import isolated_owned_login_image
+from .haos_pair_cli import desktop_module
+from .haos_peer_transport import _addresses, _paths, _read, _relay
+from .peer_pairing import Binding, PairingRegistry
+from .peer_tls import BoundPortalTLS, private_key_path
+from .storage import DB_NAME, _private, _safe_ancestors, _slot_lock
+
+def _report_reviewed_card_failure(error):
+    """Emit only known source labels, never peer requests or credentials."""
+    from pathlib import Path
+    from traceback import extract_tb
+
+    known={"haos_card_startup.py","haos_card_delivery_transport.py","haos_card_journal.py",
+           "haos_peer_transport.py","haos_account_runtime.py","haos_targeted_intake.py",
+           "ltm2_fictional_pair_marker.py","storage.py","assignment_inbox.py",
+           "account_administration.py"}
+    sites=[f"{Path(entry.filename).name}:{entry.lineno}"
+           for entry in extract_tb(error.__traceback__) if Path(entry.filename).name in known]
+    if sites:
+        print(f"LTM-PORTAL-GROUP-CARD-CHECKPOINT {' '.join(sites[-3:])}",flush=True)
+
+
+_CARD_PORT = 9247
+_REQUEST, _VERIFIED = b"LTM-CARD-BASELINE-1", b"LTM-CARD-COMPARED-1"
+_ACCOUNT = b"LTM-CARD-ACCOUNT--1"
+_TRANSFER_FINAL_STAGE = b"LTM-CARD-MOVEFIN--1"
+_TRANSFER_ACTIVE_STAGE = b"LTM-CARD-MOVEACT--1"
+_TRANSFER_DISABLED_STAGE = b"LTM-CARD-MOVEDIS--1"
+_TRANSFER_SIDE_STAGE = b"LTM-CARD-MOVESID--1"
+_TRANSFER_JOINED_DRAIN = b"LTM-CARD-MOVEDRN--1"
+_TRANSFER_CARD_FENCE = b"LTM-CARD-MOVEBLK--1"
+_REVIEWED_CARD = b"LTM-CARD-REVIEWED-1"
+_REVIEWED_GROUP = b"LTM-CARD-GROUP----1"
+_GROUP_CAPABILITY = b"LTM-CARD-GCHECK---1"
+_SHARED_MEMBER = b"LTM-CARD-MEMBER---1"
+_SHARED_RETURN = b"LTM-CARD-GRETURN--1"
+_REVIEWED_RETURN = b"LTM-CARD-RETURN---1"
+_BROWSER_READ = b"LTM-CARD-BROWSER--1"
+_EMPTY_BROWSER_OFFER = b'{"empty_baseline":true}'
+_BASELINE_POINTERS = b"LTM-CARD-POINTERS-1"
+_DIRECTORY_POINTERS = b"LTM-D66--POINTERS-1"
+_DIRECTORY_DELIVER = b"LTM-D66--DELIVER--1"
+_DIRECTORY_PUBLISH = b"LTM-D66--PUBLISH--1"
+_DIRECTORY_PROPOSAL = b"LTM-D66--PROPOSAL-1"
+_DIRECTORY_IB = b"LTM-D66--IB-CASE--1"
+_TRANSFER_REQUESTS=(_TRANSFER_FINAL_STAGE,_TRANSFER_ACTIVE_STAGE,_TRANSFER_DISABLED_STAGE,
+    _TRANSFER_SIDE_STAGE,_TRANSFER_JOINED_DRAIN,_TRANSFER_CARD_FENCE)
+assert len(set(_TRANSFER_REQUESTS))==len(_TRANSFER_REQUESTS) and all(len(op)==len(_REQUEST) for op in _TRANSFER_REQUESTS)
+_ADMITTED = "verified_baseline"
+
+
+def _card_marker_configured(root, role):
+    return not isolated_owned_login_image() and (
+        BetaDataVersion.from_haos_file(root,role=role,channel="cards") is not None)
+
+
+def _current_portal_binding(registry):
+    _safe_ancestors(registry.path.parent)
+    _private(registry.path.parent,directory=True)
+    with _slot_lock(registry.path.parent):
+        registry._check_registry_file()
+        with closing(sqlite3.connect(registry.path.as_uri()+"?mode=ro",uri=True,isolation_level=None)) as db:
+            db.execute("BEGIN")
+            try:
+                registry._check_registry_identity(db)
+                registry._require_root(db)
+                require(not emergency_stopped(db))
+                identity = registry._peer(db)
+                now = registry._now()
+                require(identity is not None and now >= registry._time(db))
+                candidates = [row for row in registry._active(db,now) if row[3] is None]
+                require(len(candidates) == 1)
+                credential, desktop_pin, portal_pin, _ = candidates[0]
+                return Binding(*identity[:3],desktop_pin,portal_pin,identity[3]).checked(), credential
+            finally:
+                db.rollback()
+
+
+def _same_pair(account, cards):
+    require(account.contract_version == "1.0.0" and cards.contract_version == V2
+            and account.identity()[:3] == cards.identity()[:3]
+            and (account.desktop_pin,account.portal_pin) == (cards.desktop_pin,cards.portal_pin))
+
+
+def _open_portal_card_registry(root):
+    path = root / "portal-card-admin.pub"
+    _private(path)
+    with path.open("rb") as source:
+        public = serialization.load_pem_public_key(source.read(2049))
+    require(isinstance(public,Ed25519PublicKey))
+    return PairingRegistry(root/"card-journal"/DB_NAME,admin_public_key=public)
+
+
+class _CardServer(socketserver.TCPServer):
+    allow_reuse_address = True
+
+    def verify_request(self, request, client_address):
+        return client_address[0] == self.desktop_ip
+
+    def handle_error(self, request, client_address):
+        pass
+
+
+def _dispatch_catalog_reader_probe(request, link, *, server, inputs, authorize, deadline):
+    from .haos_offer_startup_trial import _CATALOG_READER_PROBE, FictionalCatalogStartupTrial
+    from .haos_pair_setup import PORTAL
+
+    if request != _CATALOG_READER_PROBE:
+        return False
+    trial = getattr(server,"_fictional_catalog_startup_trial",None)
+    require(type(trial) is FictionalCatalogStartupTrial)
+    trial.serve(link,root=PORTAL,runtime=server.runtime,authorize=authorize,deadline=deadline,**inputs)
+    return True
+
+
+def _dispatch_child_browser_read(link, *, server, inputs, authorize, deadline):
+    trial = getattr(server,"_fictional_child_browser_trial",None)
+    if trial is None:
+        return False
+    from .haos_offer_child_browser import FictionalChildBrowserTrial
+    from .haos_pair_setup import PORTAL
+
+    require(type(trial) is FictionalChildBrowserTrial)
+    trial.serve(link,root=PORTAL,runtime=server.runtime,authorize=authorize,deadline=deadline,**inputs)
+    return True
+
+
+def _dispatch_catalog_publication(request,link,*,server,inputs,authorize,deadline):
+    from .haos_offer_publish_trial import (
+        CATALOG_GROUP_PROBE,CATALOG_GROUP_PUBLISH,FictionalCatalogPublishTrial,serve_catalog_publication_probe)
+
+    if request not in (CATALOG_GROUP_PROBE,CATALOG_GROUP_PUBLISH):
+        return False
+    trial = getattr(server,"_fictional_catalog_publish_trial",None)
+    try:
+        require(type(trial) is FictionalCatalogPublishTrial)
+        if request==CATALOG_GROUP_PROBE:
+            serve_catalog_publication_probe(link,trial,authorize=authorize,deadline=deadline,**inputs)
+        else:
+            trial.serve(link,authorize=authorize,deadline=deadline,**inputs)
+    except (OSError,ValueError,TypeError,RuntimeError) as exc:
+        # Only code coordinates, never the request, reply or exception text.
+        from pathlib import Path
+        from traceback import extract_tb
+
+        sites = [f"{Path(entry.filename).name}:{entry.lineno}"
+                 for entry in extract_tb(exc.__traceback__)
+                 if Path(entry.filename).name.startswith(("haos_","ltm2_","beta_data_version"))]
+        print(f"LTM-NORMAL-CARD-CHECKPOINT portal catalog-publication {' '.join(sites[-4:])}",flush=True)
+        raise
+    return True
+
+
+def _serve_ack_catalog_reader(link,*,scope,serve,marker,witness_key,authorize,deadline,registry,binding,credential_id,tls,writable=False):
+    from .card_delivery import MAX_SYNC
+    from .haos_card_delivery_transport import _frame
+    from .haos_card_provision import read_card_slot
+    from .haos_offer_ack_browser import _ReviewedAckCatalogRead
+    from .haos_pair_setup import PORTAL
+    from .haos_shared_card_intake import SharedCardIntake
+    from scripts.ltm2_fictional_next_group import open_fictional_acknowledged_group
+
+    slot = read_card_slot(PORTAL/"card-journal",role="portal",binding=binding)
+    first = _frame(link,b"T",MAX_SYNC,deadline)
+    second = _frame(link,b"T",MAX_SYNC,deadline)
+    snapshot = _frame(link,b"O",MAX_SYNC,deadline)
+    inbox = SharedCardIntake(registry=registry,binding=binding,credential_id=credential_id,
+        slot=slot,tls=tls,witness_key=witness_key,marker=marker,fixture_followup=True,
+        allow_browser_return=writable)
+    readers = tuple(open_fictional_acknowledged_group(snapshot,first,second,inbox=inbox,
+        live_scope=scope,connection=link,deadline=deadline,second=select) for select in (False,True))
+    browser = _ReviewedAckCatalogRead(readers,writable=writable)
+    serve(browser)
+    authorize()
+    if browser.progress_account is not None:
+        from .access_policy import uuid
+
+        require(writable)
+        link.sendall(b"5")
+        _frame(link,b"U",36,deadline,uuid(browser.progress_account).encode("ascii"))
+        return
+    link.sendall(b"1")
+
+
+def _serve_v3_ack_catalog_reader(link, *, server, scope, serve, marker, witness_key, authorize,
+                                 deadline, registry, binding, credential_id, tls, scoped_progress=False):
+    from .card_delivery import MAX_SYNC
+    from .haos_card_delivery_transport import _frame
+    from .haos_card_provision import read_card_slot
+    from .haos_offer_ack_browser import _ReviewedV3CatalogRead, _ReviewedV3MemberRehearsal
+    from .haos_offer_expand import _OPT
+    from .haos_shared_card_intake import SharedCardIntake
+    from scripts.ltm2_fictional_pair_marker import PairMarker
+
+    # There is deliberately no launcher/production setter for the V3 rehearsal arm.
+    require(getattr(server, "_fictional_catalog_ack_read_only", False) is True
+            and getattr(server, "_fictional_catalog_v3_browser_rehearsal", None) == _OPT)
+    require(type(marker) is PairMarker and marker._pair is not None)
+    authorize()
+    slot = read_card_slot(registry.path.parent, role="portal", binding=binding)
+    raw = _frame(link, b"O", MAX_SYNC, deadline)
+    member = (os.environ.get("LTM_CATALOG_SUPERVISOR_REHEARSAL")=="1"
+             and getattr(server,"_fictional_catalog_v3_member_rehearsal",None)==_OPT)
+    kwargs = {}
+    if scoped_progress:
+        import json
+        from .haos_shared_reservation import decode_shared_group_offer
+
+        require(member and os.environ.get("LTM_CATALOG_V3_SUPERVISOR_REHEARSAL")=="1"
+                and getattr(server,"_fictional_catalog_v3_progress_rehearsal",None)==_OPT)
+        offers = json.loads(raw)["offers"]
+        require(type(offers) is list and 1<=len(offers)<=20)
+        third, = [(group.card_id,group.generation) for offer in offers
+                  for group,batch in (decode_shared_group_offer(offer.encode(),card_pair=binding),)
+                  if (batch["from_sequence"],batch["to_sequence"])==(9,11)]
+        kwargs["target_key"] = third
+    inbox = SharedCardIntake(registry=registry, binding=binding, credential_id=credential_id,
+        slot=slot, tls=tls, witness_key=witness_key, marker=marker, fixture_followup=True,
+        allow_browser_return=member)
+    reader_type = _ReviewedV3MemberRehearsal if member else _ReviewedV3CatalogRead
+    reader = reader_type(inbox=inbox,raw=raw,connection=link,scope=scope,authorize=authorize,deadline=deadline,**kwargs)
+    serve(reader)
+    authorize()
+    # A Portal write may have happened. The disposable caller observes only
+    # that a member action was attempted; this never stands in for Desktop progress.
+    link.sendall(b"6" if member and reader.attempted else b"1")
+    if scoped_progress and reader.attempted:
+        from .access_policy import uuid
+
+        _frame(link,b"U",36,deadline,uuid(reader.attempt_account).encode("ascii"))
+
+
+class _CardCheck(socketserver.BaseRequestHandler):
+    def handle(self):
+        server = self.server
+        binding, credential = server.pair()
+        self.request.settimeout(2)
+        with server.tls.wrap(self.request,binding=binding,credential_id=credential) as link:
+            self._handle_authenticated_link(link,binding,credential)
+
+    def _handle_authenticated_link(self,link,binding,credential):
+        from scripts.ltm2_fictional_pair_marker import negotiate_congregation_card_marker
+
+        server = self.server
+        server.tls.local_pin(link,binding=binding,credential_id=credential)
+        deadline = monotonic()+6
+        # The framed reader accumulates into a bytearray. Normalize
+        # this fixed-size opcode before using it as a dispatch key.
+        request = bytes(_read(link,len(_REQUEST),deadline))
+
+        def authorize():
+            require(monotonic() < deadline and server.pair() == (binding,credential))
+            server.tls.local_pin(link,binding=binding,credential_id=credential)
+            return binding
+
+        inputs = dict(tls=server.tls,registry=server.registry,binding=binding,credential_id=credential)
+        from .haos_offer_ack_reconcile import (ACK_CATALOG_PROGRESS,receive_ack_catalog_progress,
+            V3_CATALOG_PROGRESS,receive_isolated_v3_catalog_progress)
+
+        from .haos_offer_expand import V3_CATALOG_ISSUE, V3_CATALOG_PROBE, _OPT, receive_isolated_catalog_issue
+
+        from .haos_offer_expand import CATALOG_REVIEW_PUBLIC_PIN, send_local_issuance_review_public_pin
+
+        from .haos_offer_expand import (CATALOG_ADOPT_REVIEW, CATALOG_REVIEW_RECEIPT,
+                                          send_confirmed_catalog_review)
+
+        if request == CATALOG_BOOT_RECOVERY:
+            from .haos_account_runtime import HAOSAccountRuntime
+
+            require(type(server.runtime) is HAOSAccountRuntime and authorize()==binding)
+            _send_catalog_boot_recovery_guard(link,deadline=deadline,**inputs)
+            require(authorize()==binding)
+            return
+
+        if request in (CATALOG_REVIEW_RECEIPT,CATALOG_ADOPT_REVIEW):
+            require(authorize()==binding)
+            from .haos_offer_expand import current_paired_desktop_catalog_owner
+
+            owner = getattr(server,"catalog_owner_review",None)
+            if owner is None:
+                owner = current_paired_desktop_catalog_owner()
+            reviewed = send_confirmed_catalog_review(link,runtime=server.runtime,deadline=deadline,
+                                                     owner=owner,**inputs)
+            if request == CATALOG_ADOPT_REVIEW and reviewed is not None:
+                from .haos_card_journal import _negotiate_portal_card_journal
+
+                _negotiate_portal_card_journal(link,deadline=deadline,**inputs)
+            require(authorize()==binding)
+            return
+
+        if request == CATALOG_REVIEW_PUBLIC_PIN:
+            from .haos_account_runtime import HAOSAccountRuntime
+
+            require(type(server.runtime) is HAOSAccountRuntime and authorize()==binding)
+            send_local_issuance_review_public_pin(link,deadline=deadline,**inputs)
+            require(authorize()==binding)
+            return
+
+        from .haos_offer_expand import (OWNED_CATALOG_ISSUE,OWNED_CATALOG_PREVIEW,
+            SHARED_CATALOG_ISSUE,SHARED_CATALOG_PREVIEW,ReviewedCatalogIssueListener)
+
+        if request in (OWNED_CATALOG_ISSUE,OWNED_CATALOG_PREVIEW,SHARED_CATALOG_ISSUE,SHARED_CATALOG_PREVIEW):
+            worker = getattr(server,"_reviewed_catalog_issue_listener",None)
+            require(type(worker) is ReviewedCatalogIssueListener)
+            worker.serve(link,runtime=server.runtime,authorize=authorize,deadline=deadline,
+                         preview=request in (OWNED_CATALOG_PREVIEW,SHARED_CATALOG_PREVIEW),
+                         shared=request in (SHARED_CATALOG_ISSUE,SHARED_CATALOG_PREVIEW),**inputs)
+            return
+
+        if request in (V3_CATALOG_ISSUE,V3_CATALOG_PROBE):
+            from .haos_account_runtime import HAOSAccountRuntime
+
+            try:
+                require(os.environ.get("LTM_CATALOG_SUPERVISOR_REHEARSAL")=="1"
+                        and os.environ.get("LTM_CATALOG_V3_SUPERVISOR_REHEARSAL")=="1"
+                        and getattr(server,"_fictional_catalog_v3_issue_rehearsal",None)==_OPT
+                        and type(server.runtime) is HAOSAccountRuntime and authorize()==binding)
+                path = private_key_path(server.registry.path.parent.parent / "card-startup-receipt.key")
+                with open(path,"rb") as file:
+                    key = file.read(33)
+                require(len(key)==32)
+                receive_isolated_catalog_issue(link,scope_for=lambda account,deadline:
+                    server.runtime.normal_directory_subject(account,deadline=deadline,publisher_ib=True),
+                    authorize=authorize,deadline=deadline,witness_key=key,opt_in=_OPT,probe=request==V3_CATALOG_PROBE,**inputs)
+            except (OSError,ValueError,TypeError,RuntimeError) as error:
+                # Checked disposable diagnostics only; no customer, key,
+                # request/response, receipt, or exception text.
+                if (os.environ.get("LTM_CATALOG_SUPERVISOR_REHEARSAL")=="1" and
+                        os.environ.get("LTM_CATALOG_V3_SUPERVISOR_REHEARSAL")=="1"):
+                    from pathlib import Path
+                    from traceback import extract_tb
+
+                    sites = [f"{Path(frame.filename).name}:{frame.lineno}"
+                             for frame in extract_tb(error.__traceback__)
+                             if Path(frame.filename).name.startswith(("haos_","desktop_","ltm2_","beta_data_version"))]
+                    phase = "v3-probe" if request==V3_CATALOG_PROBE else "v3-issue"
+                    print(f"LTM-NORMAL-CARD-CHECKPOINT portal {phase} {' '.join(sites[-6:])}",flush=True)
+                raise
+            return
+        from .haos_offer_ack_reconcile import (OWNED_CATALOG_CLAIM_RECEIPT,SHARED_CATALOG_CLAIM_RECEIPT,
+                                               SHARED_CATALOG_WINNER_STATUS,send_shared_catalog_winner_status)
+
+        if request==SHARED_CATALOG_WINNER_STATUS:
+            send_shared_catalog_winner_status(link,authorize=authorize,deadline=deadline,**inputs)
+            return
+
+        if request in (OWNED_CATALOG_CLAIM_RECEIPT,SHARED_CATALOG_CLAIM_RECEIPT):
+            from .haos_account_runtime import HAOSAccountRuntime
+
+            require(type(server.runtime) is HAOSAccountRuntime and authorize()==binding)
+            from .haos_offer_expand import _OPT
+
+            path = server.registry.path.parent.parent/"card-startup-receipt.key"
+            with open(private_key_path(path),"rb") as file:
+                key = file.read(33)
+            require(len(key)==32)
+            receive_isolated_v3_catalog_progress(link,scope_for=lambda account,deadline:
+                server.runtime.normal_directory_subject(account,deadline=deadline,publisher_ib=True),
+                witness_key=key,authorize=authorize,deadline=deadline,opt_in=_OPT,owned_claim=True,
+                shared_claim=request==SHARED_CATALOG_CLAIM_RECEIPT,**inputs)
+            return
+
+        if request == V3_CATALOG_PROGRESS:
+            from .haos_account_runtime import HAOSAccountRuntime
+
+            require(os.environ.get("LTM_CATALOG_SUPERVISOR_REHEARSAL")=="1"
+                    and os.environ.get("LTM_CATALOG_V3_SUPERVISOR_REHEARSAL")=="1"
+                    and getattr(server,"_fictional_catalog_v3_progress_rehearsal",None)==_OPT
+                    and type(server.runtime) is HAOSAccountRuntime and authorize()==binding)
+            path = private_key_path(server.registry.path.parent.parent / "card-startup-receipt.key")
+            with open(path,"rb") as file:
+                key = file.read(33)
+            require(len(key)==32)
+            receive_isolated_v3_catalog_progress(link,scope_for=lambda account,deadline:
+                server.runtime.normal_directory_subject(account,deadline=deadline,publisher_ib=True),
+                authorize=authorize,deadline=deadline,witness_key=key,opt_in=_OPT,**inputs)
+            return
+        if request == ACK_CATALOG_PROGRESS:
+            from .haos_account_runtime import HAOSAccountRuntime
+
+            require(getattr(server,"_fictional_catalog_ack_read_only",False) is True
+                    and type(server.runtime) is HAOSAccountRuntime and authorize()==binding)
+            path = private_key_path(server.registry.path.parent.parent / "card-startup-receipt.key")
+            with open(path,"rb") as file:
+                key = file.read(33)
+            require(len(key)==32)
+            receive_ack_catalog_progress(link,scope_for=lambda account,deadline:
+                server.runtime.normal_directory_subject(account,deadline=deadline,publisher_ib=True),
+                authorize=authorize,deadline=deadline,witness_key=key,**inputs)
+            return
+        if _dispatch_catalog_publication(request,link,server=server,inputs=inputs,
+                                         authorize=authorize,deadline=deadline):
+            return
+        if _dispatch_catalog_reader_probe(request,link,server=server,inputs=inputs,
+                                           authorize=authorize,deadline=deadline):
+            return
+        if request == _DIRECTORY_POINTERS:
+            from .card_assignments import _pack
+            from .haos_card_delivery_transport import _frame
+            from .haos_directory_portal import initial_portal_directory_pointer
+            from .haos_pair_setup import PORTAL
+
+            phase="settings"
+            try:
+                require(BetaDataVersion.from_haos_file(PORTAL,role="portal",channel="directory") is not None)
+                phase="pair-before"
+                authorize()
+                phase="local-revision"
+                pointer = initial_portal_directory_pointer(PORTAL/"directory-journal",binding).request_value()
+                phase="pair-after"
+                authorize()
+                phase="send-frame"
+                _frame(link,b"P",256,deadline,_pack(pointer))
+            except (OSError,ValueError,TypeError,RuntimeError):
+                if os.environ.get("LTM_CI_F71_TRANSFER_OVERLAY")=="1":
+                    print("LTM-F71-DIRECTORY-BASELINE portal "+phase,flush=True)
+                raise
+            return
+        if request in (_DIRECTORY_DELIVER,_DIRECTORY_PUBLISH,_DIRECTORY_PROPOSAL,_DIRECTORY_IB):
+            from .access_policy import uuid
+            from .haos_card_delivery_transport import _frame
+            from .haos_directory_portal import (PortalDirectoryProjectionJournal,
+                approved_fictional_disclosure, current_portal_directory_pointer)
+            from .haos_directory_transport import portal_ib_poll,portal_proposal_poll,receive_directory_publication
+            from .haos_pair_setup import PORTAL
+            from .haos_version_gate import HAOSVersionGate, VersionPointer
+            from scripts.ltm2_fictional_pair_marker import negotiate_congregation_directory_marker
+
+            phase = "open-request"
+            try:
+                require(server.runtime is not None)
+                gate = HAOSVersionGate.load(PORTAL,role="portal",channel="directory")
+                account = uuid(_frame(link,b"S",36,deadline).decode("ascii"))
+                phase = "live-subject"
+                current_subject = server.runtime.normal_directory_subject(account,deadline=deadline,
+                                                                           publisher_ib=request == _DIRECTORY_IB)
+                # Start the short marker frame window only after the
+                # separate account exchange completes. This readiness
+                # byte does not replace any scope or marker proof.
+                authorize()
+                _frame(link,b"Y",1,deadline,b"1")
+                if request == _DIRECTORY_IB:
+                    from .haos_card_journal import _negotiate_portal_card_journal
+                    card_marker,_ = _negotiate_portal_card_journal(link,deadline=deadline,**inputs)
+
+                def compare():
+                    return negotiate_congregation_directory_marker(
+                        "portal",link,authorize=authorize,deadline=deadline,
+                        local_pointer=lambda:current_portal_directory_pointer(PORTAL/"directory-journal",
+                                                                              binding,authorize=authorize))._pair
+
+                if request == _DIRECTORY_PUBLISH:
+                    phase = "initial-witness"
+                    before = compare()
+                    phase = "publication-ack"
+                    require(_frame(link,b"W",1,deadline) == b"1")
+                    after = compare()
+                    require(after["portal"] == before["portal"]
+                            and after["desktop"]["revision"] == before["desktop"]["revision"]+1)
+                    current_subject()
+                    authorize()
+                    _frame(link,b"A",1,deadline,b"1")
+                    return
+
+                def open_journal(pointer):
+                    require(type(pointer) is VersionPointer and pointer.role == "desktop")
+                    return PortalDirectoryProjectionJournal(gate=gate,binding=binding,read_desktop=lambda:pointer,
+                                                            authorize=authorize,deadline=deadline)
+
+                if request == _DIRECTORY_IB:
+                    from .haos_ib_anchor import verify_active_portal_anchor
+
+                    def verify_case(anchor):
+                        return verify_active_portal_anchor(anchor,registry=server.registry,binding=binding,
+                            scope=current_subject(),card_marker=card_marker,authorize=authorize)
+
+                    phase = "fictional-ib-review"
+                    portal_ib_poll(link,compare=compare,open_journal=open_journal,read_current_scope=current_subject,
+                                   verify_active_anchor=verify_case,authorize=authorize,deadline=deadline)
+                elif request == _DIRECTORY_PROPOSAL:
+                    portal_proposal_poll(link,compare=compare,open_journal=open_journal,
+                        read_current_scope=current_subject,authorize=authorize,deadline=deadline)
+                else:
+                    phase = "receive-projection"
+                    receive_directory_publication(link,binding=binding,authorize=authorize,open_journal=open_journal,
+                        compare=compare,read_current_scope=current_subject,deadline=deadline,
+                        verify_disclosure=lambda raw:approved_fictional_disclosure(PORTAL,binding,raw))
+            except (OSError, ValueError, TypeError, RuntimeError) as error:
+                # No account, payload, peer address or traceback leaves this worker.
+                print(f"LTM-DIRECTORY-PORTAL {phase}",flush=True)
+                if request == _DIRECTORY_IB:
+                    from pathlib import Path
+                    from traceback import extract_tb
+
+                    sites = [f"{Path(entry.filename).name}:{entry.lineno}"
+                             for entry in extract_tb(error.__traceback__)
+                             if Path(entry.filename).name.startswith(("haos_", "ltm2_"))]
+                    print(f"LTM-PORTAL-IB-CHECKPOINT {phase} {' '.join(sites[-3:])}",flush=True)
+                raise
+            return
+        if request == _BROWSER_READ:
+            if _dispatch_child_browser_read(link,server=server,inputs=inputs,
+                                            authorize=authorize,deadline=deadline):
+                return
+            from .card_delivery import MAX_SYNC
+            from .haos_card_delivery_transport import _frame
+            from .haos_card_journal import _negotiate_portal_card_journal
+            from .haos_reviewed_browser_lease import HAOSReviewedBrowserLease
+            from .haos_reviewed_browser_read import open_empty_browser_read, open_reviewed_browser_read
+
+            lease = getattr(getattr(server.runtime,"_login",None),"_reviewed_card_lease",None)
+            if type(lease) is not HAOSReviewedBrowserLease:
+                link.sendall(b"0")
+                return
+            with lease.claim(deadline) as approved:
+                if approved is None:
+                    link.sendall(b"0")
+                    return
+                scope,serve,deadline = approved
+                authorize()
+                key_file = server.registry.path.parent.parent / "card-startup-receipt.key"
+                with open(private_key_path(key_file),"rb") as file:
+                    key = file.read(33)
+                require(len(key) == 32)
+                catalog_read = getattr(server,"_fictional_catalog_ack_read_only",False) is True
+                link.sendall(b"1")
+                marker,_ = _negotiate_portal_card_journal(link,deadline=deadline,**inputs)
+                offer = _frame(link,b"T",MAX_SYNC,deadline)
+                from .haos_offer_ack_browser import CATALOG_ACK_BROWSER, CATALOG_V3_ACK_BROWSER, CATALOG_V3_PROGRESS_BROWSER
+
+                if offer in (CATALOG_OWNED_V3_BROWSER_READ,CATALOG_OWNED_V3_BROWSER_CLAIM):
+                    claim = offer == CATALOG_OWNED_V3_BROWSER_CLAIM
+                    _serve_owned_v3_browser_read(link,server=server,scope=scope,serve=serve,marker=marker,
+                        witness_key=key,authorize=authorize,deadline=deadline,claim=claim,**inputs)
+                    return
+                if offer in (CATALOG_SHARED_V3_BROWSER_READ,CATALOG_SHARED_V3_BROWSER_CLAIM):
+                    _serve_owned_v3_browser_read(link,server=server,scope=scope,serve=serve,marker=marker,
+                        witness_key=key,authorize=authorize,deadline=deadline,shared=True,
+                        claim=offer==CATALOG_SHARED_V3_BROWSER_CLAIM,**inputs)
+                    return
+                if offer in (CATALOG_V3_ACK_BROWSER,CATALOG_V3_PROGRESS_BROWSER):
+                    _serve_v3_ack_catalog_reader(link, server=server, scope=scope, serve=serve, marker=marker,
+                        witness_key=key, authorize=authorize, deadline=deadline,
+                        scoped_progress=offer==CATALOG_V3_PROGRESS_BROWSER, **inputs)
+                    return
+                if offer==CATALOG_ACK_BROWSER:
+                    require(catalog_read)
+                    _serve_ack_catalog_reader(link,scope=scope,serve=serve,marker=marker,witness_key=key,
+                        authorize=authorize,deadline=deadline,
+                        writable=getattr(server,"_fictional_catalog_ack_member_write",False) is True,**inputs)
+                    return
+                if offer == _EMPTY_BROWSER_OFFER:
+                    reader = open_empty_browser_read(marker, connection=link,
+                        read_live_scope=scope, deadline=deadline, **inputs)
+                    serve(reader)
+                    authorize()
+                    link.sendall(b"1")
+                    return
+                snapshot = _frame(link,b"O",MAX_SYNC,deadline)
+                import json
+                from .haos_shared_browser_read import open_shared_browser_read
+
+                kind = json.loads(offer).get("kind")
+                shared = kind == "haos-beta-shared-group-offer-1"
+                opener = open_shared_browser_read if shared else open_reviewed_browser_read
+                extras = {"allow_return":True} if shared else {}
+                reader = opener(snapshot,offer,connection=link,witness_key=key,
+                    read_live_scope=scope,deadline=deadline,**inputs,**extras)
+                return_actor = scope().account_id if shared else None
+                serve(reader)
+                authorize()
+                # A hint over the already matched private link is not
+                # the receipt; Desktop independently fetches that proof.
+                if shared and reader._return_ready:
+                    from .access_policy import uuid
+                    account = uuid(return_actor).encode("ascii")
+                    cycle = reader._retained_cycle_hint
+                    if cycle is None:
+                        link.sendall(b"3")
+                        _frame(link,b"U",36,deadline,account)
+                    else:
+                        from .card_delivery import NORMAL_CARD_HISTORY_LIMIT
+                        require(type(cycle) is int and 1 < cycle < NORMAL_CARD_HISTORY_LIMIT)
+                        # A read only reoffers an existing retained cycle.
+                        # Desktop still decides locally if it needs a poll.
+                        link.sendall(b"4")
+                        _frame(link,b"U",37,deadline,account+bytes([cycle]))
+                else:
+                    link.sendall(b"2" if reader._return_ready else b"1")
+            return
+        if request in (_TRANSFER_SIDE_STAGE,_TRANSFER_DISABLED_STAGE,_TRANSFER_ACTIVE_STAGE,_TRANSFER_FINAL_STAGE):
+            from .haos_card_delivery_transport import receive_reviewed_transfer_side_stage
+
+            require(server.runtime is not None and authorize()==binding)
+            keyfile=private_key_path(server.registry.path.parent.parent/"card-startup-receipt.key")
+            with open(keyfile,"rb") as file:
+                key=file.read(33)
+            require(len(key)==32)
+            try:
+                receive_reviewed_transfer_side_stage(link,runtime=server.runtime,witness_key=key,
+                    authorize=authorize,deadline=deadline,_disabled_append=request==_TRANSFER_DISABLED_STAGE,
+                    _active_append=request in (_TRANSFER_ACTIVE_STAGE,_TRANSFER_FINAL_STAGE),_terminal=request==_TRANSFER_FINAL_STAGE,**inputs)
+            except (OSError,ValueError,TypeError,RuntimeError) as error:
+                _report_reviewed_card_failure(error)
+                raise
+            return
+        if request in (_TRANSFER_CARD_FENCE,_TRANSFER_JOINED_DRAIN):
+            from .haos_card_delivery_transport import receive_reviewed_transfer_card_fence
+
+            require(server.runtime is not None and authorize()==binding)
+            keyfile=private_key_path(server.registry.path.parent.parent/"card-startup-receipt.key")
+            with open(keyfile,"rb") as file:
+                key=file.read(33)
+            require(len(key)==32)
+            try:
+                receive_reviewed_transfer_card_fence(link,runtime=server.runtime,witness_key=key,
+                    authorize=authorize,deadline=deadline,
+                    _joined_read_only=request==_TRANSFER_JOINED_DRAIN,**inputs)
+            except (OSError,ValueError,TypeError,RuntimeError) as error:
+                _report_reviewed_card_failure(error)
+                raise
+            return
+        if request in (_ACCOUNT,_REVIEWED_CARD,_REVIEWED_RETURN,_REVIEWED_GROUP,_SHARED_MEMBER,_SHARED_RETURN,_GROUP_CAPABILITY):
+            from .haos_card_delivery_transport import (receive_first_account_frames, receive_reviewed_card_frames,
+                                                        receive_reviewed_return_frames,
+                                                        receive_shared_group_reservation_frames,
+                                                        receive_shared_member_frames,
+                                                        receive_shared_group_return_frames)
+            from .haos_card_journal import _negotiate_portal_card_journal
+
+            phase = "version-marker"
+            try:
+                require(server.runtime is not None)
+                authorize()
+                secret = server.registry.path.parent.parent / "card-startup-receipt.key"
+                with open(private_key_path(secret),"rb") as file:
+                    key = file.read(33)
+                require(len(key) == 32)
+                # Compare the version before the Desktop transmits any
+                # account material. This also rejects restored journals.
+                readiness,_ = _negotiate_portal_card_journal(link,deadline=deadline,**inputs)
+                if request in (_REVIEWED_GROUP,_GROUP_CAPABILITY):
+                    from .haos_card_activation import _authorize_portal
+                    from .haos_card_journal import _open_portal_card_snapshot
+
+                    with _open_portal_card_snapshot(server.registry,binding) as (db,current):
+                        observed = current()
+                        allowed = (0,) if request == _GROUP_CAPABILITY else (1,4)
+                        require(db.execute("PRAGMA user_version").fetchone()[0] >= 27
+                                and observed["state"]["watermark"] in allowed)
+                        _authorize_portal(db,link,**inputs)
+                        require(readiness.participant("portal")("verify",None,observed) is True)
+                        _authorize_portal(db,link,**inputs)
+                    link.sendall(b"1")
+                    if request == _GROUP_CAPABILITY:
+                        return
+                receive = {_ACCOUNT:receive_first_account_frames,_REVIEWED_CARD:receive_reviewed_card_frames,
+                           _REVIEWED_RETURN:receive_reviewed_return_frames,
+                           _REVIEWED_GROUP:receive_shared_group_reservation_frames,
+                           _SHARED_MEMBER:receive_shared_member_frames,
+                           _SHARED_RETURN:receive_shared_group_return_frames}[request]
+                phase = "receive-and-recheck"
+                receive(link,runtime=server.runtime,witness_key=key,deadline=deadline,**inputs)
+                authorize()
+            except (OSError,ValueError,TypeError,RuntimeError) as exc:
+                from pathlib import Path
+                from traceback import extract_tb
+
+                sites = [f"{Path(entry.filename).name}:{entry.lineno}"
+                         for entry in extract_tb(exc.__traceback__)
+                         if Path(entry.filename).name.startswith(("haos_", "ltm2_"))]
+                print(f"LTM-NORMAL-CARD-CHECKPOINT portal {phase} {' '.join(sites[-3:])}",flush=True)
+                raise
+            return
+        require(request in (_REQUEST, _BASELINE_POINTERS))
+        if not os.path.lexists(server.registry.path.with_name(".d21-guard.json")):
+            # The operator installs this technical key locally alongside
+            # the card configuration. It is not a browser access key.
+            # Seal only an unused V2 journal on the already signed pair;
+            # missing/restored history is never rebuilt by startup.
+            authorize()
+            secret = server.registry.path.parent.parent / "card-startup-receipt.key"
+            with open(private_key_path(secret),"rb") as file:
+                initialize_portal_card_baseline(link,receipt_key=file.read(33),**inputs)
+            authorize()
+        if request == _BASELINE_POINTERS:
+            # A local operator needs the two exact blank pointers before
+            # initializing the independent witness for the first time.
+            # This authenticated exchange publishes no data and grants
+            # no account, card, or write access.
+            from .card_assignments import _pack
+            from .haos_card_delivery_transport import _frame
+
+            pointer = read_portal_card_baseline(link,**inputs)
+            authorize()
+            _frame(link,b"P",256,deadline,_pack(pointer))
+            return
+        negotiate_congregation_card_marker("portal",link,authorize=authorize,deadline=deadline,
+            local_pointer=lambda:read_portal_card_baseline(link,**inputs))
+        authorize()
+        link.sendall(_VERIFIED)
+
+
+def _arm_disposable_v3_browser(server):
+    """No file/config activation; invoked only for the explicit disposable controller."""
+    from .haos_offer_expand import _OPT
+    from .haos_reviewed_browser_lease import HAOSReviewedBrowserLease
+
+    require(os.environ.get("LTM_CATALOG_SUPERVISOR_REHEARSAL")=="1"
+            and getattr(server,"_fictional_catalog_ack_read_only",False) is True
+            and type(getattr(getattr(server.runtime,"_login",None),"_reviewed_card_lease",None))
+                is HAOSReviewedBrowserLease)
+    server._fictional_catalog_v3_browser_rehearsal = _OPT
+
+
+@contextmanager
+def serve_portal_card_startup(*, runtime=None, catalog_followup_opt_in=False, catalog_v3_rehearsal=False):
+    """Expose baseline checks and the bounded private first-account exchange."""
+    from .haos_pair_setup import PORTAL
+    from .haos_peer_registry import HAOSPortalPeerRegistry
+
+    if not _card_marker_configured(PORTAL,"portal"):
+        yield "not_configured"
+        return
+    registry = _open_portal_card_registry(PORTAL)
+    account = HAOSPortalPeerRegistry.from_owned_admin_key()
+    require(account.admin.public_bytes_raw() != registry.admin.public_bytes_raw())
+
+    def pair():
+        current, account_credential = _current_portal_binding(account)
+        binding, credential = _current_portal_binding(registry)
+        _same_pair(current,binding)
+        require(credential != account_credential)
+        return binding, credential
+
+    pair()
+    desktop, portal = _addresses()
+    with _CardServer((portal,_CARD_PORT),_CardCheck) as server:
+        server.desktop_ip, server.registry, server.pair = desktop, registry, pair
+        server.runtime = runtime
+        server.tls = BoundPortalTLS(**_paths(PORTAL/"portal-peer"))
+        require(type(catalog_followup_opt_in) is bool)
+        if catalog_followup_opt_in:
+            # Publication must not strand a second card that the ordinary
+            # member route cannot yet claim, retain and return. The isolated
+            # integration provisions both trial arms together. An installed
+            # option alone is not that proof.
+            server._fictional_catalog_startup_status = "member_routes_unverified"
+            server._fictional_catalog_ack_read_only = True
+            server._fictional_catalog_ack_member_write = True
+            from .haos_account_runtime import HAOSAccountRuntime
+            from .haos_offer_expand import ReviewedCatalogIssueListener
+
+            if type(runtime) is HAOSAccountRuntime:
+                # The listener remains inert until the current paired owner
+                # and independently witnessed reviewed card both match.
+                server._reviewed_catalog_issue_listener = ReviewedCatalogIssueListener(runtime,registry)
+            if os.environ.get("LTM_CATALOG_SUPERVISOR_REHEARSAL")=="1":
+                # Set only when CI stages a disposable image variant.
+                # No release Dockerfile or Supervisor option sets this gate.
+                from .haos_account_runtime import HAOSAccountRuntime
+                from .haos_offer_publish_trial import FictionalCatalogPublishTrial
+
+                require(type(runtime) is HAOSAccountRuntime)
+                key_file = private_key_path(PORTAL/"card-startup-receipt.key")
+                with open(key_file,"rb") as file:
+                    key = file.read(33)
+                require(len(key)==32)
+
+                @contextmanager
+                def owned_scope(account,deadline):
+                    yield runtime.normal_directory_subject(account,deadline=deadline,publisher_ib=True)
+
+                server._fictional_catalog_publish_trial = FictionalCatalogPublishTrial(owned_scope,key)
+        require(type(catalog_v3_rehearsal) is bool)
+        if catalog_v3_rehearsal:
+            from .haos_account_runtime import HAOSAccountRuntime
+            from .haos_offer_expand import _OPT
+
+            require(type(runtime) is HAOSAccountRuntime and catalog_followup_opt_in is True
+                    and os.environ.get("LTM_CATALOG_V3_SUPERVISOR_REHEARSAL")=="1")
+            _arm_disposable_v3_browser(server)
+            # Only the disposable paired scenario opens all three together.
+            server._fictional_catalog_v3_issue_rehearsal = _OPT
+            server._fictional_catalog_v3_member_rehearsal = _OPT
+            server._fictional_catalog_v3_progress_rehearsal = _OPT
+        thread = Thread(target=server.serve_forever,kwargs={"poll_interval":0.1},
+                        name="ltm-haos-card-startup",daemon=True)
+        thread.start()
+        try:
+            yield "listening"
+        finally:
+            server.shutdown()
+            thread.join(timeout=3)
+
+
+def probe_desktop_card_startup():
+    """Only report verified when both signed baselines and the witness agree."""
+    return _desktop_baseline_exchange(prepare_witness=False)
+
+
+def collect_initial_card_pointers():
+    """Explicit local operation; return only revision-one witness inputs."""
+    return _desktop_baseline_exchange(prepare_witness=True)
+
+
+def _desktop_baseline_exchange(*, prepare_witness):
+    from .haos_pair_setup import DESKTOP
+    from scripts.ltm2_fictional_pair_marker import negotiate_congregation_card_marker
+
+    if not _card_marker_configured(DESKTOP,"desktop"):
+        require(not prepare_witness)
+        return "not_configured"
+    module = desktop_module("haos_peer_registry")
+    peers, account = module.HAOSDesktopCardPeerRegistry(), module.HAOSDesktopPeerRegistry()
+    credential = peers.transport_credential()
+    initial = peers.binding(credential)
+    binding = Binding(*(getattr(initial,k) for k in Binding.__dataclass_fields__)).checked()
+    require(credential != account.transport_credential())
+    _same_pair(account.binding(account.transport_credential()),binding)
+    desktop, portal = _addresses()
+    deadline = monotonic()+7
+    with socket.socket() as listener:
+        listener.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+        listener.bind(("127.0.0.1",initial.port))
+        listener.listen(1)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            relay = pool.submit(_relay,listener,desktop,portal,deadline,port=_CARD_PORT)
+            with peers.open_transport(credential,**_paths(DESKTOP/"desktop-peer")) as link:
+                def authorize():
+                    require(monotonic() < deadline and peers.authorize_transport(link,credential) == initial)
+                    return binding
+
+                authorize()
+                link.settimeout(2)
+                link.sendall(_BASELINE_POINTERS if prepare_witness else _REQUEST)
+
+                def local_pointer():
+                    return read_desktop_card_baseline(link,peers=peers,binding=binding,credential_id=credential)
+
+                if prepare_witness:
+                    import json
+                    from .beta_data_version import _pointer
+                    from .card_assignments import _pack
+                    from .haos_card_delivery_transport import _frame
+                    from .haos_deployment import _unique
+
+                    own = local_pointer()
+                    raw = _frame(link,b"P",256,deadline)
+                    remote = json.loads(raw,object_pairs_hook=_unique)
+                    require(_pack(remote) == raw and _pointer(remote) and remote["revision"] == 1
+                            and local_pointer() == own)
+                    result = {"desktop":own,"portal":remote}
+                else:
+                    negotiate_congregation_card_marker("desktop",link,authorize=authorize,deadline=deadline,
+                                                        local_pointer=local_pointer)
+                    require(_read(link,len(_VERIFIED),deadline) == _VERIFIED)
+                    result = _ADMITTED
+                authorize()
+            relay.result(timeout=max(.1,deadline-monotonic()))
+    return result
+
+
+CATALOG_BOOT_RECOVERY = b"LTM-CARD-RECOV----1"
+
+
+def _send_catalog_boot_recovery_guard(link, *, registry, binding, credential_id, tls, deadline):
+    """Private paired committed-state comparison only; no browser scope."""
+    from .card_assignments import _pack
+    from .haos_card_delivery_transport import _frame
+    from .haos_card_journal import _negotiate_portal_card_journal, _open_portal_card_snapshot
+    from scripts.ltm2_fictional_pair_marker import _pointer
+
+    marker,_ = _negotiate_portal_card_journal(link,registry=registry,binding=binding,
+                                     credential_id=credential_id,tls=tls,deadline=deadline)
+    with _open_portal_card_snapshot(registry,binding) as (_,current):
+        guard = current()
+        require(guard["status"]=="committed" and guard["state"]["watermark"]==11
+                and marker._pair["portal"]==_pointer("portal",guard)
+               )
+    require(_current_portal_binding(registry)==(binding,credential_id))
+    _frame(link,b"P",16384,deadline,_pack(guard))
+
+
+CATALOG_OWNED_V3_BROWSER_READ = b"LTM-CARD-V3-OWNED-READ-1"
+CATALOG_SHARED_V3_BROWSER_READ = b"LTM-CARD-V3-SHARED-READ-1"
+CATALOG_SHARED_V3_BROWSER_CLAIM = b"LTM-CARD-V3-SHARED-ACTION-1"
+CATALOG_OWNED_V3_BROWSER_CLAIM = b"LTM-CARD-V3-OWNED-CLAIM-1"
+
+
+def _serve_owned_v3_browser_read(link, *, server, scope, serve, marker, witness_key, authorize,
+                                   deadline, registry, binding, credential_id, tls, claim=False,shared=False):
+    """Existing protected member lease, backed by the reviewed actual recipient only."""
+    import json
+    from .card_assignments import _pack
+    from .card_delivery import MAX_SYNC
+    from .haos_account_runtime import HAOSAccountRuntime
+    from .haos_card_delivery_transport import _frame
+    from .haos_card_journal import _open_portal_card_snapshot
+    from .haos_card_provision import read_card_slot
+    from .haos_offer_ack_browser import _ReviewedV3CatalogRead,_ReviewedOwnedV3Claim
+    from .haos_offer_expand import owned_catalog_offer_ids, check_shared_group_publication_scope
+    from .haos_pair_setup import PORTAL
+    from .haos_shared_card_intake import SharedCardIntake
+    from .haos_shared_reservation import decode_shared_group_offer
+    from scripts.ltm2_fictional_pair_marker import _pointer
+
+    require(type(server.runtime) is HAOSAccountRuntime and authorize()==binding and type(claim) is bool
+            and type(shared) is bool)
+    if shared:
+        receipt,trust,draft,members,digest = _read_shared_portal_catalog_review(binding,credential_id)
+        body = dict(portal_ack8=draft["portal_ack8"],group_id=draft["group_id"],desktop_proposal_sha256=digest)
+    else:
+        body = _read_owned_portal_catalog_review(binding,credential_id)
+    with _open_portal_card_snapshot(registry,binding) as (_,current):
+        guard = current()
+        require(guard["status"]=="committed" and guard["state"]["watermark"]==11
+                and guard["state"]["revision"]>body["portal_ack8"]["revision"]
+                and marker._pair["portal"]==_pointer("portal",guard))
+    _frame(link,b"P",16384,deadline,_pack(guard))
+    raw = _frame(link,b"O",MAX_SYNC,deadline)
+    offers = json.loads(raw)["offers"]
+    require(type(offers) is list and len(offers)==3)
+    third, = [group for offer in offers
+               for group,batch in (decode_shared_group_offer(offer.encode(),card_pair=binding),)
+               if (batch["from_sequence"],batch["to_sequence"])==(9,11)]
+    require((third.card_id,third.handover_id)==owned_catalog_offer_ids(body["desktop_proposal_sha256"])
+            and third.group_id==body["group_id"] and authorize()==binding)
+    inbox = SharedCardIntake(registry=registry,binding=binding,credential_id=credential_id,
+        slot=read_card_slot(PORTAL/"card-journal",role="portal",binding=binding),tls=tls,witness_key=witness_key,
+        marker=marker,fixture_followup=True,allow_browser_return=claim)
+    read_scope = scope
+    if shared:
+        actor = scope()
+
+        def scoped_actor():
+            require(scope()==actor)
+            return actor
+
+        read_scope = scoped_actor
+        key = (third.card_id,third.generation)
+        if ((actor.account_id,actor.publisher_id,actor.revision) in members and actor.group_id==third.group_id
+                and actor.role=="publisher" and actor.enabled is True):
+            check_shared_group_publication_scope(receipt,portal_admin=trust,binding=binding,
+                                                audience=third,actual_scope=actor)
+            visibility = (key,actor.account_id,actor.publisher_id) if claim else None
+        else:
+            require(not claim)
+            # The underlying witnessed catalog still filters all other groups.
+            # Never render this exact third card for an unreviewed actor.
+            visibility = (key,None,None)
+    else:
+        visibility = ((third.card_id,third.generation),body["account_id"],body["publisher_id"])
+    params = dict(inbox=inbox,raw=raw,connection=link,scope=read_scope,authorize=authorize,deadline=deadline,
+        owned_read_scope=visibility)
+    reader = (_ReviewedOwnedV3Claim(target_key=(third.card_id,third.generation),require_ready_claim=shared,**params)
+              if claim else _ReviewedV3CatalogRead(**params))
+    serve(reader)
+    require(authorize()==binding)
+    link.sendall(b"6" if claim and reader.attempted else b"1")
+
+
+def _read_shared_portal_catalog_review(binding, credential_id):
+    """Read the exact independently owned signed shared review, never private V1 fallback."""
+    import json,os
+    from .card_assignments import _pack
+    from .haos_deployment import _unique
+    from .haos_offer_expand import _SHARED_GROUP_REVIEW_FILE,verify_shared_group_review_receipt
+    from .haos_pair_setup import PORTAL
+    from .haos_peer_registry import HAOSPortalPeerRegistry
+
+    account = HAOSPortalPeerRegistry.from_owned_admin_key()
+    account_binding,account_id = _current_portal_binding(account)
+    _same_pair(account_binding,binding)
+    require(account_id!=credential_id)
+    path = PORTAL/_SHARED_GROUP_REVIEW_FILE
+    _private(path)
+    with os.fdopen(os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),"rb") as source:
+        raw = source.read(4097)
+    require(0<len(raw)<=4096)
+    receipt = json.loads(raw,object_pairs_hook=_unique)
+    require(_pack(receipt)==raw)
+    draft,members,digest = verify_shared_group_review_receipt(receipt,portal_admin=account.admin,binding=binding)
+    return receipt,account.admin,draft,members,digest
+
+
+def _read_owned_portal_catalog_review(binding,credential_id):
+    import json,os
+    from cryptography.exceptions import InvalidSignature
+    from .card_assignments import _pack
+    from .haos_deployment import _unique
+    from .haos_offer_expand import _ISSUE_REVIEW_FILE,_ISSUE_REVIEW_KIND
+    from .haos_pair_setup import PORTAL
+    from .haos_peer_registry import HAOSPortalPeerRegistry
+
+    account = HAOSPortalPeerRegistry.from_owned_admin_key()
+    account_binding, account_id = _current_portal_binding(account)
+    _same_pair(account_binding,binding)
+    require(account_id!=credential_id)
+    path = PORTAL/_ISSUE_REVIEW_FILE
+    _private(path)
+    with os.fdopen(os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),"rb") as source:
+        receipt = source.read(4097)
+    require(0<len(receipt)<=4096)
+    signed = json.loads(receipt,object_pairs_hook=_unique)
+    require(type(signed) is dict and set(signed)=={"body","signature"} and _pack(signed)==receipt
+            and type(signed["signature"]) is str and len(signed["signature"])==128)
+    body = signed["body"]
+    try:
+        account.admin.verify(bytes.fromhex(signed["signature"]),_pack(body))
+    except (InvalidSignature,ValueError,TypeError):
+        require(False)
+    require(body["kind"]==_ISSUE_REVIEW_KIND and body["role"]=="portal" and body["phase"]=="local-review-only"
+            and body["binding"]==vars(binding))
+    return body

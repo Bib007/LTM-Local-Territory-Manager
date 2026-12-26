@@ -1,0 +1,20 @@
+# Local development defaults. This template does not enable any Cloudflare URL.
+name = "ltm-beta-witness"
+main = "beta-witness.mjs"
+compatibility_date = "2026-12-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+preview_urls = false
+
+[vars]
+LTM_WITNESS_ENABLED = "0"
+LTM_CARD_WITNESS_ENABLED = "0"
+LTM_WITNESS_HOST = "witness.invalid"
+
+[[durable_objects.bindings]]
+name = "MARKER"
+class_name = "BetaPairMarker"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["BetaPairMarker"]

@@ -34,10 +34,28 @@ HOUR_LIMIT = 1800
 TOKEN_LIMIT = 20
 
 
+def verify_registration_material(raw, *, challenge, origin, rp_id):
+    """Shared real WebAuthn registration verifier; no account or session effects."""
+    p.require(type(raw) is dict and raw.get("type")=="public-key" and raw.get("id")==raw.get("rawId")
+              and type(raw.get("response")) is dict)
+    identity=p.unb64(raw.get("rawId"))
+    p.require(1<=len(identity)<=1023)
+    client=p.loads(p.unb64(raw["response"].get("clientDataJSON")))
+    p.require(type(client) is dict and client.get("crossOrigin",False) is False and "topOrigin" not in client)
+    try:
+        result=verify_registration_response(credential=parse_registration_credential_json(p.canonical(raw).decode()),
+            expected_challenge=challenge,expected_rp_id=rp_id,expected_origin=origin,
+            require_user_verification=True,supported_pub_key_algs=[COSEAlgorithmIdentifier.ECDSA_SHA_256])
+    except (WebAuthnException,ValueError,TypeError,KeyError):
+        raise p.Denied() from None
+    p.require(result.credential_id==identity)
+    return result
+
+
 class PasskeyAuth:
     """Trusted callbacks; no connection creation, transaction control or wire API."""
 
-    def __init__(self, db, *, origin, rp_id, verify_grant=None, clock=None, monotonic=None):
+    def __init__(self, db, *, origin, rp_id, verify_grant=None, clock=None, monotonic=None, allow_reviewed_invitation_reset=False):
         self.db = db
         self.origin = _origin(origin)
         # Synthetic profile deliberately permits only the exact HTTPS host,
@@ -55,6 +73,8 @@ class PasskeyAuth:
         p.require(rp_id=="localhost" or "." in rp_id)
         self.rp_id = rp_id
         self.verify_grant = verify_grant
+        p.require(type(allow_reviewed_invitation_reset) is bool)
+        self._allow_reviewed_invitation_reset = allow_reviewed_invitation_reset
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         self.monotonic = monotonic or time.monotonic
         self.last_mono = self.last_utc = -1
@@ -208,9 +228,11 @@ class PasskeyAuth:
         state = self._state(ctx, result.account_id)
         p.require((state.publisher_id, state.revision) == (result.publisher_id, result.revision))
         if evidence.operation == "auth.invitation.verify":
-            # An invitation must never replace a previously registered account.
-            p.require(self.db.execute("SELECT 1 FROM b12_credentials WHERE account_id=?",
-                                     (state.account_id,)).fetchone() is None)
+            # The normal HAOS peer may issue a distinct reset only after
+            # revocation; an invitation never revokes a current passkey.
+            from .invitations import invitation_credentials_clear
+            p.require(invitation_credentials_clear(self.db,state.account_id,state.revision,
+                allow_revoked_replacement=self._allow_reviewed_invitation_reset))
         self.revoke_locked(state.account_id)
         mono, utc = self._times()
         until = min(utc+600, result.expires_at.timestamp())
@@ -288,12 +310,7 @@ class PasskeyAuth:
                   and purpose==("registration" if ctx.kind=="recovery_only" else "authentication"))
         try:
             if purpose=="registration":
-                verified = verify_registration_response(
-                    credential=parse_registration_credential_json(p.canonical(raw).decode()),
-                    expected_challenge=challenge,expected_rp_id=self.rp_id,
-                    expected_origin=self.origin,require_user_verification=True,
-                    supported_pub_key_algs=[COSEAlgorithmIdentifier.ECDSA_SHA_256])
-                p.require(verified.credential_id==credential_id)
+                verified = verify_registration_material(raw,challenge=challenge,origin=self.origin,rp_id=self.rp_id)
                 self._live(mono_until,utc_until)
                 p.require(self.db.execute("SELECT count(*) FROM b12_credentials WHERE account_id=?",
                     (account,)).fetchone()[0]<MAX_CREDENTIALS and self.db.execute(

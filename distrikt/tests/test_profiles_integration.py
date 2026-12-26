@@ -221,6 +221,35 @@ class ProfilesIntegrationTests(unittest.TestCase):
                 self.assertIn(b'(F334)', pdf)
                 self.assertEqual(pdf.count(b'(Fiktiv F34)'), 2)
 
+    def test_f34_guarded_portal_progress_remains_readable_after_pause_without_releasing_hold(self):
+        # Exercise the real HTTP projection and ACL with verified status
+        # supplied by the normal read-model boundary (its witness is tested
+        # in the separate HAOS fixture, not this dependency-free suite).
+        expected = {"state":"returned","date":"2026-12-24","completed":None}
+        self.store._haos_portal_publication_state = lambda: (self.card,"group")
+        self.store._haos_portal_progress_state = lambda card: expected if card==self.card else None
+        change=lambda action: self.change(self.admin, self.state(self.admin), action, {})
+        change("portal.setup.enable")
+        self.assertEqual(self.state(self.admin)["cards"][0]["haos_portal_progress"], expected)
+        self.assertEqual(self.state(self.admin)["cards"][0]["haos_portal_publication"], "group")
+        change("portal.setup.disable")
+        after = self.state(self.admin)["cards"][0]
+        self.assertEqual(after["haos_portal_progress"],expected)
+        self.assertTrue(after["haos_paper_blocked"])
+        self.assertNotIn("haos_portal_publication",after)
+        reader,_,_ = self.reader(["cards.view","loans.view","history.view"])
+        restricted = self.state(reader)["cards"][0]
+        self.assertTrue(restricted["haos_paper_blocked"])
+        self.assertNotIn("haos_portal_progress",restricted)
+        self.assertNotIn("haos_portal_progress_unverified",restricted)
+        def invalid_receipt(_card):
+            raise ValueError("Fictional unverified receipt")
+        self.store._haos_portal_progress_state = invalid_receipt
+        disputed = self.state(self.admin)["cards"][0]
+        self.assertTrue(disputed["haos_paper_blocked"])
+        self.assertTrue(disputed["haos_portal_progress_unverified"])
+        self.assertNotIn("haos_portal_progress",disputed)
+
     def test_g37_local_s13_includes_only_relevant_publisher_information(self):
         from datetime import date
 
@@ -419,6 +448,58 @@ class ProfilesIntegrationTests(unittest.TestCase):
         self.assertEqual(stale.exception.code, 403)
         self.assertEqual(setup()['origin'], original)
         self.assertNotIn('last_probe', setup())
+
+    def test_f31_origin_policy_http_admits_only_current_admin_with_portal_enabled(self):
+        calls = []
+        uri = '/api/portal/origin-policy'
+        status = {'action':'status'}
+        response = {'mode':'local','active':'local','generation':0,'eligible':['local','off']}
+
+        def provider(token, body):
+            calls.append(body)
+            self.assertEqual(token,self.admin['token'])
+            return response
+
+        def rejected(session, csrf=None):
+            extra = {'X-Distrikt-Token':csrf} if csrf is not None else None
+            with self.assertRaises(urllib.error.HTTPError) as denied:
+                self.request(uri,status,session,extra)
+            self.assertEqual(denied.exception.code,403)
+
+        # This Desktop-only HTTP test wires a fake provider. Install its
+        # workspace predicate before any state read sees that provider.
+        reviewed = patch('haos_publisher_selection._reviewed_fictional_workspace', return_value=True)
+        reviewed.start()
+        self.addCleanup(reviewed.stop)
+        self.server.haos_origin_admin = provider
+        self.assertEqual(self.state(self.admin)['settings']['portal_setup'],{'state':'disabled'})
+        rejected(self.admin)
+        self.assertEqual(calls,[])
+
+        self.change(self.admin,self.state(self.admin),'portal.setup.enable',{})
+        self.change(self.admin,self.state(self.admin),'portal.setup.address',
+                    {'origin':'https://betaportal.localterritorymanager.com'})
+        reader,_,_ = self.reader(['cards.view','settings.manage','publishers.view'])
+        rejected(reader)
+        rejected(self.admin,'wrong-csrf')
+        setup = self.state(self.admin)['settings']['portal_setup']
+        self.assertTrue(setup['can_manage_origin'])
+        self.assertNotIn('provisioned_origin', setup)
+        self.server.haos_pairing_state = 'paired'
+        self.assertEqual(self.state(self.admin)['settings']['portal_setup']['provisioned_origin'],
+                         'https://betaportal.localterritorymanager.com')
+        self.assertNotIn('portal_setup', self.state(reader)['settings'])
+        self.assertEqual(self.value(uri,status,self.admin),response)
+        self.assertEqual(calls,[status])
+        self.change(self.admin,self.state(self.admin),'portal.setup.disable',{})
+        state = self.state(self.admin)
+        self.assertEqual(state['settings']['portal_setup'],{'state':'disabled'})
+        rejected(self.admin)
+        self.assertEqual(calls,[status])
+        self.assertEqual(state['cards'][0]['id'],self.card)
+        self.assertEqual(self.change(self.admin,state,'card.save',{'number':'F102','temporary':True})['ok'],True)
+        self.assertEqual({card['number'] for card in self.state(self.admin)['cards']},{'F101','F102'})
+        self.assertEqual(calls,[status])
 
     def test_f31_pause_preserves_setup_but_requires_a_fresh_manual_probe(self):
         def change(action, data=None):

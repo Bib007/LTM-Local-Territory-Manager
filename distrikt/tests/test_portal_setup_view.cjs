@@ -7,11 +7,14 @@ const app = fs.readFileSync(path.join(__dirname, '../app/app.js'), 'utf8');
 const renderer = app.slice(app.indexOf('const PortalProbeDisplay='), app.indexOf('async function testPortalConnection('));
 let now=1000, callTimer=0;
 const scheduled=new Map();
-const scope = {ui: value => value, esc: value => value.replaceAll('"', '&quot;').replaceAll('<', '&lt;'),
+const scope = {state:{}, document:{addEventListener() {}}, ui: value => value, esc: value => value.replaceAll('"', '&quot;').replaceAll('<', '&lt;'),
     Date:{now:()=>now}, performance:{now:()=>now},
     setTimeout:(fn,delay)=>{ const id=++callTimer;scheduled.set(id,{fn,delay});return id; },
     clearTimeout:id=>scheduled.delete(id)};
-vm.runInNewContext(renderer+'\nvar expiry=PortalProbeDisplay;', scope);
+const workspace = fs.readFileSync(path.join(__dirname, '../app/workspace.js'), 'utf8');
+const pairing = workspace.slice(workspace.indexOf(' portalPairingLabel(){'), workspace.indexOf(' portalSetupNotice(){'));
+assert.ok(pairing.includes('haos_pairing_state'));
+vm.runInNewContext('const Workspace={'+pairing+'};\n'+renderer+'\nvar expiry=PortalProbeDisplay;', scope);
 const show = scope.portalSetupSettings;
 assert.equal(show({}), '');
 const disabled = show({portal_setup:{state:'disabled'}});
@@ -36,7 +39,7 @@ assert.match(provisioned,/data-portal-connection-test/);
 assert.match(provisioned,/role="status" data-portal-connection-result/);
 
 vm.runInNewContext(app.slice(app.indexOf('async function testPortalConnection('),
-    app.indexOf("document.addEventListener('click',event=>{\n const button=event.target.closest?.('[data-portal-connection-test]');")), scope);
+    app.indexOf('function useProvisionedPortalOrigin(')), scope);
 (async () => {
     let calls = 0, release;
     scope.I18n = {text: value => value, errorContent: (node,error) => {node.textContent=error.message;}};
@@ -74,6 +77,13 @@ vm.runInNewContext(app.slice(app.indexOf('async function testPortalConnection(')
     release({ok:true,result:{transport:'unreachable'}});
     await unreachable;
     assert.equal(output.textContent,'Portalens lokale forbindelse svarer ikke. Prøv igen senere.');
+    const contacted = scope.testPortalConnection(button);
+    await Promise.resolve();
+    release({ok:true,result:{transport:'fixture_quarantined'}});
+    await contacted;
+    assert.equal(output.textContent,'Portal svarede sikkert. Synkronisering er stadig slået fra.');
+    assert.equal(button.disabled,false);
+    assert.ok([...scheduled.values()].some(t=>t.delay>0&&t.delay<=300000));
     const edited = scope.testPortalConnection(button);
     await Promise.resolve();
     address.value='https://draft.example.test';
@@ -91,7 +101,8 @@ vm.runInNewContext(app.slice(app.indexOf('async function testPortalConnection(')
 })().catch(error => { console.error(error); process.exitCode = 1; });
 for(const [last_probe,copy] of [['verified','Seneste test bekræftede forbindelsen.'],
     ['unverified','Forbindelsen kunne ikke bekræftes ved seneste test.'],
-    ['unreachable','Portal svarede ikke ved seneste test.']]){
+    ['unreachable','Portal svarede ikke ved seneste test.'],
+    ['fixture_quarantined','Seneste test nåede Portal. Synkronisering er stadig slået fra.']]){
     const settings={state:'setup',can_test_connection:true,last_probe,last_probe_remaining_ms:1000};
     scope.expiry.remember(settings,scope.expiry.clock());
     assert.ok(show({portal_setup:settings}).includes(copy));
@@ -118,3 +129,145 @@ for(const portal_setup of [{state:'disabled'},{state:'setup',last_probe:'verifie
     assert.match(publisher.html, /<p id="publisherLocalRoleHint" class="hint">Tjenestegruppe og funktion giver ikke adgang/);
     assert.doesNotMatch(publisher.html, /type="email"|name="email"|portal_email|portal-account|invitation/i);
 }
+
+const adminRenderer=app.slice(app.indexOf('function securePortalMailEntry('), app.indexOf('function settingsPage()'));
+let allowAdmin=true;
+scope.ProfilesUI={pageAllowed: page=>page==='Portal'&&allowAdmin};
+scope.portalPublisherPreview=()=>'<form id="portalPublisherPreviewForm"></form>';
+scope.portalFixtureProposalInbox=()=>''; // Normal admin work does not depend on fixture state.
+vm.runInNewContext(adminRenderer,scope);
+scope.state={settings:{portal_setup:{state:'setup',origin:'https://example.test',can_test_connection:true,can_preview_publisher:true}}};
+const admin=scope.portalAdminPage();
+assert.match(admin, /Forbind Desktop og Portal/);
+assert.match(admin, /Invitationer og adgang/);
+assert.match(admin, /portalAddressForm/);
+assert.match(admin, /data-portal-connection-test/);
+assert.doesNotMatch(admin,/data-use-provisioned-portal-origin/);
+scope.state.settings.portal_setup.provisioned_origin='https://betaportal.localterritorymanager.com';
+assert.match(scope.portalAdminPage(),/data-use-provisioned-portal-origin/);
+scope.state.settings.portal_setup.origin=scope.state.settings.portal_setup.provisioned_origin;
+assert.doesNotMatch(scope.portalAdminPage(),/data-use-provisioned-portal-origin/);
+assert.equal((admin.match(/portalPublisherPreviewForm/g)||[]).length,1);
+assert.match(admin, /portalDisableForm/);
+assert.doesNotMatch(admin, /portalCardPlanForm|portalCardIssueForm|fiktiv/);
+assert.doesNotMatch(admin,/data-portal-mail-setting/);
+assert.doesNotMatch(admin,/data-portal-origin-policy/);
+scope.state.settings.portal_setup.can_manage_origin=true;
+assert.match(scope.portalAdminPage(),/data-portal-origin-policy/);
+assert.match(scope.portalAdminPage(),/data-portal-origin-action="save" disabled/);
+scope.state.settings.portal_setup.can_manage_invite_mail=true;
+scope.window={isSecureContext:false,location:{protocol:'http:',hostname:'ha.local'}};
+assert.match(scope.portalAdminPage(),/data-portal-mail-setting="use_existing" hidden/);
+assert.doesNotMatch(scope.portalAdminPage(),/type="password"|api.key|credential/i);
+assert.match(scope.portalAdminPage(),/beskyttet lokal forbindelse/);
+scope.window={isSecureContext:true,location:{protocol:'http:',hostname:'127.0.0.1'}};
+assert.match(scope.portalAdminPage(),/type="password" maxlength="512"/);
+assert.doesNotMatch(scope.portalAdminPage(),/id="portalBrevoKey"[^>]+value=/);
+assert.match(scope.portalAdminPage(),/data-portal-mail-setting="configure"/);
+scope.state.settings.portal_setup.can_preview_publisher=false;
+assert.doesNotMatch(scope.portalAdminPage(),/portalPublisherPreviewForm/);
+allowAdmin=false;
+assert.equal(scope.portalAdminPage(),'');
+
+const test=require('node:test');
+test('the paired address shortcut submits the existing local form only when authorized and active',()=>{
+ const begin=app.indexOf('function useProvisionedPortalOrigin(');
+ const end=app.indexOf("document.addEventListener('click',event=>{",begin);
+ let submits=0, sync=0, allowed=true;
+ const address={value:'old address'};
+ const form={dataset:{},querySelector:()=>address,requestSubmit(){submits++;}};
+ const button={closest:()=>form};
+ const setup={state:'setup',provisioned_origin:'https://betaportal.localterritorymanager.com'};
+ const context={page:'Portal',state:{settings:{portal_setup:setup}},
+  ProfilesUI:{pageAllowed:()=>allowed},syncPortalConnectionAddress(input){assert.equal(input,address);sync++;}};
+ vm.runInNewContext(app.slice(begin,end),context);
+ context.useProvisionedPortalOrigin(button);
+ assert.equal(address.value,setup.provisioned_origin);
+ assert.equal(submits,1);
+ assert.equal(sync,1);
+ setup.state='disabled';
+ context.useProvisionedPortalOrigin(button);
+ setup.state='setup';
+ allowed=false;
+ context.useProvisionedPortalOrigin(button);
+ allowed=true;
+ form.dataset.saving='yes';
+ context.useProvisionedPortalOrigin(button);
+ assert.equal(submits,1);
+});
+test('new mail key is confirmed once, submitted only on a secure page and cleared',async()=>{
+ const begin=app.indexOf("document.addEventListener('click',async event=>{\n const button=event.target.closest?.('[data-portal-mail-setting]');");
+ const finish=app.indexOf('const PORTAL_ORIGIN_NAMES',begin);
+ let click,requests=[];
+ const key={value:'fictional-provider-key-only-for-tests',focus(){}};
+ const controls=['status','use_existing','pause','resume','configure'].map(name=>({
+  dataset:{portalMailSetting:name},hidden:false,disabled:false,closest:()=>panel
+ }));
+ const output={};
+ const panel={isConnected:true,querySelector(selector){
+  if(selector==='#portalBrevoKey')return key;
+  if(selector==='[data-portal-mail-setting-result]')return output;
+  return controls.find(c=>selector.includes('"' + c.dataset.portalMailSetting + '"'));
+ },querySelectorAll:()=>controls};
+ const context={window:{isSecureContext:false,location:{protocol:'http:',hostname:'ha.local'},confirm:()=>true},
+  document:{addEventListener:(_,handler)=>{click=handler;},getElementById:()=>null},
+  I18n:{text:x=>x},api:async(path,body)=>{
+   assert.equal(key.value,'');
+   requests.push([path,body.action,body.key]);
+   return {json:async()=>({mode:'reviewed'})};
+  }};
+ const secure=app.slice(app.indexOf('function securePortalMailEntry('),app.indexOf('function portalMailSettings('));
+ vm.runInNewContext(secure+app.slice(begin,finish),context);
+ const event={target:{closest:()=>controls[4]}};
+ await click(event);
+ assert.equal(requests.length,0);
+ context.window.isSecureContext=true;
+ context.window.location.hostname='127.0.0.1';
+ await click(event);
+ assert.deepEqual(requests,[['/api/portal/invite-mail-settings','configure','fictional-provider-key-only-for-tests']]);
+ assert.equal(key.value,'');
+ assert.match(output.textContent,/Ingen mail er sendt/);
+});
+
+test('IB inbox scopes replies to the selected review and does not retry an uncertain decision',async()=>{
+ const begin=app.indexOf("document.addEventListener('click',async event=>{\n const button=event.target.closest('[data-fictional-ib]');");
+ assert.ok(begin>=0);
+ const handlers=app.slice(begin,app.indexOf('function hidePortalInviteCode',begin));
+ const handlersByType=[];
+ let respond, calls=[];
+ const select={value:'A'}, output={textContent:'',dataset:{}}, invite={textContent:'unchanged'};
+ const form={elements:{publisher_id:select},isConnected:true,querySelector(key){
+  return key==='[data-portal-ib-output]'?output:invite;
+ },querySelectorAll(){return [fetch,approve,reject];}};
+ const button=action=>({hidden:action!=='fetch',disabled:false,form,textContent:action,dataset:{fictionalIb:action,publisherId:'A'}});
+ const [fetch,approve,reject]=['fetch','approved','rejected'].map(button);
+ const scoped=new WeakMap([[form,{}]]);
+ const ctx={document:{addEventListener:(type,fn)=>handlersByType.push(fn)},
+    portalReviewScope:scoped,fictionalIbReviews:new WeakMap(),directoryReviews:new WeakMap(),
+    portalInviteStatus:(out,message)=>{out.textContent=message;},I18n:{text:String},window:{confirm:()=>true},
+    api:(path,body)=>{calls.push({path,body});return new Promise((resolve,reject)=>{
+      respond={success:caseData=>resolve({json:async()=>({case:caseData})}),reject};
+    });}};
+ vm.runInNewContext(handlers,ctx);
+ const invoke=control=>handlersByType[0]({target:{closest:()=>control}});
+ const pending={card_number:'F71',new_date:'2026-12-25',case_id:'fictional',digest:'a'.repeat(64),status:'pending_admin'};
+ const stale=invoke(fetch);
+ scoped.set(form,{});output.textContent='';
+ respond.success(pending);await stale;
+ assert.equal(output.textContent,'');
+ assert.equal(approve.hidden,true);
+ fetch.disabled=false;
+ const read=invoke(fetch);respond.success(pending);await read;
+ assert.match(output.textContent,/F71/);
+ assert.equal(approve.hidden,false);
+ const write=invoke(approve);
+ assert.equal(approve.hidden,true);
+ respond.reject(new Error('uncertain'));await write;
+ assert.match(output.textContent,/Hent sagen igen/);
+ await invoke(approve);
+ assert.equal(calls.length,3);
+ assert.equal(invite.textContent,'unchanged');
+ const reread=invoke(fetch);respond.success({...pending,status:'approved'});await reread;
+ assert.match(output.textContent,/gemt og kvitteret/);
+ assert.equal(approve.hidden,true);
+});

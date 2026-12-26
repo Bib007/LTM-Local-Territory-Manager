@@ -1,0 +1,172 @@
+name: Private Supervisor Portal update rehearsal
+
+on:
+  pull_request:
+    branches: [develop-2.0.0]
+    paths:
+      - '.github/workflows/ltm2-private-supervisor-portal.yml'
+      - 'tests/integration/haos_supervisor_portal_update.sh'
+      - 'portal/haos_card_startup.py'
+      - 'tests/integration/test_haos_card_startup_dispatch.py'
+      - 'tests/integration/haos_normal_witness.sh'
+      - 'tests/integration/haos_normal_browser_journey.py'
+      - 'tests/integration/haos_active_beta4_*'
+      - 'tests/integration/haos_supervisor_normal_transport.py'
+      - 'scripts/haos_beta10_upgrade/upgrade_entry.py'
+      - 'tests/integration/haos_supervisor_operator_pair.py'
+      - 'tests/integration/haos_supervisor_owned_startup.py'
+      - 'tests/integration/haos_paired_witness_setup.sh'
+      - 'tests/integration/haos_paired_marker/**'
+      - 'tests/integration/haos_supervisor_portal_passkey.py'
+      - 'tests/integration/haos_supervisor_desktop_browser.py'
+      - 'tests/integration/haos_supervisor_desktop_rollback.py'
+      - 'tests/integration/haos_supervisor_cold_restart.py'
+      - 'tests/integration/haos_supervisor_first_offer.py'
+      - 'tests/integration/haos_ci_fixture_service.py'
+      - 'tests/integration/haos_cold_restart_proof.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ltm2-private-supervisor-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  portal-update:
+    if: github.event.pull_request.head.repo.full_name == github.repository && (github.head_ref == 'feature/ltm2-g41-fictional-pair-marker' || github.head_ref == 'feature/ltm2-haos-congregation-beta')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    strategy:
+      fail-fast: false
+      matrix:
+        journey: [primary, shared-receipt]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - id: requested
+        name: Require an explicit private rehearsal commit
+        shell: bash
+        env:
+          LTM_CI_JOURNEY: ${{ matrix.journey }}
+        run: |
+          if [[ "$LTM_CI_JOURNEY" == shared-receipt ]] &&
+             [[ $(git log -1 --format=%s) != '[supervisor-ci] active-beta4-upgrade '* &&
+                $(git log -1 --format=%s) != '[supervisor-ci] catalog-journey v3-three-card-and-f71 '* &&
+                $(git log -1 --format=%s) != '[supervisor-ci] catalog-journey v3-shared-owned-normal and-reviewed-f71 '* ]]; then
+            exit 0
+          fi
+          if git log -1 --format=%B "${{ github.event.pull_request.head.sha }}" 2>/dev/null | grep -q '^\[supervisor-ci\]'; then
+            echo 'enabled=true' >> "$GITHUB_OUTPUT"
+          else
+            # A shallow PR checkout may contain only the merge commit.
+            git fetch --no-tags --depth=1 origin "${{ github.event.pull_request.head.sha }}"
+            if git log -1 --format=%B FETCH_HEAD | grep -q '^\[supervisor-ci\]'; then
+              echo 'enabled=true' >> "$GITHUB_OUTPUT"
+            fi
+          fi
+      - uses: actions/setup-node@v6
+        if: steps.requested.outputs.enabled == 'true'
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v7
+        if: steps.requested.outputs.enabled == 'true'
+        with:
+          python-version: '3.13'
+      - name: Rehearse Portal and Desktop updates in a disposable Supervisor
+        if: steps.requested.outputs.enabled == 'true'
+        shell: bash
+        env:
+          LTM_CI_JOURNEY: ${{ matrix.journey }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin 27da3ae7e89c2cfdc64ac6f8c4e764ee80eaa620
+          git fetch --no-tags --depth=1 origin 188bc0d6fe06d0f57c3c76773da1f2433ae828c5
+          # The normal builder compares repository identity with these exact
+          # predecessor trees; they are not in a shallow PR-head checkout.
+          git fetch --no-tags --depth=1 origin 356e1562ac6d6f42236d19b4a0eb80d26a5e2590 66f3a22101b0360886640bda275f8b873a513076
+          npm --prefix portal install --ignore-scripts --no-audit --no-fund
+          bundle="$RUNNER_TEMP/ltm2-private-supervisor-content.mjs"
+          portal/node_modules/.bin/esbuild portal/frontend/content_crypto.mjs --bundle --platform=browser --format=esm --outfile="$bundle"
+          npm --prefix scripts/g41-fictional-marker ci --ignore-scripts --no-audit --no-fund
+          python3 -m pip install --only-binary=:all: -r portal/requirements.txt playwright==1.65.3 greenlet==3.5.6
+          python3 -m playwright install --with-deps chromium
+          args=(--private-fictional "$bundle")
+          if [[ "$GITHUB_HEAD_REF" == feature/ltm2-haos-congregation-beta ]]; then
+            subject="$(git log -1 --format=%s)"
+            case "$subject" in
+              '[supervisor-ci] candidate-startup '*) args+=(--candidate-startup) ;;
+              '[supervisor-ci] candidate-pair '*) args+=(--candidate-pair) ;;
+              '[supervisor-ci] paired-targeted '*) args+=(--paired-targeted) ;;
+              '[supervisor-ci] paired-owned-login '*) args+=(--paired-owned-login) ;;
+              '[supervisor-ci] paired-owned-cards '*) args+=(--paired-owned-cards) ;;
+              '[supervisor-ci] existing-desktop '*) args+=(--existing-desktop) ;;
+              '[supervisor-ci] existing-portal '*) args+=(--existing-portal) ;;
+              '[supervisor-ci] normal-journey '*) args+=(--normal-journey) ;;
+              '[supervisor-ci] shared-group-journey '*) args+=(--shared-group-journey) ;;
+              '[supervisor-ci] catalog-journey v3-three-card-and-f71 '*)
+                if [[ "$LTM_CI_JOURNEY" == shared-receipt ]]; then
+                  if [[ "$subject" == '[supervisor-ci] catalog-journey v3-three-card-and-f71 group-change '* ]]; then
+                    export LTM_CI_F71_GROUP_CHANGE=1
+                  fi
+                  args+=(--normal-journey)
+                else
+                  export LTM_CI_CATALOG_V3=1
+                  args+=(--catalog-journey)
+                fi
+                ;;
+              '[supervisor-ci] catalog-journey v3-shared-owned-normal and-reviewed-f71 '*)
+                if [[ "$LTM_CI_JOURNEY" == shared-receipt ]]; then
+                  args+=(--normal-journey)
+                else
+                  export LTM_CI_CATALOG_V3_SHARED_OWNED=1
+                  args+=(--catalog-journey)
+                fi
+                ;;
+              '[supervisor-ci] catalog-journey v3-shared-owned-normal '*) export LTM_CI_CATALOG_V3_SHARED_OWNED=1; args+=(--catalog-journey) ;;
+              '[supervisor-ci] catalog-journey v3-owned-normal '*) export LTM_CI_CATALOG_V3_OWNED=1; args+=(--catalog-journey) ;;
+              '[supervisor-ci] catalog-journey v3-three-card '*) export LTM_CI_CATALOG_V3=1; args+=(--catalog-journey) ;;
+              '[supervisor-ci] catalog-journey '*) args+=(--catalog-journey) ;;
+              '[supervisor-ci] active-beta4-upgrade '*)
+                if [[ "$LTM_CI_JOURNEY" == shared-receipt ]]; then
+                  args+=(--shared-group-journey)
+                else
+                  args+=(--active-beta4-upgrade)
+                fi
+                ;;
+              *) exit 64 ;;
+            esac
+          elif [[ $(git log -1 --format=%s) == '[supervisor-ci] paired-full '* ]]; then
+            args+=(--paired-full)
+          elif [[ $(git log -1 --format=%s) == '[supervisor-ci] fresh-profile '* ]]; then
+            args+=(--fresh-profile)
+          fi
+          if [[ ${args[2]:-} == --active-beta4-upgrade ]]; then
+            sudo env "PYTHONPATH=$PWD/packaging/haos-beta1/desktop-runtime:$PWD/distrikt/app:$PWD" "$(command -v python3)" -m unittest discover -s tests/integration -p test_haos_operator_legacy_import.py
+            baseline=5c3568664b0e42702cfe2740499088c17b1b95d7
+            published=5688ecdf30246b84d232e7d203a4204c69a5a2df
+            git fetch --no-tags --depth=1 origin "$baseline" "$published"
+            git worktree add --detach "$RUNNER_TEMP/ltm-beta4-source" "$baseline"
+            beta4_bundle="$RUNNER_TEMP/ltm-beta4-published-content.mjs"
+            git show "$published:ltm_portal_fixture_preview/content.mjs" > "$beta4_bundle"
+            export LTM_ACTIVE_BETA4_BASELINE="$RUNNER_TEMP/ltm-beta4-checked-packages"
+            (
+              cd "$RUNNER_TEMP/ltm-beta4-source"
+              python3 scripts/build_normal_haos_beta1.py --expected-revision "$baseline" \
+                --portal-bundle "$beta4_bundle" --expected-bundle-sha256 "$(sha256sum "$beta4_bundle" | cut -d ' ' -f1)" \
+                --output "$LTM_ACTIVE_BETA4_BASELINE"
+            )
+          fi
+          bash tests/integration/haos_supervisor_portal_update.sh "${args[@]}"
+
+
+      - name: Upload reviewed F71 proof
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: f71-reviewed-transfer-proof-${{ github.run_id }}-${{ matrix.journey }}
+          path: ${{ runner.temp }}/f71-reviewed-transfer-result.json
+          if-no-files-found: ignore
+          retention-days: 3

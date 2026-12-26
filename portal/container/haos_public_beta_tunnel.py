@@ -1,5 +1,5 @@
 """Opt-in connector for the fictional public Beta, never the ordinary Portal."""
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -104,7 +104,7 @@ def _wait_for_origin(runtime, origin):
     raise RuntimeError("The fictional login origin did not start")
 
 
-def run(config=CONFIG):
+def _tunnel_inputs(config):
     _safe_ancestors(config)
     _private(config, directory=True)
     credentials = config / "tunnel.json"
@@ -116,7 +116,67 @@ def run(config=CONFIG):
     info = json.loads(raw)
     if type(info) is not dict:
         raise ValueError("Invalid tunnel credential")
-    tunnel = info.get("TunnelID")
+    return credentials, info.get("TunnelID")
+
+@contextmanager
+def serve_local_congregation_origin(runtime, *, manage=False):
+    """Normal guarded login on a private Unix TLS socket, with no public connector."""
+    from portal.haos_deployment import isolated_owned_login_image
+    from portal.storage import _private_directory
+    from scripts.ltm2_private_device_login import BUNDLE, MAX_BUNDLE
+    from scripts.ltm2_public_beta_login import serve_guarded_origin
+
+    if isolated_owned_login_image():
+        raise ValueError("An isolated fixture login cannot use the normal local origin")
+    slot = Path("/config/ltm-deployment/paired-origin")
+    _private_directory(slot)
+    with BUNDLE.open("rb") as source:
+        bundle = source.read(MAX_BUNDLE+1)
+    if not 1 <= len(bundle) <= MAX_BUNDLE:
+        raise ValueError("Invalid staged login bundle")
+    with tempfile.TemporaryDirectory(dir=slot,prefix="paired-run-") as home:
+        work = Path(home)
+        certificate,key,ca = _ephemeral_origin_identity(work)
+        with serve_guarded_origin(runtime,bundle=bundle,certificate=certificate,key=key,
+                                  ca_bundle=ca,runtime_directory=work) as endpoint:
+            yield (lambda: endpoint.is_socket()) if manage else endpoint
+
+
+@contextmanager
+def serve_congregation_beta(runtime, *, config=CONFIG, manage=False):
+    """Use the existing Beta connector, serving the already paired account worker."""
+    from portal.haos_deployment import isolated_owned_login_image
+    from scripts.ltm2_private_device_login import BUNDLE, MAX_BUNDLE
+    from scripts.ltm2_public_beta_login import serve_guarded_origin
+
+    if config != CONFIG or isolated_owned_login_image():
+        raise ValueError("The normal paired Beta uses its existing operator-owned connector")
+    credentials, tunnel = _tunnel_inputs(config)
+    with BUNDLE.open("rb") as source:
+        bundle = source.read(MAX_BUNDLE+1)
+    if not 1 <= len(bundle) <= MAX_BUNDLE:
+        raise ValueError("Invalid staged login bundle")
+    with ExitStack() as cleanup:
+        work = Path(cleanup.enter_context(tempfile.TemporaryDirectory(dir=config, prefix="paired-run-")))
+        certificate, key, ca = _ephemeral_origin_identity(work)
+        route = work / "tunnel-config.yml"
+        route.write_text(json.dumps(tunnel_config(credentials, work, ca, tunnel=tunnel)), encoding="utf-8")
+        route.chmod(0o600)
+        cmd = [CLOUDFLARED, "tunnel", "--no-autoupdate", "--config", str(route)]
+        subprocess.run([*cmd, "ingress", "validate"], check=True, timeout=10,
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        endpoint = cleanup.enter_context(serve_guarded_origin(runtime, bundle=bundle,
+            certificate=certificate, key=key, ca_bundle=ca, runtime_directory=work))
+        connector = subprocess.Popen([*cmd, "run", tunnel], stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        cleanup.callback(_stop, connector)
+        if connector.poll() is not None:
+            raise OSError("The Beta connector exited during paired startup")
+        yield (lambda: connector.poll() is None and endpoint.is_socket()) if manage else endpoint
+
+
+def run(config=CONFIG):
+    credentials, tunnel = _tunnel_inputs(config)
     with ExitStack() as cleanup:
         runtime = Path(cleanup.enter_context(tempfile.TemporaryDirectory(
             dir=config, prefix="run-")))

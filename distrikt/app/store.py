@@ -65,18 +65,13 @@ def split_fingerprint(card, limit):
 
 
 class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,FollowupStore):
-    def __init__(self, root, *, _d20_test_contracts=None):
-        self.geo_generation=0
-        self.workflow_init()
-        self._geo_card_before=None
-        self._known_record_changes=0
-        self.root = Path(root).expanduser().resolve()
-        self._desktop_outbox = None
-        self._d20_instance = None
-        self._d20_failed = False
+    def __init__(self, root, *, _d20_test_contracts=None, _d20_fixture_marker=None):
+        self._initialize(root)
         if _d20_test_contracts is not None:
-            self._open_d20_fixture(_d20_test_contracts)
+            self._open_d20_fixture(_d20_test_contracts, _d20_fixture_marker)
             return
+        if _d20_fixture_marker is not None:
+            raise OutboxQuarantined("The external marker requires an explicit fictional Desktop store")
         # No production activation until the complete D20/G41 path is reviewed.
         guard = guard_path(self.root)
         if guard.exists() or guard.is_symlink():
@@ -129,6 +124,8 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
             from geography import card_street_rows
             from territory_helper_import import grouped_import_addresses
             for c in self.all('cards'):
+                if c.get('haos_portal_hold') is not None:
+                    continue
                 if c.get('geo_addresses'):
                     rows=card_street_rows(c,self.get('settings','config'))
                     if rows!=c.get('addresses'):
@@ -146,12 +143,22 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                     'history_years': DEFAULT_HISTORY_YEARS, 'schema': 1})
         self.purge_expired()
 
-    def _open_d20_fixture(self, contracts):
-        """Explicit test-only opening of an existing, independently provisioned fixture.
+    def _initialize(self, root):
+        self.geo_generation=0
+        self.workflow_init()
+        self._geo_card_before=None
+        self._known_record_changes=0
+        self.root = Path(root).expanduser().resolve()
+        self._desktop_outbox = None
+        self._d20_instance = None
+        self._d20_failed = False
 
-        No schema creation, migrations, purge or repair before verification.
-        Normal application callers cannot activate the synthetic path.
-        """
+    def _open_d20_fixture(self, contracts, marker):
+        """Explicit test-only opening of an existing guarded fixture."""
+        self._open_sealed_d20(contracts, marker)
+
+    def _open_sealed_d20(self, contracts, marker, *, isolated_v3_receipt=None, isolated_v3_progress=None):
+        """Common sealed journal opener; callers admit their own fixed slot."""
         from desktop_outbox import DesktopOutbox, acquire_instance, read_guard, require
         self.lock = threading.RLock()
         self._d20_instance = acquire_instance(self.root)
@@ -176,8 +183,11 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                 self.db.execute('PRAGMA '+alias+'.secure_delete=ON')
             self.db.execute("SELECT json_extract('{}', '$.id')").fetchone()
             self._sqlite_json = True
-            self._desktop_outbox = DesktopOutbox(self, contracts)
-            self._desktop_outbox.verify()
+            self._desktop_outbox = DesktopOutbox(self, contracts, fixture_marker=marker, isolated_v3_receipt=isolated_v3_receipt,
+                                                 isolated_v3_progress=isolated_v3_progress)
+            current = self._desktop_outbox.verify()
+            if marker is not None:
+                require(marker("verify", None, dict(current)) is True)
         except BaseException:
             self.close()
             raise
@@ -313,7 +323,18 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
         except Exception:
             return False
 
+    def _check_paper_handoff(self, card_id):
+        """Do not edit or issue paper for a card committed to the beta handoff."""
+        if not card_id:
+            return
+        saved = self.get("cards",card_id,deleted=True)
+        witness = getattr(self,"_haos_paper_fence",None)
+        if (saved and saved.get("haos_portal_hold") is not None) or (witness is not None and witness(card_id)):
+            raise ValueError("Kortet er spærret for papirudlån, mens Portal har det.")
+
     def _track_record_write(self,module,ident):
+        if module == "cards":
+            self._check_paper_handoff(ident)
         # Reuse the workflow preimage when available; also support direct
         # Store.transaction() calls where workflow tracking is disabled.
         self.workflow_track(module,ident)
@@ -366,6 +387,7 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
     def put(self, module, item):
         self._assert_access()
         if module=='loans' and item.get('card_id') and not item.get('returned'):
+            self._check_paper_handoff(item['card_id'])
             card=self.get('cards',item['card_id'])
             if card and card.get('planned'):
                 raise ValueError('Kortet er under opbygning og kan ikke udleveres endnu.')
@@ -822,6 +844,7 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                     issue_data['publisher_id'] = self.require('loans', result['id'])['publisher_id']
                 return {'id': results[0], 'ids': results}
             c = self.require('cards', data['card_id'])
+            self._check_paper_handoff(c['id'])
             if c.get('archived'):raise ValueError('Kortet er arkiveret efter sammenlægning.')
             if c.get('planned'):raise ValueError('Kortet er under opbygning og kan ikke udleveres endnu.')
             if self.active_loan(c['id']):
@@ -1224,6 +1247,22 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                 c['overdue_message_template'] = template
             from overdue_templates import validate_overdue_templates
             c.update(validate_overdue_templates(data))
+            if 'portal_group_overdue' in data:
+                setting = data['portal_group_overdue']
+                if type(setting) is not dict or set(setting) != {'group', 'months'}:
+                    raise ValueError('Vælg en tjenestegruppe og en grænse for gamle kort.')
+                group, months = setting['group'], setting['months']
+                if (type(group) is not str or not group or len(group) > 160
+                        or not group.isprintable()
+                        or group not in {person.get('group') for person in self.all('publishers')}
+                        or type(months) is not int or not 1 <= months <= 24):
+                    raise ValueError('Vælg en eksisterende tjenestegruppe og 1–24 kalendermåneder.')
+                cutoffs = dict(c.get('portal_group_overdue_months', {}))
+                if months == 4:
+                    cutoffs.pop(group, None)
+                else:
+                    cutoffs[group] = months
+                c['portal_group_overdue_months'] = cutoffs
             if minimum!=self.require('settings','config')['folder_minimum'] or data.get('folder_minimum_confirmed') is True:
                 c['folder_minimum_configured']=True
             self.put('settings', c)
@@ -1527,12 +1566,13 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
             for module, item in entries:
                 if module == 'publishers':
                     from card_import import norm
-                    from publisher_data import names
+                    from publisher_data import UNIQUE_GROUP_ROLES, names
                     for other in self.all('publishers'):
                         if other['id'] == item['id']:continue
                         if {n.casefold() for n in names(other)} & {n.casefold() for n in names(item)}:
                             raise ValueError('Navnet findes allerede. Ret den eksisterende forkynder før gendannelse.')
-                        if (item.get('group_role') and item.get('group_role') == other.get('group_role')
+                        if (item.get('group_role') in UNIQUE_GROUP_ROLES
+                                and item.get('group_role') == other.get('group_role')
                                 and norm(item.get('group')) == norm(other.get('group'))):
                             raise ValueError('Der er flere med samme gruppefunktion i tjenestegruppen. Ret valget før gemning.')
                 if module=='cards':

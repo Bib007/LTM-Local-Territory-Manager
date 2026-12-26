@@ -2,11 +2,11 @@
 // summary. No source records, filter inputs, URLs, or requests belong here.
 const labels = {
   da: {title:'Menighedens statistik', unavailable:'Menighedens statistik er ikke tilgængelig.',
-    coveragePercent:'Dækning i tjenesteåret', visits:'Kendte besøgspunkter', completions:'Gennemgange i tjenesteåret', stock:'Kort hjemme',
+    coveragePercent:'Dækning i tjenesteåret', covered:(n,total)=>`${n} af ${total} kort gennemgået`, visits:'Kendte besøgspunkter', completions:'Gennemgange i tjenesteåret', stock:'Kort hjemme',
     partialVisits:n=>`Antal besøgspunkter mangler for ${n} kort. Tallet viser kun kendte besøgspunkter.`,
     outstanding:'Kort der mangler gennemgang i tjenesteåret', outstandingHome:'Heraf kort hjemme'},
   en: {title:'Congregation statistics', unavailable:'Congregation statistics are unavailable.',
-    coveragePercent:'Service-year coverage', visits:'Known visit points', completions:'Service-year completions', stock:'Cards at home',
+    coveragePercent:'Service-year coverage', covered:(n,total)=>`${n} of ${total} cards completed`, visits:'Known visit points', completions:'Service-year completions', stock:'Cards at home',
     partialVisits:n=>`Visit-point counts are missing for ${n} ${n==='1'?'card':'cards'}. Only known visit points are included.`,
     outstanding:'Cards still due this service year', outstandingHome:'Of those, cards at home'},
 };
@@ -17,7 +17,11 @@ const TOTAL_KEYS = ['visit_points','unknown_visit_cards','complete_visit_points'
 const exact = (obj,keys) => obj && typeof obj === 'object' && !Array.isArray(obj) &&
   Object.keys(obj).length === keys.length && keys.every(key => Object.hasOwn(obj,key));
 const count = n => Number.isSafeInteger(n) && n >= 0;
-const day = s => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s);
+const day = s => {
+  if (typeof s !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const instant = new Date(s + 'T00:00:00Z');
+  return !Number.isNaN(+instant) && instant.toISOString().slice(0,10) === s;
+};
 
 // Only the minimized AccessPolicy result is accepted; never a sync event.
 // All periods are fixed, with no user-selectable scope.
@@ -38,6 +42,10 @@ export function readCongregationStats(result) {
   const service = result.periods.service;
   return {
     coveragePercent: service.territories ? Math.round(service.completed_territories/service.territories*100) : null,
+    serviceStart: service.start,
+    serviceEnd: service.end,
+    serviceCompleted: service.completed_territories,
+    serviceTotal: service.territories,
     visits: result.territory_totals.visit_points,
     unknownVisitCards: result.territory_totals.unknown_visit_cards,
     completions: service.completions,
@@ -81,6 +89,18 @@ export function mountCongregationStats(root) {
       label.textContent = copy[key];
       value.textContent = key === 'coveragePercent' ? percent.format(summary[key]/100) : number.format(summary[key]);
       item.append(label,value);
+      if (key === 'coveragePercent') {
+        item.className = 'congregation-coverage';
+        const meter = make('meter'), detail = make('p'), dates = make('p');
+        meter.setAttribute('min','0');
+        meter.setAttribute('max',String(summary.serviceTotal));
+        meter.setAttribute('value',String(summary.serviceCompleted));
+        detail.textContent = copy.covered(number.format(summary.serviceCompleted),number.format(summary.serviceTotal));
+        meter.setAttribute('aria-label',`${copy.coveragePercent}: ${detail.textContent}`);
+        const date = new Intl.DateTimeFormat(locale,{dateStyle:'medium',timeZone:'UTC'});
+        dates.textContent = `${date.format(new Date(summary.serviceStart))} – ${date.format(new Date(summary.serviceEnd))}`;
+        value.append(meter,detail,dates);
+      }
       totals.append(item);
     }
     totals.hidden = false;

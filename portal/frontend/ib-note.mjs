@@ -33,9 +33,9 @@ export function addressChoices(rows) {
   return [...choices.values()].filter(Boolean);
 }
 
-export function mountIbNote(root,{send,addressMode=false}) {
+export function mountIbNote(root,{send,addressMode=false,fixtureAddress=null,fixtureNote=null}) {
   const doc=root.ownerDocument, make=tag=>doc.createElement(tag);
-  const title=make('h3'),form=make('form'),note=make(addressMode?'input':'textarea'),date=make('input');
+  const title=make('h3'),form=make('form'),note=make(addressMode?'input':fixtureNote?'select':'textarea'),date=make('input');
   const label=make('label'),caption=make('span'),when=make('label'),day=make('span');
   const submit=make('button'),refresh=make('button'),status=make('p');
   const results=make('div');
@@ -63,7 +63,13 @@ export function mountIbNote(root,{send,addressMode=false}) {
       paint();
     });
   }
-  note.maxLength=addressMode?300:2000;note.required=true;note.spellcheck=false;
+  if(fixtureNote && !addressMode){
+    const placeholder=make('option'),sample=make('option');
+    placeholder.value='';placeholder.textContent='—';
+    sample.value=sample.textContent=fixtureNote;
+    note.append(placeholder,sample);
+  }else note.maxLength=addressMode?300:2000;
+  note.required=true;note.spellcheck=false;
   form.autocomplete=note.autocomplete=date.autocomplete='off';
   date.type='date';date.required=true;
   submit.type='submit';refresh.type='button';status.setAttribute('role','status');
@@ -120,7 +126,7 @@ export function mountIbNote(root,{send,addressMode=false}) {
   clear();
   return {clear,setBlocked(value){blocked=value;paint();},setLanguage(lang){language=lang;paint();},open(rows){
     clear();active=true;
-    if(addressMode) choices=addressChoices(rows);
+    if(addressMode) choices=addressChoices(fixtureAddress?[fixtureAddress]:rows);
     const today=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Copenhagen'}).format(new Date());
     date.value=date.max=today;paint();
   },dispose(){clear();form.removeEventListener('submit',run);refresh.removeEventListener('click',run);root.replaceChildren();}};

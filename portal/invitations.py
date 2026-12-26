@@ -67,6 +67,14 @@ def charge_account(db, account, request_hash, now, *, recovery):
     require(db.execute(insert, (account, now, request_hash)).rowcount == 1)
 
 
+def invitation_credentials_clear(db, account_id, revision, *, allow_revoked_replacement=False):
+    """Existing keys are allowed only as irrevocable older tombstones."""
+    require(type(allow_revoked_replacement) is bool)
+    return db.execute("""SELECT 1 FROM b12_credentials WHERE account_id=?
+        AND NOT (?=1 AND revoked=1 AND revision<?) LIMIT 1""",
+        (account_id,int(allow_revoked_replacement),revision)).fetchone() is None
+
+
 class Invitations:
     """One owned connection, as in B11. Serialize issuance with service access.
 
@@ -74,11 +82,13 @@ class Invitations:
     its monotone per-account sequence. Never accept a role or flag from B.
     """
 
-    def __init__(self, db, authority, *, verify_admin=None, clock=None):
+    def __init__(self, db, authority, *, verify_admin=None, clock=None, allow_revoked_replacement=False):
         require(authority._db is db)
         self.db = db
         self.authority = authority
         self.verify_admin = verify_admin
+        require(type(allow_revoked_replacement) is bool)
+        self._allow_revoked_replacement = allow_revoked_replacement
         self.clock = clock or (lambda: datetime.now(timezone.utc))
 
     def _authorize(self, d):
@@ -90,8 +100,8 @@ class Invitations:
         require(callable(self.verify_admin) and self.verify_admin(d) is True)
         a = self.authority.authorization(uuid(d.account_id))
         require(a is not None and (a.publisher_id, a.revision) == (uuid(d.publisher_id), d.revision))
-        require(self.db.execute("SELECT 1 FROM b12_credentials WHERE account_id=? LIMIT 1",
-                                (d.account_id,)).fetchone() is None)
+        require(invitation_credentials_clear(self.db,d.account_id,d.revision,
+                                              allow_revoked_replacement=self._allow_revoked_replacement))
         now = self.clock()
         require(now.tzinfo is timezone.utc and d.issued <= now.timestamp() < d.expires)
         require(a.freshness.issued_at <= now < a.freshness.expires_at)
@@ -115,11 +125,12 @@ class Invitations:
                 db.execute("ROLLBACK")
             raise
 
-    def _issue_locked(self, decision):
+    def _issue_locked(self, decision, *, replace_revoked=False):
         """For the exact owned commit coordinator; never returns a wire response."""
         db = self.db
         require_domain(db)
         deadline = self._authorize(decision)
+        require(type(replace_revoked) is bool and (not replace_revoked or self._allow_revoked_replacement))
         # Do not overlap a live reset or its recovery_only session.
         if db.execute("PRAGMA user_version").fetchone()[0] >= 8:
             require(db.execute("""SELECT 1 FROM c14_grants
@@ -136,8 +147,9 @@ class Invitations:
                 purpose=excluded.purpose, sequence=excluded.sequence, issued=excluded.issued,
                 expires=excluded.expires, token_hash=excluded.token_hash, redemption_hash=NULL
             WHERE excluded.sequence>sequence AND excluded.issued>=issued
-              AND (redemption_hash IS NULL OR excluded.issued>=expires)""",
-            dict(vars(decision), digest=_digest(token))).rowcount
+              AND (redemption_hash IS NULL OR excluded.issued>=expires
+                   OR (:replace_revoked=1 AND excluded.revision>revision))""",
+            dict(vars(decision), digest=_digest(token), replace_revoked=int(replace_revoked))).rowcount
         require(changed == 1)
         if db.execute("PRAGMA user_version").fetchone()[0] >= 9:
             db.execute("DELETE FROM c15_codes WHERE account_id=?", (decision.account_id,))

@@ -116,7 +116,14 @@ class CardAssignments:
         try:
             # Upgrade a deferred transaction before reading any authority. Busy
             # or stale snapshots must retry the entire outer transaction.
-            db.execute("UPDATE instance SET ib_enabled=ib_enabled")
+            from .domain_guard import _catalog_query_only
+
+            if not _catalog_query_only(db):
+                db.execute("UPDATE instance SET ib_enabled=ib_enabled")
+            else:
+                # The isolated reader owns the exact slot lock and opened
+                # mode=ro; it cannot upgrade to a C16 writer here.
+                require(db.execute("PRAGMA query_only").fetchone()==(1,))
             journal_peer(db)
             yield
             db.execute("RELEASE c16_operation")

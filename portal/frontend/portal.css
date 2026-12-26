@@ -71,6 +71,8 @@ h2 { font-size: 1.2rem; line-height: 1.25; margin-bottom: .65rem; }
   align-items: center; padding: .6rem .8rem; border-radius: .5rem; border: 1px solid var(--line); }
 .mine-territories li + li { margin-top: .5rem; }
 .mine-territories li span { color: var(--muted); font-size: .9rem; }
+.mine-card-facts { display: flex; flex: 1 0 100%; flex-wrap: wrap; gap: .25rem .75rem; min-width: 0; }
+.mine-card-facts span { overflow-wrap: anywhere; min-width: 0; }
 .mine-territories [data-mine-status]:empty { display: none; }
 .mine-territories [data-mine-retry] { margin-top: .6rem; }
 
@@ -150,7 +152,18 @@ h2 { font-size: 1.2rem; line-height: 1.25; margin-bottom: .65rem; }
   max-width: 30rem; padding: .8rem; margin-block: .6rem;
   background: var(--surface); border-radius: .6rem; border: 1px solid var(--line);
 }
-.territory-map [data-map-ib] input { display: block; margin-block: .5rem; }
+.territory-map [data-map-ib] .portalIbAddress { font-weight: 650; }
+.territory-map [data-map-ib] .portalIbRecorded { margin: .4rem 0 .65rem; color: var(--muted); }
+.portalIbEdit { display: flex; flex-wrap: wrap; align-items: end; gap: .45rem .65rem; min-width: 0; }
+.portalIbEdit label { flex: 1 1 11rem; min-width: 0; max-width: 100%; }
+.portalIbEdit input { box-sizing: border-box; display: block; font-size: 1rem; width: 100%; min-width: 0; margin-top: .25rem; }
+.territory-map [data-map-ib] .portalIbEdit button { margin: 0; flex: 1 1 11rem; }
+.territory-map [data-map-ib] :is(button,input[type=date]) { min-height: 44px; }
+.territory-map [data-map-ib] .portalIbFeedback { margin: .45rem 0 0; }
+.territory-map [data-map-ib] .portalIbFeedback:empty { margin: 0; }
+@media (max-width: 400px) {
+  .portalIbEdit { display: grid; grid-template-columns: minmax(0,1fr); align-items: stretch; }
+}
 .territory-map [data-map-note] textarea {
   display: block; font: inherit; width: 100%; min-height: 6rem; resize: vertical;
   padding: .6rem; color: var(--text); background: var(--surface);
@@ -177,3 +190,289 @@ h2 { font-size: 1.2rem; line-height: 1.25; margin-bottom: .65rem; }
 .haos-preview-card svg { display: block; inline-size: min(100%, 22rem); margin-block: .5rem; color: inherit; }
 .haos-preview-card path { stroke: currentColor; stroke-width: 2; fill: currentColor; fill-opacity: .12; }
 #haos-test-cards [hidden] { display: none; }
+
+/* The installed Portal uses the demo's light blue palette, even when the OS is dark. */
+.haos-portal {
+  color-scheme: light;
+  --bg: #f2f5f8;
+  --surface: #fff;
+  --hero: #e8eff5;
+  --text: #1e3345;
+  --muted: #4d6578;
+  --accent: #245f8b;
+  --accent-ink: #fff;
+  --line: #bdcbd6;
+  --error: #a02e23;
+  --portal-shadow: 0 8px 26px rgb(26 55 82 / 7%);
+}
+.haos-portal :is([hidden], #portal-login [hidden]) { display: none !important; }
+.haos-portal .frame { width: min(100% - 2rem, 66rem); }
+.haos-portal .shell-header { background: #e8eff5; }
+.haos-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  column-gap: .8rem; row-gap: .35rem; padding-block: .7rem; }
+.haos-header .brand { gap: .55rem; }
+.haos-mark { flex: 0 0 auto; width: 2rem; height: 2rem; }
+.haos-beta { padding: .12rem .45rem; border: 1px solid #a48a58; border-radius: .4rem;
+  background: #fff0cf; color: #654512; font-size: .73rem; font-weight: 700; }
+.haos-header .locale select { min-width: 5.2rem; }
+.haos-content .hero { border-radius: 1rem; background: linear-gradient(125deg,#dceaf5,#eef5fa); }
+.haos-content h1 { letter-spacing: -.025em; }
+.haos-welcome p:last-child { font-size: clamp(.94rem,2vw,1.08rem); }
+.haos-entry-help, .haos-portal #portal-login { box-shadow: var(--portal-shadow); }
+.haos-entry-help { margin-top: 1rem; max-width: 38rem; border-inline-start: .22rem solid var(--accent); }
+.haos-entry-help .eyebrow { margin-top: 0; color: var(--accent); }
+.haos-entry-help h2 { margin-block: .3rem .6rem; }
+.haos-portal #portal-login:not([data-auth-state="confirmed"]) { max-width: 38rem; }
+.haos-portal #portal-login[data-auth-state="confirmed"] { margin-top: 0; }
+.haos-portal #portal-login [data-auth-status]:empty { display: none; }
+.haos-portal #portal-login button { padding: .52rem .9rem; font-weight: 620; }
+.haos-portal button:hover { background: #e8eff5; }
+.haos-portal :is([data-auth-login],[data-auth-continue],.territory-primary,[data-claim-index],#portal-invitation-form button) {
+  background: var(--accent); color: var(--accent-ink); border-color: var(--accent);
+}
+.haos-portal :is([data-auth-login],[data-auth-continue],.territory-primary,[data-claim-index],#portal-invitation-form button):hover {
+  background: #1b4c71; color: #fff;
+}
+.haos-portal button:disabled { opacity: .63; cursor: default; }
+.haos-portal input:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+.haos-portal #portal-invitation-form { background: #f2f5f8; padding: 1rem; border-radius: .75rem; }
+.haos-portal #portal-invitation-form label { font-weight: 620; }
+.haos-shortcut { color: var(--muted); font-size: .9rem; margin-top: 1rem; }
+.haos-portal :is([data-mine-list],[data-available-list]) {
+  list-style: none; padding: 0; display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,17rem),1fr));
+  gap: .8rem; margin-block: .8rem;
+}
+.haos-portal :is([data-mine-list],[data-available-list]) > li {
+  margin: 0; background: #fbfcfe; border-radius: .75rem; padding: 1rem; align-items: start;
+}
+.haos-portal [data-mine-list] > li { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: .45rem .7rem; }
+.haos-portal [data-mine-list] .territory-badge {
+  color: #244d6c; background: #e1edf7; padding: .15rem .45rem; border-radius: 1rem; font-size: .76rem; align-self: start;
+}
+.haos-portal :is(.mine-card-facts,.territory-loan-choices) { grid-column: 1 / -1; }
+.haos-portal .mine-card-facts { flex-direction: column; gap: .18rem; margin-block: .12rem; }
+.haos-portal .territory-loan-choices { padding-top: 0; }
+.haos-portal .territory-primary { justify-self: start; margin-top: .2rem; }
+.haos-portal .territory-map [data-map-viewport] { background: #edf3f8; border-radius: .85rem; }
+@media (max-width: 26rem) {
+  .haos-header .locale > span { display: none; }
+  .haos-portal .auth-actions button { width: 100%; }
+}
+
+
+/* Portal demo: a quiet app bar with the three familiar destinations. */
+.haos-territory-nav {
+  display: grid;
+  grid-template-columns: repeat(3,minmax(0,1fr));
+  gap: .3rem;
+  margin: .65rem 0;
+  padding: .3rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: .8rem;
+}
+.haos-portal #portal-login .haos-territory-nav button {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: .22rem;
+  min-height: 3.2rem;
+  padding: .25rem;
+  font-size: .82rem;
+  line-height: 1.15;
+  color: var(--muted);
+  border: 0;
+  background: none;
+  border-radius: .55rem;
+}
+.haos-territory-nav button svg { width: 1.2rem; height: 1.2rem; }
+.haos-portal #portal-login .haos-territory-nav button[aria-current="page"] {
+  background: #e4eff8;
+  color: #174e76;
+}
+@media (max-width: 42rem) {
+  .haos-portal:has(.haos-territory-nav:not([hidden])) { padding-bottom: calc(4.5rem + env(safe-area-inset-bottom)); }
+  .haos-territory-nav {
+    position: fixed;
+    z-index: 4;
+    inset: auto 0 0;
+    margin: 0;
+    padding-bottom: calc(.3rem + env(safe-area-inset-bottom));
+    border-width: 1px 0 0;
+    border-radius: 0;
+  }
+}
+
+[data-map-index][aria-disabled="true"] { opacity: .63; cursor: default; }
+
+/* Published publisher demo's card structure. Real geometry is intentionally
+   not prefetched into the list; the cover is a CSS-only illustration. */
+.haos-portal .reviewed-portal-cards[data-auth-state="confirmed"] {
+  padding: 0; border: 0; background: transparent; box-shadow: none;
+}
+.haos-portal .reviewed-portal-cards .mine-territories { border-top: 0; padding-top: 0; }
+.haos-portal .reviewed-portal-cards .territory-section-intro { margin: .2rem 0 1rem; font-size: .92rem; }
+.haos-portal .reviewed-portal-cards :is([data-mine-list],[data-available-list]) {
+  grid-template-columns: repeat(auto-fit,minmax(min(100%,20rem),1fr));
+  gap: .9rem;
+}
+.haos-portal .reviewed-portal-cards li.territory-list-card {
+  display: block; min-width: 0; overflow: hidden; padding: 0; border-radius: .9rem;
+  background: var(--surface); box-shadow: var(--portal-shadow);
+}
+.territory-list-cover {
+  min-height: 7rem; display: flex; align-items: end; padding: .8rem;
+  background-color: #e6eff6;
+  background-image: linear-gradient(127deg,transparent 62%,#d1e4f3 62%),
+    repeating-linear-gradient(45deg,transparent 0 24px,#edf6fd 25px 27px,transparent 28px 47px),
+    repeating-linear-gradient(-30deg,transparent 0 35px,#f6fbff 36px 40px,transparent 41px 67px);
+}
+.haos-portal .territory-list-card .territory-list-number,
+.haos-portal .territory-detail-number {
+  background: #245f8b; color: #fff; font-size: 1.2rem; font-weight: 750;
+  padding: .25rem .65rem; border-radius: .5rem; overflow-wrap: anywhere;
+}
+.haos-portal .territory-list-body { display: grid; min-width: 0; gap: .45rem; padding: .85rem; }
+.territory-list-heading { display: flex; align-items: start; justify-content: space-between; gap: .55rem; }
+.territory-list-heading strong { min-width: 0; font-size: 1.02rem; }
+.haos-portal .territory-list-card .territory-badge {
+  flex: none; padding: .2rem .55rem; border-radius: 999px;
+  color: #244d6c; background: #e1edf7; font-size: .76rem; font-weight: 700;
+}
+.haos-portal [data-mine-list] .territory-list-card .territory-badge { color: #24563f; background: #e0f0e5; }
+.territory-list-area,.haos-portal .territory-detail-area { font-size: .9rem; color: var(--muted); }
+.territory-detail-area:empty { display: none; }
+.territory-card-facts { margin: .25rem 0; display: flex; flex-wrap: wrap; gap: .4rem; }
+.territory-card-fact {
+  flex: 1 1 5.3rem; min-width: 0; border: 1px solid var(--line); background: #f4f8fb;
+  border-radius: .55rem; padding: .35rem .5rem;
+}
+.territory-card-fact dt { color: var(--muted); font-size: .7rem; line-height: 1.25; }
+.territory-card-fact dd { margin: .2rem 0 0; font-size: .87rem; font-weight: 720; font-variant-numeric: tabular-nums; }
+.haos-portal .territory-list-body > button { width: 100%; }
+.haos-portal .reviewed-portal-cards [data-see-available] { margin: .6rem 0 0; width: 100%; }
+.haos-portal .reviewed-portal-cards .territory-map {
+  margin: 0; padding: 0; border: 0;
+}
+.haos-portal .reviewed-portal-cards [data-map-close] { margin-bottom: .7rem; }
+.haos-portal .reviewed-portal-cards .territory-detail-heading {
+  display: flex; align-items: center; gap: .7rem; background: var(--surface);
+  border: 1px solid var(--line); border-radius: .8rem; padding: .85rem; margin-bottom: .45rem;
+}
+.haos-portal .reviewed-portal-cards .territory-detail-heading h2 { margin: 0; }
+.haos-portal .reviewed-portal-cards [data-map-facts] { margin-bottom: .65rem; }
+.haos-portal .reviewed-portal-cards .territory-map-tools button { min-width: 44px; }
+.haos-portal .reviewed-portal-cards .territory-loan-choices button { flex: 1 1 auto; }
+.haos-portal .reviewed-portal-cards :is([data-front],[data-back]) { margin-top: .6rem; }
+.haos-portal .reviewed-portal-cards [data-claim]:not([hidden]) {
+  border: 1px solid var(--line); border-radius: .75rem; background: var(--surface);
+}
+@media (max-width: 42rem) {
+  .haos-portal .reviewed-portal-cards .territory-list-cover { min-height: 6rem; }
+  .haos-portal .reviewed-portal-cards .territory-list-body { padding: .75rem; }
+  .haos-portal #portal-login.reviewed-portal-cards :is(
+    .territory-list-body > button, [data-see-available], [data-available-load], [data-mine-retry]
+  ) { min-block-size: 44px; }
+  .haos-portal .reviewed-portal-cards .territory-list-heading { flex-wrap: wrap; }
+  .haos-portal .haos-territory-nav { box-shadow: 0 -4px 18px #0000000d; }
+}
+.haos-portal #portal-login.reviewed-portal-cards[data-auth-state="confirmed"] > :is(h2[data-auth-copy="title"],.auth-actions) {
+  display: none;
+}
+.haos-portal .reviewed-portal-cards[data-auth-state="confirmed"] > [data-auth-status] {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0;
+}
+.haos-portal .reviewed-portal-cards [data-map-body] > [data-map-viewport] { margin-bottom: .65rem; }
+.haos-portal .reviewed-portal-cards .territory-map { max-width: 48rem; margin-inline: auto; }
+@media (min-width: 48rem) {
+  .haos-portal .reviewed-portal-cards :is([data-mine-list],[data-available-list]) {
+    grid-template-columns: repeat(2,minmax(0,1fr));
+  }
+}
+/* The demo groups the S-12 and IB controls below the reviewed district cover.
+   Keep the same scannable grouping without opening either protected view. */
+.haos-portal .reviewed-portal-cards .territory-map :is([data-map-address],[data-map-note],[data-map-ib],[data-map-ib-cases]) {
+  background: var(--surface); border: 1px solid var(--line); border-radius: .8rem;
+  padding: .8rem; margin-block: .7rem;
+}
+.haos-portal .reviewed-portal-cards .territory-map :is([data-map-address],[data-map-note],[data-map-ib],[data-map-ib-cases]) h3 {
+  margin: 0 0 .45rem;
+}
+.haos-portal .reviewed-portal-cards [data-map-ib] li { max-width: none; }
+.haos-portal .reviewed-portal-cards .portalIbRecorded time {
+  display: inline-block; font-variant-numeric: tabular-nums; font-weight: 680;
+}
+@media (max-width: 400px) {
+  .haos-portal .reviewed-portal-cards .territory-map :is([data-map-address],[data-map-note],[data-map-ib],[data-map-ib-cases]) > button {
+    display: block; width: 100%; margin-block: .35rem;
+  }
+}
+.haos-portal .reviewed-portal-cards .territory-account-card {
+  background: var(--surface); border: 1px solid var(--line); border-radius: .8rem;
+  padding: .8rem; margin-block: .6rem;
+}
+.haos-portal .reviewed-portal-cards .territory-account-card h3 { margin: 0 0 .25rem; }
+.haos-portal .reviewed-portal-cards .territory-account-card summary {
+  display: list-item; padding-block: .4rem; min-height: 44px; cursor: pointer; font-weight: 680;
+}
+
+/* Publisher demo cover: one card for identity, dates and owned map;
+   documents remain separate and still require their existing controls. */
+.haos-portal .haos-header .brand { flex-wrap: wrap; }
+.haos-portal .haos-mark { width: 2.25rem; height: 2.25rem; }
+.haos-portal .reviewed-portal-cards .territory-detail-cover {
+  border: 1px solid var(--line); border-radius: .9rem; overflow: hidden; background: var(--surface);
+}
+.haos-portal .territory-detail-mast {
+  display: flex; justify-content: space-between; align-items: center; gap: .5rem;
+  padding: .62rem .85rem; border-bottom: 1px solid var(--line);
+  color: var(--muted); font-size: .68rem; font-weight: 750;
+  letter-spacing: .05em; text-transform: uppercase;
+}
+.haos-portal .reviewed-portal-cards .territory-detail-cover .territory-detail-heading {
+  gap: .85rem; margin: 0; border: 0; border-radius: 0; background: transparent;
+}
+.haos-portal .territory-detail-heading > div { min-width: 0; }
+.haos-portal .territory-detail-number {
+  display: grid; place-items: center; min-width: 3rem; min-height: 3rem; max-width: 40%;
+  padding: .3rem .65rem; font-size: 1.6rem; line-height: 1.15;
+}
+.haos-portal .territory-detail-cover > :is([data-map-facts],[data-map-status],[data-map-retry]) { margin-inline: .85rem; }
+.haos-portal .territory-detail-cover > [data-map-retry] { margin-block: .45rem .85rem; }
+.haos-portal .reviewed-portal-cards .territory-detail-cover > [data-map-body] > [data-map-viewport] {
+  height: clamp(15rem,45dvh,25.625rem);
+  border: 0; border-block: 1px solid var(--line); border-radius: 0;
+}
+.haos-portal .reviewed-portal-cards [data-map-body] > :is(.territory-map-tools,[data-map-copy],[data-map-zoom]) {
+  margin-inline: .85rem;
+}
+.haos-portal .territory-map-openers {
+  display: grid; grid-template-columns: repeat(2,minmax(0,1fr));
+  gap: .5rem; margin: .65rem .85rem;
+}
+.haos-portal #portal-login .territory-map-openers [data-map-google] {
+  color: var(--accent-ink); background: var(--accent); border-color: var(--accent);
+}
+.haos-portal .territory-map-openers button { min-width: 0; }
+.haos-portal .territory-document-section {
+  margin-top: .9rem; padding: .8rem; border: 1px solid var(--line);
+  border-radius: .8rem; background: var(--surface);
+}
+.haos-portal .territory-document-section h3 { margin: 0; font-size: 1rem; }
+.haos-portal .territory-document-controls { display: flex; flex-wrap: wrap; gap: .5rem; }
+.haos-portal .territory-document-controls button { flex: 1 1 10rem; }
+.haos-portal .territory-document-section [data-s12-status]:empty { display: none; }
+.haos-portal .reviewed-portal-cards [data-map-close] { color: var(--accent); }
+@media (max-width: 22rem) {
+  .haos-portal .territory-map-openers { grid-template-columns: 1fr; }
+}
+
+
+.congregation-tabs { display: flex; flex-wrap: wrap; gap: .5rem; }
+.congregation-tabs button { min-height: 44px; }
+.congregation-tabs button[aria-pressed="true"] { outline: 2px solid var(--accent); outline-offset: -2px; font-weight: 700; }
+.group-roster-totals > .congregation-coverage { grid-column: 1 / -1; padding: 1rem; border-color: var(--accent); }
+.congregation-coverage dd { font-size: 1.6rem; }
+.congregation-coverage meter { display: block; width: 100%; height: .8rem; margin: .45rem 0; accent-color: var(--accent); }
+.congregation-coverage p { margin: .45rem 0 0; color: var(--muted); font-size: .9rem; font-weight: 400; }

@@ -36,6 +36,8 @@ test('renders whole congregation figures without filters or drill-down in either
     assert.deepEqual(walk(root).filter(x=>x.tag==='dt').slice(-2).map(x=>x.textContent),
         locale==='da'?['Kort der mangler gennemgang i tjenesteåret','Heraf kort hjemme']
                      :['Cards still due this service year','Of those, cards at home']);
+    assert.deepEqual(walk(root).find(x=>x.tag==='meter').attrs.value,'5');
+    assert.deepEqual(walk(root).find(x=>x.tag==='meter').attrs.max,'7');
     assert.ok(!walk(root).some(x=>['a','button','input','select','form'].includes(x.tag)));
   }
   view.paint({...fixture,territory_totals:{...fixture.territory_totals,unknown_visit_cards:0}},'en');
@@ -52,7 +54,7 @@ test('rejects group breakdowns and removes stale figures instead of showing inve
                       {...fixture,periods:{...fixture.periods,service:{...period,completed_territories:8}}}]) {
     view.paint(fixture,'en');
     view.paint(data,'en');
-    assert.equal(walk(root).filter(x=>x.tag==='dd').length,0);
+    assert.equal(walk(root).filter(x=>x.tag==='dd'||x.tag==='meter').length,0);
     assert.equal(root.children[1].textContent,'Congregation statistics are unavailable.');
   }
 });
@@ -61,6 +63,7 @@ test('absent denominator is not zero coverage and known visit points are not vis
   const empty = {...period,completions:0,territories:0,completed_territories:0,missing:0,
     assigned:0,missing_assigned:0};
   assert.deepEqual(readCongregationStats({...fixture,periods:{...fixture.periods,service:empty}}),
-    {coveragePercent:null,visits:126,unknownVisitCards:3,completions:0,stock:0,outstanding:0,outstandingHome:0});
+    {coveragePercent:null,serviceStart:empty.start,serviceEnd:empty.end,serviceCompleted:0,serviceTotal:0,visits:126,unknownVisitCards:3,completions:0,stock:0,outstanding:0,outstandingHome:0});
   assert.equal(readCongregationStats({...fixture,projection_version:'1.0.0'}),null);
+  assert.equal(readCongregationStats({...fixture,periods:{...fixture.periods,service:{...period,start:'2025-02-30'}}}),null);
 });

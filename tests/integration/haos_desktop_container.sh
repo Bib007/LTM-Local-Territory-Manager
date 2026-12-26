@@ -16,7 +16,9 @@ cleanup() {
 trap cleanup EXIT
 stage="$workspace/desktop"
 python3 scripts/stage_haos_desktop_beta.py --commit "$(git rev-parse HEAD)" --output "$stage"
-docker build --platform "linux/$arch" --build-arg BUILD_VERSION=2.0.0-beta.1 --build-arg "BUILD_ARCH=$label" -t ltm-desktop-haos-fixture:ci "$stage"
+docker build --platform "linux/$arch" --build-arg BUILD_VERSION=2.0.0-beta.1 --build-arg "BUILD_ARCH=$label" \
+  --label "org.opencontainers.image.revision=$(cat "$stage/source-commit.txt")" \
+  -t ltm-desktop-haos-fixture:ci "$stage"
 test "$(docker image inspect --format '{{.Architecture}}' ltm-desktop-haos-fixture:ci)" = "$arch"
 network="$(docker network create --internal --subnet 172.30.32.0/24 ltm-beta-desktop-ingress-ci)"
 volume="$(docker volume create)"
