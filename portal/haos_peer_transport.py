@@ -36,6 +36,9 @@ ACCOUNT_SCOPE_REQUEST = b"GET /internal/member-scope-1 HTTP/1.0\r\n\r\n"
 ORIGIN_POLICY_REQUEST = b"PUT /internal/origin-mode-v1 HTTP/1.0\r\n\r\n"
 _ORIGIN_READY = b"LTM-ORIGIN-V1-READY\n"
 _ORIGIN_CHECK = b"LTM-ORIGIN-V1-CHECK\n"
+CATALOG_OWNER_REQUEST = b"PUT /internal/catalog-own-v1 HTTP/1.0\r\n\r\n"
+_CATALOG_OWNER_READY = b"LTM-CATALOG-OWNER-V1-READY\n"
+_CATALOG_OWNER_CHECK = b"LTM-CATALOG-OWNER-V1-CHECK\n"
 ACCOUNT_ACTIVITY_REQUEST = b"GET /internal/account-meta-1 HTTP/1.0\r\n\r\n"
 _SCOPE_READY = b"LTM-SCOPE-V1-READY\n"
 _SCOPE_LIMIT = 1024
@@ -71,20 +74,20 @@ class VerifiedDesktopScope:
     role: str = "publisher"
 
 
-def _send_scope_frame(link, data, deadline):
+def _send_scope_frame(link, data, deadline, *, maximum=_SCOPE_LIMIT):
     from .card_assignments import _pack
 
     raw = _pack(data)
-    require(0 < len(raw) <= _SCOPE_LIMIT and monotonic() < deadline)
+    require(0 < len(raw) <= maximum and monotonic() < deadline)
     link.settimeout(deadline-monotonic())
     link.sendall(len(raw).to_bytes(2,"big")+raw)
 
 
-def _read_scope_frame(link, deadline):
+def _read_scope_frame(link, deadline, *, maximum=_SCOPE_LIMIT):
     from .card_assignments import _pack
 
     size = int.from_bytes(_read(link,2,deadline),"big")
-    require(0 < size <= _SCOPE_LIMIT)
+    require(0 < size <= maximum)
     raw = _read(link,size,deadline)
     value = json.loads(raw,object_pairs_hook=_unique)
     require(type(value) is dict and _pack(value) == raw)
@@ -273,7 +276,7 @@ class _TransportHandler(socketserver.BaseRequestHandler):
         with self.server.tls.wrap_socket(self.request,server_side=True) as link, ExitStack() as tasks:
             deadline = monotonic() + 5
             request = _read(link, len(REQUEST), deadline)
-            require(request in (REQUEST, VERSION_REQUEST, *_ENROLL, ENROLLMENT_STATUS_REQUEST, ACCOUNT_SCOPE_REQUEST, ORIGIN_POLICY_REQUEST, ACCOUNT_ACTIVITY_REQUEST))
+            require(request in (REQUEST, VERSION_REQUEST, *_ENROLL, ENROLLMENT_STATUS_REQUEST, ACCOUNT_SCOPE_REQUEST, ORIGIN_POLICY_REQUEST, CATALOG_OWNER_REQUEST, ACCOUNT_ACTIVITY_REQUEST))
 
             def authorize():
                 return self.server.registry.authorize_transport_status(link, local_pin=self.server.local_pin)
@@ -294,10 +297,12 @@ class _TransportHandler(socketserver.BaseRequestHandler):
                 require(callable(self.server.account_scope_requested) and callable(self.server.account_pointer))
                 task = tasks.enter_context(self.server.account_scope_requested())
                 require(type(task) is tuple and len(task) in (2,3))
-            if request == ORIGIN_POLICY_REQUEST:
-                require(callable(self.server.origin_policy_control) and callable(self.server.account_pointer))
+            if request in (ORIGIN_POLICY_REQUEST,CATALOG_OWNER_REQUEST):
+                controller = (self.server.origin_policy_control if request==ORIGIN_POLICY_REQUEST
+                              else self.server.catalog_owner_control)
+                require(callable(controller) and callable(self.server.account_pointer))
             if request in (VERSION_REQUEST, *_ENROLL, ENROLLMENT_STATUS_REQUEST, ACCOUNT_SCOPE_REQUEST,
-                           ORIGIN_POLICY_REQUEST, ACCOUNT_ACTIVITY_REQUEST):
+                           ORIGIN_POLICY_REQUEST, CATALOG_OWNER_REQUEST, ACCOUNT_ACTIVITY_REQUEST):
                 from .haos_account_store import HAOSAccountStore
                 from .haos_account_version import portal_account_pointer
                 registry = self.server.registry
@@ -311,23 +316,24 @@ class _TransportHandler(socketserver.BaseRequestHandler):
 
                 current, desktop_pointer = _version_check(link, gate=gate, read_local=portal_pointer,
                     role="portal", authorize=authorize, deadline=deadline)
-            if request == ORIGIN_POLICY_REQUEST:
-                link.sendall(_ORIGIN_READY)
-                body = _read_scope_frame(link,deadline)
+            if request in (ORIGIN_POLICY_REQUEST,CATALOG_OWNER_REQUEST):
+                origin_mode = request==ORIGIN_POLICY_REQUEST
+                link.sendall(_ORIGIN_READY if origin_mode else _CATALOG_OWNER_READY)
+                body = _read_scope_frame(link,deadline,maximum=_SCOPE_LIMIT if origin_mode else 4096)
                 checks = 0
 
                 def recheck():
                     nonlocal checks
                     require(checks == 0 and monotonic() < deadline and portal_pointer() == current)
                     authorize()
-                    link.sendall(_ORIGIN_CHECK)
+                    link.sendall(_ORIGIN_CHECK if origin_mode else _CATALOG_OWNER_CHECK)
                     require(_read(link,1,deadline) == b"\x01")
                     authorize()
                     require(monotonic() < deadline and portal_pointer() == current)
                     checks += 1
                     return True
 
-                result = self.server.origin_policy_control(body,recheck)
+                result = controller(body,recheck) if origin_mode else controller(body,recheck,current,deadline)
                 require(checks == 1)
                 _send_scope_frame(link,result,deadline)
                 return
@@ -400,7 +406,7 @@ class _TransportHandler(socketserver.BaseRequestHandler):
 @contextmanager
 def portal_transport_service(*, enrollment_received=None, enrollment_rechecked=None, account_pointer=None,
                              account_scope_requested=None, account_scope_pointer=None,
-                             enrollment_handoff=None, origin_policy_control=None, account_activity=None):
+                             enrollment_handoff=None, origin_policy_control=None, account_activity=None,catalog_owner_control=None):
     """Optional private receiver must still use its own guarded transaction."""
     require(account_pointer is None or callable(account_pointer))
     require(enrollment_received is None or callable(enrollment_received))
@@ -412,6 +418,8 @@ def portal_transport_service(*, enrollment_received=None, enrollment_rechecked=N
     require(enrollment_handoff is None or (callable(enrollment_handoff) and callable(enrollment_rechecked)))
     require(origin_policy_control is None or
             (callable(origin_policy_control) and callable(account_pointer) and not isolated_owned_login_image()))
+    require(catalog_owner_control is None or
+            (callable(catalog_owner_control) and callable(account_pointer) and not isolated_owned_login_image()))
     from . import haos_peer_registry
     desktop, portal = _addresses()
     folder = haos_peer_registry.DEPLOYMENT_ROOT / "portal-peer"
@@ -428,6 +436,7 @@ def portal_transport_service(*, enrollment_received=None, enrollment_rechecked=N
         server.enrollment_handoff = enrollment_handoff
         server.account_pointer = account_pointer
         server.origin_policy_control = origin_policy_control
+        server.catalog_owner_control = catalog_owner_control
         server.account_activity = account_activity
         server.account_scope_requested = account_scope_requested
         server.account_scope_pointer = account_scope_pointer
@@ -535,6 +544,11 @@ def configure_paired_origin(body, *, revalidate):
     return _desktop_exchange(verify_version=True, origin_policy=(body,revalidate))
 
 
+def confirm_paired_catalog_owner(proposal, *, revalidate):
+    require(type(proposal) is dict and callable(revalidate))
+    return _desktop_exchange(verify_version=True,catalog_owner=(dict(proposal=proposal),revalidate))
+
+
 def read_portal_last_sign_in(member, revalidate):
     """On-demand private administrative metadata; never polled."""
     require(member.enabled is True and callable(revalidate))
@@ -543,7 +557,7 @@ def read_portal_last_sign_in(member, revalidate):
 
 def _desktop_exchange(*, verify_version=False, read_pointer=False, export=None, revalidate=None,
                       check_enrollment=False, access_store=None, owned_membership=None, mail_handoff=False,
-                      origin_policy=None, activity_request=None):
+                      origin_policy=None, activity_request=None,catalog_owner=None):
     from .haos_pair_cli import desktop_module
     enrollment_started = False
     try:
@@ -560,8 +574,11 @@ def _desktop_exchange(*, verify_version=False, read_pointer=False, export=None, 
                      and not isolated_owned_login_image())
                 and (activity_request is None or verify_version and not (read_pointer or check_enrollment)
                      and access_store is None and owned_membership is None and export is None)
+                and (catalog_owner is None or verify_version and not (read_pointer or check_enrollment or mail_handoff)
+                     and access_store is None and owned_membership is None and export is None
+                     and origin_policy is None and activity_request is None and not isolated_owned_login_image())
                 and (origin_policy is None or activity_request is None)
-                and len(ORIGIN_POLICY_REQUEST) == len(VERSION_REQUEST) == len(ENROLLMENT_MAIL_REQUEST) == len(ENROLLMENT_REQUEST) == len(ENROLLMENT_STATUS_REQUEST)
+                and len(CATALOG_OWNER_REQUEST)==len(ORIGIN_POLICY_REQUEST) == len(VERSION_REQUEST) == len(ENROLLMENT_MAIL_REQUEST) == len(ENROLLMENT_REQUEST) == len(ENROLLMENT_STATUS_REQUEST)
                 == len(ACCOUNT_SCOPE_REQUEST) == len(ACCOUNT_ACTIVITY_REQUEST) == len(REQUEST))
         desktop, portal = _addresses()
         registry = desktop_module("haos_peer_registry").HAOSDesktopPeerRegistry()
@@ -591,23 +608,34 @@ def _desktop_exchange(*, verify_version=False, read_pointer=False, export=None, 
                         kind = ACCOUNT_SCOPE_REQUEST
                     if origin_policy is not None:
                         kind = ORIGIN_POLICY_REQUEST
+                    if catalog_owner is not None:
+                        kind = CATALOG_OWNER_REQUEST
                     if activity_request is not None:
                         kind = ACCOUNT_ACTIVITY_REQUEST
                     link.sendall(kind)
                     if kind in (VERSION_REQUEST,*_ENROLL,ENROLLMENT_STATUS_REQUEST,ACCOUNT_SCOPE_REQUEST,
-                                ORIGIN_POLICY_REQUEST, ACCOUNT_ACTIVITY_REQUEST):
+                                ORIGIN_POLICY_REQUEST, CATALOG_OWNER_REQUEST, ACCOUNT_ACTIVITY_REQUEST):
                         current, peer_pointer = _version_check(link, gate=gate, read_local=journal.pointer, role="desktop",
                             authorize=lambda: registry.authorize_transport(link, credential), deadline=deadline)
-                    if kind == ORIGIN_POLICY_REQUEST:
-                        require(_read(link,len(_ORIGIN_READY),deadline) == _ORIGIN_READY)
-                        body, check = origin_policy
-                        _send_scope_frame(link,body,deadline)
-                        require(_read(link,len(_ORIGIN_CHECK),deadline) == _ORIGIN_CHECK)
+                    if kind in (ORIGIN_POLICY_REQUEST,CATALOG_OWNER_REQUEST):
+                        origin_mode = kind==ORIGIN_POLICY_REQUEST
+                        ready,challenge = (_ORIGIN_READY,_ORIGIN_CHECK) if origin_mode else (
+                                                    _CATALOG_OWNER_READY,_CATALOG_OWNER_CHECK)
+                        require(_read(link,len(ready),deadline)==ready)
+                        body,check = origin_policy if origin_mode else catalog_owner
+                        _send_scope_frame(link,body,deadline,maximum=_SCOPE_LIMIT if origin_mode else 4096)
+                        require(_read(link,len(challenge),deadline)==challenge)
                         registry.authorize_transport(link,credential)
                         require(journal.pointer() == current and check() is True and monotonic() < deadline)
                         link.sendall(b"\x01")
                         result = _read_scope_frame(link,deadline)
                         registry.authorize_transport(link,credential)
+                        if not origin_mode:
+                            from hashlib import sha256
+
+                            require(result.keys()=={"status","proposal_sha256"} and result["status"]=="recorded"
+                                    and result["proposal_sha256"]==sha256(_pack_catalog_owner_proposal(body)).hexdigest())
+                            return result
                         from .haos_origin_policy import MODES, _MAX_GENERATION
                         require(result.keys() == {"mode","generation","eligible","active"}
                                 and type(result["mode"]) is str and result["mode"] in MODES
@@ -700,3 +728,10 @@ def _desktop_exchange(*, verify_version=False, read_pointer=False, export=None, 
         if export is None:
             return "unverified"
         return EnrollmentDelivery.RECEIPT_UNKNOWN if enrollment_started else EnrollmentDelivery.NOT_SENT
+
+
+def _pack_catalog_owner_proposal(body):
+    from .card_assignments import _pack
+
+    require(type(body) is dict and set(body)=={"proposal"} and type(body["proposal"]) is dict)
+    return _pack(body["proposal"])

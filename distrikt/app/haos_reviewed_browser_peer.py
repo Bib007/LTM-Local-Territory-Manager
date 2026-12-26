@@ -237,3 +237,89 @@ def serve_disposable_v3_member_work(handoff, *, deadline):
             return adopted
 
         return _run_pending_exchange(receive,deadline=monotonic()+7)
+
+
+def _answer_owned_catalog_browser_read(link, *, peers, credential_id, witness_key, deadline,
+                                      allow_member_action=False):
+    """Normal member lease from newly rehydrated owner-scoped evidence."""
+    import json,os
+    from desktop_outbox import canonical,guard_path,read_guard
+    from distrikt.app.haos_card_workspace import _authorize_haos_desktop_card_peer
+    from haos_normal_catalog_issue import (_d23_reopen_filename, _verify_boot_owner_review,
+        capture_isolated_adopted_v3_catalog,capture_isolated_progress_v3_catalog,
+        reopen_v3_ack11_from_durable_material,reopen_v3_d23_from_durable_material)
+    from portal.card_delivery import MAX_SYNC
+    from portal.haos_card_delivery_transport import _frame
+    from portal.haos_card_startup import CATALOG_OWNED_V3_BROWSER_READ,CATALOG_OWNED_V3_BROWSER_CLAIM
+    from portal.haos_pair_setup import DESKTOP
+    from scripts.ltm2_fictional_pair_marker import _pointer,negotiate_congregation_card_marker
+
+    binding,authorize,deadline = _authorize_haos_desktop_card_peer(link,peers=peers,
+                                              credential_id=credential_id,deadline=deadline)
+    folder = DESKTOP/"card-journal"
+    def current():
+        guard = read_guard(guard_path(folder/"workspace"))
+        require(guard["status"]=="committed" and guard["state"]["stream_sequence"]==11
+                and guard["state"]["card_offer_catalog"]["format"]=="haos-card-offer-catalog-v3-adopted")
+        return guard["state"]
+
+    current()
+    authorize()
+    link.settimeout(deadline-monotonic())
+    link.sendall(_BROWSER_READ)
+    pending = _read(link,1,deadline)
+    if pending==b"0":
+        return False
+    require(pending==b"1")
+    marker = negotiate_congregation_card_marker("desktop",link,local_journal=current,
+                                               authorize=authorize,deadline=deadline)
+    require(type(allow_member_action) is bool)
+    _frame(link,b"T",MAX_SYNC,deadline,
+                CATALOG_OWNED_V3_BROWSER_CLAIM if allow_member_action else CATALOG_OWNED_V3_BROWSER_READ)
+    payload = _frame(link,b"P",16384,deadline)
+    guard = json.loads(payload)
+    require(canonical(guard)==payload and marker._pair["portal"]==_pointer("portal",guard))
+    args = dict(binding=binding,marker=marker,authorize=authorize,deadline=deadline,
+                credential_id=credential_id,witness_key=witness_key)
+    if any(os.path.lexists(folder/_d23_reopen_filename(i)) for i in (1,2,3)):
+        with reopen_v3_d23_from_durable_material(**args) as (store,view,progress):
+            _verify_boot_owner_review(store,view)
+            raw = capture_isolated_progress_v3_catalog(store,progress,credential_id=credential_id)
+    else:
+        with reopen_v3_ack11_from_durable_material(**args) as (store,view):
+            _verify_boot_owner_review(store,view)
+            raw = capture_isolated_adopted_v3_catalog(store,view,credential_id=credential_id)
+    require(authorize()==binding and marker._pair["desktop"]==_pointer("desktop",current()))
+    _frame(link,b"O",MAX_SYNC,deadline,raw)
+    reply = _read(link,1,deadline)
+    require(reply in ((b"1",b"6") if allow_member_action else (b"1",)) and authorize()==binding)
+    return "portal-claim-possible" if reply==b"6" else True
+
+
+def serve_owned_catalog_browser_read(*, deadline):
+    from distrikt.app.haos_reviewed_card_sender import _run_pending_exchange
+
+    return _run_pending_exchange(_answer_owned_catalog_browser_read,deadline=deadline)
+
+
+def serve_owned_catalog_member_work(*, deadline):
+    """Serve an exact owned portal lease, then passively adopt a verified receipt.
+
+    A response hint alone never acknowledges a digital action. If the private
+    reply is lost, the bounded receipt poll can recover without replaying the
+    member intent. This task runs apart from the live account-scope worker.
+    """
+    from distrikt.app.haos_reviewed_card_sender import _run_pending_exchange
+    from haos_normal_catalog_issue import poll_next_owned_catalog_settlement
+
+    def browser(link,**inputs):
+        return _answer_owned_catalog_browser_read(link,allow_member_action=True,**inputs)
+
+    try:
+        outcome = _run_pending_exchange(browser,deadline=deadline)
+    except (OSError,ValueError,RuntimeError):
+        # This is a distinct read purpose, never a retry of the browser intent.
+        return poll_next_owned_catalog_settlement(deadline=monotonic()+7)
+    if outcome == "portal-claim-possible" or outcome is False:
+        return poll_next_owned_catalog_settlement(deadline=monotonic()+7)
+    return outcome

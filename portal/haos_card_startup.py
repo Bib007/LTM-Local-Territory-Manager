@@ -253,6 +253,52 @@ class _CardCheck(socketserver.BaseRequestHandler):
 
         from .haos_offer_expand import V3_CATALOG_ISSUE, V3_CATALOG_PROBE, _OPT, receive_isolated_catalog_issue
 
+        from .haos_offer_expand import CATALOG_REVIEW_PUBLIC_PIN, send_local_issuance_review_public_pin
+
+        from .haos_offer_expand import (CATALOG_ADOPT_REVIEW, CATALOG_REVIEW_RECEIPT,
+                                          send_confirmed_catalog_review)
+
+        if request == CATALOG_BOOT_RECOVERY:
+            from .haos_account_runtime import HAOSAccountRuntime
+
+            require(type(server.runtime) is HAOSAccountRuntime and authorize()==binding)
+            _send_catalog_boot_recovery_guard(link,deadline=deadline,**inputs)
+            require(authorize()==binding)
+            return
+
+        if request in (CATALOG_REVIEW_RECEIPT,CATALOG_ADOPT_REVIEW):
+            require(authorize()==binding)
+            from .haos_offer_expand import current_paired_desktop_catalog_owner
+
+            owner = getattr(server,"catalog_owner_review",None)
+            if owner is None:
+                owner = current_paired_desktop_catalog_owner()
+            reviewed = send_confirmed_catalog_review(link,runtime=server.runtime,deadline=deadline,
+                                                     owner=owner,**inputs)
+            if request == CATALOG_ADOPT_REVIEW and reviewed is not None:
+                from .haos_card_journal import _negotiate_portal_card_journal
+
+                _negotiate_portal_card_journal(link,deadline=deadline,**inputs)
+            require(authorize()==binding)
+            return
+
+        if request == CATALOG_REVIEW_PUBLIC_PIN:
+            from .haos_account_runtime import HAOSAccountRuntime
+
+            require(type(server.runtime) is HAOSAccountRuntime and authorize()==binding)
+            send_local_issuance_review_public_pin(link,deadline=deadline,**inputs)
+            require(authorize()==binding)
+            return
+
+        from .haos_offer_expand import OWNED_CATALOG_ISSUE, OWNED_CATALOG_PREVIEW, ReviewedCatalogIssueListener
+
+        if request in (OWNED_CATALOG_ISSUE,OWNED_CATALOG_PREVIEW):
+            worker = getattr(server,"_reviewed_catalog_issue_listener",None)
+            require(type(worker) is ReviewedCatalogIssueListener)
+            worker.serve(link,runtime=server.runtime,authorize=authorize,deadline=deadline,
+                         preview=request==OWNED_CATALOG_PREVIEW,**inputs)
+            return
+
         if request in (V3_CATALOG_ISSUE,V3_CATALOG_PROBE):
             from .haos_account_runtime import HAOSAccountRuntime
 
@@ -283,6 +329,23 @@ class _CardCheck(socketserver.BaseRequestHandler):
                     print(f"LTM-NORMAL-CARD-CHECKPOINT portal {phase} {' '.join(sites[-6:])}",flush=True)
                 raise
             return
+        from .haos_offer_ack_reconcile import OWNED_CATALOG_CLAIM_RECEIPT
+
+        if request == OWNED_CATALOG_CLAIM_RECEIPT:
+            from .haos_account_runtime import HAOSAccountRuntime
+
+            require(type(server.runtime) is HAOSAccountRuntime and authorize()==binding)
+            from .haos_offer_expand import _OPT
+
+            path = server.registry.path.parent.parent/"card-startup-receipt.key"
+            with open(private_key_path(path),"rb") as file:
+                key = file.read(33)
+            require(len(key)==32)
+            receive_isolated_v3_catalog_progress(link,scope_for=lambda account,deadline:
+                server.runtime.normal_directory_subject(account,deadline=deadline,publisher_ib=True),
+                witness_key=key,authorize=authorize,deadline=deadline,opt_in=_OPT,owned_claim=True,**inputs)
+            return
+
         if request == V3_CATALOG_PROGRESS:
             from .haos_account_runtime import HAOSAccountRuntime
 
@@ -441,6 +504,11 @@ class _CardCheck(socketserver.BaseRequestHandler):
                 offer = _frame(link,b"T",MAX_SYNC,deadline)
                 from .haos_offer_ack_browser import CATALOG_ACK_BROWSER, CATALOG_V3_ACK_BROWSER, CATALOG_V3_PROGRESS_BROWSER
 
+                if offer in (CATALOG_OWNED_V3_BROWSER_READ,CATALOG_OWNED_V3_BROWSER_CLAIM):
+                    claim = offer == CATALOG_OWNED_V3_BROWSER_CLAIM
+                    _serve_owned_v3_browser_read(link,server=server,scope=scope,serve=serve,marker=marker,
+                        witness_key=key,authorize=authorize,deadline=deadline,claim=claim,**inputs)
+                    return
                 if offer in (CATALOG_V3_ACK_BROWSER,CATALOG_V3_PROGRESS_BROWSER):
                     _serve_v3_ack_catalog_reader(link, server=server, scope=scope, serve=serve, marker=marker,
                         witness_key=key, authorize=authorize, deadline=deadline,
@@ -619,6 +687,13 @@ def serve_portal_card_startup(*, runtime=None, catalog_followup_opt_in=False, ca
             server._fictional_catalog_startup_status = "member_routes_unverified"
             server._fictional_catalog_ack_read_only = True
             server._fictional_catalog_ack_member_write = True
+            from .haos_account_runtime import HAOSAccountRuntime
+            from .haos_offer_expand import ReviewedCatalogIssueListener
+
+            if type(runtime) is HAOSAccountRuntime:
+                # The listener remains inert until the current paired owner
+                # and independently witnessed reviewed card both match.
+                server._reviewed_catalog_issue_listener = ReviewedCatalogIssueListener(runtime,registry)
             if os.environ.get("LTM_CATALOG_SUPERVISOR_REHEARSAL")=="1":
                 # Set only when CI stages a disposable image variant.
                 # No release Dockerfile or Supervisor option sets this gate.
@@ -723,3 +798,104 @@ def _desktop_baseline_exchange(*, prepare_witness):
                 authorize()
             relay.result(timeout=max(.1,deadline-monotonic()))
     return result
+
+
+CATALOG_BOOT_RECOVERY = b"LTM-CARD-RECOV----1"
+
+
+def _send_catalog_boot_recovery_guard(link, *, registry, binding, credential_id, tls, deadline):
+    """Private paired committed-state comparison only; no browser scope."""
+    from .card_assignments import _pack
+    from .haos_card_delivery_transport import _frame
+    from .haos_card_journal import _negotiate_portal_card_journal, _open_portal_card_snapshot
+    from scripts.ltm2_fictional_pair_marker import _pointer
+
+    marker,_ = _negotiate_portal_card_journal(link,registry=registry,binding=binding,
+                                     credential_id=credential_id,tls=tls,deadline=deadline)
+    with _open_portal_card_snapshot(registry,binding) as (_,current):
+        guard = current()
+        require(guard["status"]=="committed" and guard["state"]["watermark"]==11
+                and marker._pair["portal"]==_pointer("portal",guard)
+               )
+    require(_current_portal_binding(registry)==(binding,credential_id))
+    _frame(link,b"P",16384,deadline,_pack(guard))
+
+
+CATALOG_OWNED_V3_BROWSER_READ = b"LTM-CARD-V3-OWNED-READ-1"
+CATALOG_OWNED_V3_BROWSER_CLAIM = b"LTM-CARD-V3-OWNED-CLAIM-1"
+
+
+def _serve_owned_v3_browser_read(link, *, server, scope, serve, marker, witness_key, authorize,
+                                   deadline, registry, binding, credential_id, tls, claim=False):
+    """Existing protected member lease, backed by the reviewed actual recipient only."""
+    import json
+    from .card_assignments import _pack
+    from .card_delivery import MAX_SYNC
+    from .haos_account_runtime import HAOSAccountRuntime
+    from .haos_card_delivery_transport import _frame
+    from .haos_card_journal import _open_portal_card_snapshot
+    from .haos_card_provision import read_card_slot
+    from .haos_offer_ack_browser import _ReviewedV3CatalogRead,_ReviewedOwnedV3Claim
+    from .haos_offer_expand import owned_catalog_offer_ids
+    from .haos_pair_setup import PORTAL
+    from .haos_shared_card_intake import SharedCardIntake
+    from .haos_shared_reservation import decode_shared_group_offer
+    from scripts.ltm2_fictional_pair_marker import _pointer
+
+    require(type(server.runtime) is HAOSAccountRuntime and authorize()==binding and type(claim) is bool)
+    body = _read_owned_portal_catalog_review(binding,credential_id)
+    with _open_portal_card_snapshot(registry,binding) as (_,current):
+        guard = current()
+        require(guard["status"]=="committed" and guard["state"]["watermark"]==11
+                and guard["state"]["revision"]>body["portal_ack8"]["revision"]
+                and marker._pair["portal"]==_pointer("portal",guard))
+    _frame(link,b"P",16384,deadline,_pack(guard))
+    raw = _frame(link,b"O",MAX_SYNC,deadline)
+    offers = json.loads(raw)["offers"]
+    require(type(offers) is list and len(offers)==3)
+    third, = [group for offer in offers
+               for group,batch in (decode_shared_group_offer(offer.encode(),card_pair=binding),)
+               if (batch["from_sequence"],batch["to_sequence"])==(9,11)]
+    require((third.card_id,third.handover_id)==owned_catalog_offer_ids(body["desktop_proposal_sha256"])
+            and third.group_id==body["group_id"] and authorize()==binding)
+    inbox = SharedCardIntake(registry=registry,binding=binding,credential_id=credential_id,
+        slot=read_card_slot(PORTAL/"card-journal",role="portal",binding=binding),tls=tls,witness_key=witness_key,
+        marker=marker,fixture_followup=True,allow_browser_return=claim)
+    params = dict(inbox=inbox,raw=raw,connection=link,scope=scope,authorize=authorize,deadline=deadline,
+        owned_read_scope=((third.card_id,third.generation),body["account_id"],body["publisher_id"]))
+    reader = (_ReviewedOwnedV3Claim(target_key=(third.card_id,third.generation),**params)
+              if claim else _ReviewedV3CatalogRead(**params))
+    serve(reader)
+    require(authorize()==binding)
+    link.sendall(b"6" if claim and reader.attempted else b"1")
+
+
+def _read_owned_portal_catalog_review(binding,credential_id):
+    import json,os
+    from cryptography.exceptions import InvalidSignature
+    from .card_assignments import _pack
+    from .haos_deployment import _unique
+    from .haos_offer_expand import _ISSUE_REVIEW_FILE,_ISSUE_REVIEW_KIND
+    from .haos_pair_setup import PORTAL
+    from .haos_peer_registry import HAOSPortalPeerRegistry
+
+    account = HAOSPortalPeerRegistry.from_owned_admin_key()
+    account_binding, account_id = _current_portal_binding(account)
+    _same_pair(account_binding,binding)
+    require(account_id!=credential_id)
+    path = PORTAL/_ISSUE_REVIEW_FILE
+    _private(path)
+    with os.fdopen(os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),"rb") as source:
+        receipt = source.read(4097)
+    require(0<len(receipt)<=4096)
+    signed = json.loads(receipt,object_pairs_hook=_unique)
+    require(type(signed) is dict and set(signed)=={"body","signature"} and _pack(signed)==receipt
+            and type(signed["signature"]) is str and len(signed["signature"])==128)
+    body = signed["body"]
+    try:
+        account.admin.verify(bytes.fromhex(signed["signature"]),_pack(body))
+    except (InvalidSignature,ValueError,TypeError):
+        require(False)
+    require(body["kind"]==_ISSUE_REVIEW_KIND and body["role"]=="portal" and body["phase"]=="local-review-only"
+            and body["binding"]==vars(binding))
+    return body

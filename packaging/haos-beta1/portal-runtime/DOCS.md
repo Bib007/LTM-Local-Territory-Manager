@@ -25,3 +25,12 @@ Førstegangsparring og godkendelse af en ny offentlig forbindelse er installatio
 3. Modtageren åbner Portal fra knappen i mailen og bruger engangskoden fra mailen til at oprette en adgangsnøgle. **Mailtjenesten har modtaget** betyder ikke **leveret til indbakken**. Forsøg ikke automatisk igen ved et ukendt resultat.
 
 Portal og Desktop beholder deres eksisterende adgangskontrol. Der sendes aldrig distriktskort eller IB-oplysninger med invitationen.
+
+### Valgfri gennemgang af opsætning til flere kort
+
+Åbn Desktop via **Open Web UI**, og brug gennemgangen under de klargjorte
+Portal-kort. Kontrollér kortet, forkynderen, gruppen og det viste offentlige
+fingeraftryk. En bekræftelse i Desktop sendes til den allerede parrede Portal
+som en særskilt, skrivebeskyttet gennemgang. Der er ikke noget JSON-felt at
+udfylde i Home Assistant. Gennemgangen udgiver ikke kort, ændrer ikke
+brugeradgang og spærrer ikke papirkort.

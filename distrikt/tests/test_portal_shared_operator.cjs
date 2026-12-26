@@ -19,8 +19,11 @@ const form={id:'portalSharedGroupForm',isConnected:true,reportValidity:()=>true,
 const scope={state:{publishers:people,cards:[prepared,unprepared]},ui:s=>s,
  esc:s=>String(s).replaceAll('<','&lt;').replaceAll('>','&gt;'),
  I18n:{text:s=>s},document:{addEventListener:(event,fn)=>listeners.push([event,fn])},
- window:{confirm:s=>{assert.match(s,/700 · Gruppe A/);return approved;}},
- api:async (url,body)=>{calls.push([url,body]);return {json:async()=>url.endsWith('preview')
+ window:{confirm:s=>{assert.match(s,/700 · (?:Gruppe A|Fiktiv en · Gruppe A)/);return approved;}},
+ api:async (url,body)=>{calls.push([url,body]);return {json:async()=>body.catalog_review
+   ?{status:'review_only',card:'700',group:'Gruppe A',publisher:'Fiktiv en',portal_admin_fingerprint:'a'.repeat(64),review_confirmation:'review-only-local'}
+   :body.confirm_catalog_review?{status:'desktop_review_recorded'}
+   :url.endsWith('preview')
    ?{card:'700',group:'Gruppe A',confirmation:'fictional-permit'}:{status:'received'}};}};
 vm.createContext(scope);
 vm.runInContext(read('function portalCardPlan(setup)','async function savePortalCardPlan')+
@@ -31,8 +34,23 @@ assert.match(formHtml,/700/);
 assert.doesNotMatch(formHtml,/701/);
 assert.match(formHtml,/Fiktiv &lt;en&gt;/);
 assert.doesNotMatch(scope.portalCardPlan({planned_portal_cards:['a'],can_issue_beta_card:false}),/portalSharedGroupForm/);
+assert.doesNotMatch(outputHtml,/portalCatalogSetupReviewForm/);
+assert.match(scope.portalCardPlan({planned_portal_cards:['a'],can_review_catalog_setup:true}),/portalCatalogSetupReviewForm/);
 const submit=listeners.find(x=>x[0]==='submit')[1];
 (async()=>{
+ await submit({target:{...form,id:'portalCatalogSetupReviewForm'},preventDefault(){}});
+ assert.deepEqual(calls.map(x=>x[0]),['/api/portal/card-preview']);
+ assert.equal(calls[0][1].catalog_review,true);
+ assert.match(output.textContent,/700 · Fiktiv en · Gruppe A · a{64}/);
+ calls.length=0;
+ approved=true;
+ await submit({target:{...form,id:'portalCatalogSetupReviewForm'},preventDefault(){}});
+ assert.deepEqual(calls.map(x=>x[0]),['/api/portal/card-preview','/api/portal/card-preview']);
+ assert.equal(calls[1][1].confirm_catalog_review,'review-only-local');
+ assert.equal(calls[1][1].acknowledge_review_only,true);
+ assert.match(output.textContent,/Kortet er ikke udgivet/);
+ calls.length=0;
+ approved=false;
  await submit({target:form,preventDefault(){}});
  assert.deepEqual(calls.map(x=>x[0]),['/api/portal/card-preview']);
  assert.equal(calls[0][1].second_publisher_id,'p2');

@@ -554,6 +554,13 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
 
                     server.haos_v3_read_handoff = DesktopV3ReceiptHandoff(deployment_root)
                 bind_fictional_card_issue(server,deployment_root,catalog_followup_opt_in=followup)
+                if followup and callable(getattr(server,"haos_card_offer_issue",None)):
+                    from haos_normal_catalog_issue import DesktopReviewedCatalogIssueWorker
+
+                    # Eligibility only. No paper action or preview permit until
+                    # both role-owned review receipts match on the live pair.
+                    server.haos_reviewed_catalog_issue_worker = DesktopReviewedCatalogIssueWorker(
+                        server,deployment_root)
                 prepare_catalog = getattr(server,"haos_catalog_prepare",None)
                 if followup and callable(prepare_catalog):
                     from threading import Thread
@@ -590,6 +597,19 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
                             # Exact signed D23 adoption completed; fixture-only
                             # status, never expose actor, card or receipt bytes.
                             print(f"LTM-V3-CI-DESKTOP-ADOPTED {outcome['contiguous_sequence']}",flush=True)
+                        return
+                    from haos_normal_catalog_issue import _V3_ACK11_REOPEN
+
+                    if (normal_private_beta and same_profile
+                            and getattr(store,"_haos_approved_existing_profile",False) is True
+                            and os.path.lexists(deployment_root/"card-journal"/_V3_ACK11_REOPEN)):
+                        from haos_reviewed_browser_peer import serve_owned_catalog_member_work
+
+                        # Only existing, independently paired ACK11 material
+                        # gets the owned task. Never fall back to stale ACK8.
+                        outcome = serve_owned_catalog_member_work(deadline=monotonic()+6)
+                        if type(outcome) is dict and outcome.get("contiguous_sequence") in (1,2,3):
+                            print(f"LTM-V3-OWNED-DESKTOP-ADOPTED {outcome['contiguous_sequence']}",flush=True)
                         return
                     result = supply_pending_card_read(deadline=monotonic()+3)
                     shared = type(result) is tuple and len(result) == 2 and result[0] == "shared_return_ready"
@@ -634,9 +654,24 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
                         from sqlite3 import Error as SQLiteError
                         from portal.haos_card_startup import probe_desktop_card_startup
 
+                        from haos_normal_catalog_issue import _V3_ACK11_REOPEN, probe_normal_catalog_boot_recovery
+                        candidate = (normal_private_beta and same_profile
+                            and getattr(store,"_haos_approved_existing_profile",False) is True
+                            and os.path.lexists(deployment_root/"card-journal"/_V3_ACK11_REOPEN))
+                        server.haos_catalog_cold_recovery = "not_configured"
                         try:
+                            if candidate:
+                                checked = probe_normal_catalog_boot_recovery()
+                                if checked.get("status") != "verified_read_only":
+                                    raise ValueError("Unconfirmed catalog restart")
+                                server.haos_catalog_cold_recovery = "verified_read_only"
+                                print("LTM-CATALOG-COLD-RECOVERY verified-read-only",flush=True)
+                                return
                             status = probe_desktop_card_startup()
                         except (ValueError, OSError, TypeError, RuntimeError, SQLiteError):
+                            if candidate:
+                                server.haos_catalog_cold_recovery = "unverified"
+                                print("LTM-CATALOG-COLD-RECOVERY unverified",flush=True)
                             print("Kortlagrenes startversion kunne ikke bekræftes. Login fortsætter.", flush=True)
                         else:
                             if status == "verified_baseline":

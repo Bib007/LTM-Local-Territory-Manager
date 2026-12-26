@@ -137,7 +137,8 @@ class SharedCardIntake(_CongregationIntake):
 
     def read_isolated_adopted_v3_catalog(self, raw, *, connection, session, evidence,
                                            read_live_scope, deadline, opt_in, inventory=False,
-                                           member_reauthorize=None, member_intent_only=False):
+                                           member_reauthorize=None, member_intent_only=False,
+                                           owned_read_scope=None):
         """Isolated protected collection; writes require the original authorization callback."""
         from types import SimpleNamespace
         from .card_delivery import ProtectedCardDelivery
@@ -169,6 +170,12 @@ class SharedCardIntake(_CongregationIntake):
             scope=initial)
         auth = source.actor_event
         member = auth["payload"]
+        hidden = None
+        if owned_read_scope is not None:
+            require(not write and type(owned_read_scope) is tuple and len(owned_read_scope)==3)
+            reviewed_key,reviewed_account,reviewed_publisher = owned_read_scope
+            if (initial.account_id,initial.publisher_id)!=(reviewed_account,reviewed_publisher):
+                hidden = reviewed_key
 
         def local_scope(payload):
             require(payload==member and read_live_scope()==initial and monotonic()<deadline)
@@ -248,6 +255,8 @@ class SharedCardIntake(_CongregationIntake):
             for row,row_key in zip(rows,keys,strict=True):
                 group = source._isolated_catalog_visible[row_key][1]
                 require((row["card_revision"],row["projection_revision"])==(group.card_revision,group.projection_revision))
+            if hidden is not None:
+                rows = [row for row,row_key in zip(rows,keys,strict=True) if row_key!=hidden]
             if op=="mine":
                 require(all(r["loan_type"]=="digital" and r["auth_revision"]==paired.auth_revision for r in rows))
                 rows = [dict(r,auth_revision=session.auth_revision) for r in rows]

@@ -188,8 +188,16 @@ def serve_owned_peer_transport(runtime, *, scope_broker=None, origin_policy_cont
     # Validate that the worker is live before opening the bound peer port.
     runtime.pointer()
     enrollment = runtime.receive if runtime._receiver is not None else None
+    from .haos_deployment import isolated_owned_login_image
+    from .haos_offer_expand import record_catalog_review_from_paired_admin
+
+    catalog_owner = None
+    if not isolated_owned_login_image() and not runtime._login._fictional_session:
+        catalog_owner = lambda body,recheck,current,deadline: record_catalog_review_from_paired_admin(
+            runtime,body=body,recheck=recheck,account_pointer=current,deadline=deadline)
     with portal_transport_service(enrollment_rechecked=enrollment,account_pointer=runtime.pointer,
             enrollment_handoff=runtime._invitation_handoff,origin_policy_control=origin_policy_control,
+            catalog_owner_control=catalog_owner,
             account_scope_requested=scope_broker.claim if scope_broker is not None else None,
             account_scope_pointer=scope_broker.claimed_pointer if scope_broker is not None else None,
             account_activity=runtime.admin_last_sign_in if scope_broker is not None else None):

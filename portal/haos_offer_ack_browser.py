@@ -47,9 +47,10 @@ CATALOG_V3_PROGRESS_BROWSER = b'{"catalog_scoped_progress":3}'
 class _ReviewedV3CatalogRead:
     """Read-only stock lease adapter; no B62 writer admission."""
 
-    def __init__(self, *, inbox, raw, connection, scope, authorize, deadline):
+    def __init__(self, *, inbox, raw, connection, scope, authorize, deadline, owned_read_scope=None):
         self.inbox, self.raw, self.connection = inbox, raw, connection
         self.scope, self.authorize, self.deadline = scope, authorize, deadline
+        self.owned_read_scope = owned_read_scope
         self._final = None
 
     def browser_read(self, session, evidence):
@@ -58,7 +59,8 @@ class _ReviewedV3CatalogRead:
         require(self._final is None)
         self.authorize()
         result = self.inbox.read_isolated_adopted_v3_catalog(self.raw, connection=self.connection,
-            session=session, evidence=evidence, read_live_scope=self.scope, deadline=self.deadline, opt_in=_OPT)
+            session=session, evidence=evidence, read_live_scope=self.scope, deadline=self.deadline, opt_in=_OPT,
+            owned_read_scope=self.owned_read_scope)
         self._final = result.final_check
         return result
 
@@ -100,3 +102,14 @@ class _ReviewedV3MemberRehearsal(_ReviewedV3CatalogRead):
         return self.inbox.read_isolated_adopted_v3_catalog(self.raw,connection=self.connection,
             session=session,evidence=evidence,read_live_scope=self.scope,deadline=self.deadline,
             opt_in=_OPT,member_reauthorize=reauthorize)
+
+
+class _ReviewedOwnedV3Claim(_ReviewedV3MemberRehearsal):
+    """One exact owned third lifecycle action; no generic normal action mount."""
+
+    def _claim_or_return(self, session, evidence):
+        _,account,publisher = self.owned_read_scope
+        actor = self.scope()
+        require(evidence.operation in ("cards.claim","loans.retain","loans.return")
+                and (actor.account_id,actor.publisher_id)==(account,publisher))
+        return super()._claim_or_return(session,evidence)

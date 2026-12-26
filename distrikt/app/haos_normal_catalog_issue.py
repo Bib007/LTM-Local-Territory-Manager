@@ -923,7 +923,7 @@ def hold_isolated_desktop_v3_local_recheck(store, profile, accounts, journal, to
 def stage_reviewed_v3_card_issue(store, profile, accounts, journal, token, *,
                                  negotiate, expected, local_publisher_id, gate, portal_pointer,
                                  paper_removed, floor, pending_scope, read_live_scope, marker,
-                                 binding, portal_guard, authorize, deadline, opt_in):
+                                 binding, portal_guard, authorize, deadline, opt_in, reviewed_stage=None):
     """Stage exactly one reviewed prepared card; transport publication is separate."""
     import os
     from hashlib import sha256
@@ -931,9 +931,14 @@ def stage_reviewed_v3_card_issue(store, profile, accounts, journal, token, *,
     from portal.haos_offer_expand import _OPT
     from portal.haos_pair_setup import DESKTOP
 
-    require(os.environ.get("LTM_CATALOG_SUPERVISOR_REHEARSAL")=="1"
-            and opt_in==_OPT and paper_removed is True and callable(negotiate)
-            and _fictional_source(profile,DESKTOP))
+    if reviewed_stage is None:
+        require(os.environ.get("LTM_CATALOG_SUPERVISOR_REHEARSAL")=="1")
+    else:
+        from haos_card_offer import _check_reviewed_stage
+
+        _check_reviewed_stage(reviewed_stage,store=store,profile=profile,token=token,expected=expected,deadline=deadline)
+        require(reviewed_stage._attempt.locked())
+    require(opt_in==_OPT and paper_removed is True and callable(negotiate) and _fictional_source(profile,DESKTOP))
     scope = dict(floor=floor,pending_scope=pending_scope,read_live_scope=read_live_scope,marker=marker,
                  binding=binding,portal_guard=portal_guard,authorize=authorize,deadline=deadline,opt_in=opt_in)
     from portal.haos_offer_cutover import _bytes
@@ -1089,6 +1094,7 @@ class _IsolatedV3Receipt:
     deadline: float
     row: tuple
     credential_id: str
+    _pending_recovery_guard: dict | None = None
 
 
 def _verify_v3_hold_bytes(db,proof):
@@ -1167,7 +1173,8 @@ def _v3_receipt_authority(view):
 
     require(type(view) is _IsolatedV3Receipt and view.seal is _V3_RECEIPT_SEAL
             and view.authorize()==view.proof.binding and monotonic()<view.deadline
-            and view.marker._pair["portal"]==_pointer("portal",view.portal_guard))
+            and view.marker._pair["portal"]==_pointer("portal",
+                    view.portal_guard if view._pending_recovery_guard is None else view._pending_recovery_guard))
 
 
 def _verify_v3_receipt_store(owner,view):
@@ -1234,7 +1241,8 @@ def _finish_isolated_v3_receipt(ticket):
 
 
 def prepare_isolated_desktop_v3_receipt(*, proof, predecessor, portal_guard, marker, authorize, deadline,
-        credential_id, witness_key, request, response, receipt, offer):
+        credential_id, witness_key, request, response, receipt, offer, _reopened_state=None, _cold_descendant=None,
+        _pending_recovery_guard=None):
     """Authenticate one received receipt against the new independently current pair."""
     import hmac
     import json
@@ -1257,7 +1265,29 @@ def prepare_isolated_desktop_v3_receipt(*, proof, predecessor, portal_guard, mar
     slot = read_card_slot(proof.floor.workspace.parent,role="desktop",binding=proof.binding)
     require(type(witness_key) is bytes and len(witness_key)==32 and sha256(witness_key).hexdigest()==slot["witness_key_sha256"]
             and portal_guard["state"]["witness_key_sha256"]==slot["witness_key_sha256"])
-    require(marker._pair=={"desktop":_pointer("desktop",predecessor),"portal":_pointer("portal",portal_guard)}
+    actual_desktop,actual_portal = predecessor,portal_guard
+    if _reopened_state is not None:
+        from desktop_outbox import guard_path,read_guard
+
+        require(_reopened_state != predecessor and _reopened_state["guard_revision"]==predecessor["guard_revision"]+1
+                and _reopened_state["card_offer_catalog"]==_adopted_v3_manifest(proof)
+                and _reopened_state["commit_watermark"]==predecessor["commit_watermark"]+1)
+        actual_desktop = _reopened_state
+        if _cold_descendant is not None:
+            actual_desktop,actual_portal = _cold_descendant
+            require(actual_desktop["guard_revision"]>_reopened_state["guard_revision"]
+                    and actual_portal["status"]=="committed"
+                    and actual_portal["state"]["watermark"]==11
+                    and actual_portal["state"]["revision"]>portal_guard["state"]["revision"])
+        if _pending_recovery_guard is not None:
+            require(_cold_descendant is None and _pending_recovery_guard["status"]=="committed"
+                    and _pending_recovery_guard["state"]["watermark"]==11
+                    and _pending_recovery_guard["state"]["revision"]>portal_guard["state"]["revision"])
+            actual_portal = _pending_recovery_guard
+        require(read_guard(guard_path(proof.floor.workspace))==dict(status="committed",state=actual_desktop))
+    else:
+        require(_cold_descendant is _pending_recovery_guard is None)
+    require(marker._pair=={"desktop":_pointer("desktop",actual_desktop),"portal":_pointer("portal",actual_portal)}
             and predecessor["stream_sequence"]==11 and predecessor["catalog_span_index_sha256"]==sha256(proof.index).hexdigest()
             and predecessor["card_offer_catalog"]==dict(format=_STORED_PENDING_FORMAT_V3,watermark=8,sha256=proof.floor.prior_digest)
             and predecessor["stream_id"]==slot["desktop_stream"]
@@ -1291,8 +1321,10 @@ def prepare_isolated_desktop_v3_receipt(*, proof, predecessor, portal_guard, mar
     require(receipt["proof"]==complete and type(receipt["signature"]) is str and
             hmac.compare_digest(hmac.digest(witness_key,canonical(complete),"sha256").hex(),receipt["signature"]))
     row = (11,9,ack["commit_id"],complete["shared_offer_sha256"],canonical(ack).decode(),digest(receipt))
-    view = _IsolatedV3Receipt(_V3_RECEIPT_SEAL,proof,predecessor,portal_guard,marker,authorize,deadline,row,credential_id)
-    _v3_receipt_authority(view)
+    view = _IsolatedV3Receipt(_V3_RECEIPT_SEAL,proof,predecessor,portal_guard,marker,authorize,deadline,row,
+                              credential_id,_pending_recovery_guard)
+    if _cold_descendant is None:
+        _v3_receipt_authority(view)
     return view
 
 
@@ -1358,6 +1390,7 @@ class DesktopV3ReceiptHandoff:
 
 def adopt_isolated_desktop_v3_receipt(store,view,*,handoff=None):
     """A receipt-only local commit. No operation resends or exposes the third card."""
+    require(view._pending_recovery_guard is None)
     require(handoff is None or type(handoff) is DesktopV3ReceiptHandoff and handoff.current() is None)
     owner = store._desktop_outbox
     require(owner._isolated_v3_receipt is view and owner.verify()==view.predecessor)
@@ -1372,14 +1405,16 @@ def adopt_isolated_desktop_v3_receipt(store,view,*,handoff=None):
 def capture_isolated_adopted_v3_catalog(store,view,*,credential_id):
     """An internal mTLS payload, not public card data or a mount."""
     owner = store._desktop_outbox
-    require(owner._isolated_v3_receipt is view and credential_id==view.credential_id)
+    require(owner._isolated_v3_receipt is view and credential_id==view.credential_id
+            and view._pending_recovery_guard is None)
     return _capture_v3_catalog(owner,view,credential_id)
 
 
 def capture_isolated_progress_v3_catalog(store,view,*,credential_id):
     owner = store._desktop_outbox
     _progress_authority(view)
-    require(owner._isolated_v3_progress is view and credential_id==view.original.credential_id)
+    require(owner._isolated_v3_progress is view and credential_id==view.original.credential_id
+            and view._pending_recovery_guard is None)
     return _capture_v3_catalog(owner,view.original,credential_id)
 
 
@@ -1426,6 +1461,7 @@ class _IsolatedV3Progress:
     request: bytes
     response: bytes
     receipt: bytes
+    _pending_recovery_guard: dict | None = None
 
 
 def prepare_isolated_v3_next_progress(original, *, prior, marker, portal_guard, authorize, deadline,
@@ -1482,7 +1518,8 @@ def _progress_authority(view):
 
     require(type(view) is _IsolatedV3Progress and view.seal is _V3_PROGRESS_SEAL
             and view.authorize()==view.original.proof.binding and monotonic()<view.deadline
-            and view.marker._pair["portal"]==_pointer("portal",view.portal_guard))
+            and view.marker._pair["portal"]==_pointer("portal",view.portal_guard if
+                            view._pending_recovery_guard is None else view._pending_recovery_guard))
 
 
 def _verify_v3_progress_snapshot(db,current,view):
@@ -1634,7 +1671,7 @@ def capture_bound_v3_preview(store,*,connection,credential_id,actor,expected,dea
 
 def issue_reviewed_v3_catalog_transport(store,profile,accounts,journal,token,*,connection,credential_id,
         witness_key,binding,authorize,deadline,expected,local_publisher_id,gate,portal_pointer,read_live_scope,
-        pending_scope,paper_removed,handoff,opt_in,preview=None):
+        pending_scope,paper_removed,handoff,opt_in,preview=None,reviewed_stage=None):
     """Run one staged issue on the already authorized private card transport."""
     import json
     import os
@@ -1648,9 +1685,20 @@ def issue_reviewed_v3_catalog_transport(store,profile,accounts,journal,token,*,c
         negotiate_congregation_card_marker,negotiate_isolated_catalog_v3_predecessor,
     )
 
-    require(os.environ.get("LTM_CATALOG_SUPERVISOR_REHEARSAL")=="1" and opt_in==_OPT
-            and paper_removed is True and type(handoff) is DesktopV3ReceiptHandoff
-            and handoff.current() is None and authorize()==binding and monotonic()<deadline)
+    require(opt_in==_OPT and paper_removed is True and authorize()==binding and monotonic()<deadline)
+    if reviewed_stage is None:
+        require(os.environ.get("LTM_CATALOG_SUPERVISOR_REHEARSAL")=="1"
+                and type(handoff) is DesktopV3ReceiptHandoff and handoff.current() is None)
+    else:
+        from haos_card_offer import _check_reviewed_stage
+        from portal.haos_offer_expand import owned_catalog_offer_ids
+
+        require(handoff is preview is None and store._haos_card_exchange[0] is connection
+                and getattr(store,"_haos_v3_issue_account",None) is None)
+        _check_reviewed_stage(reviewed_stage,store=store,profile=profile,token=token,expected=expected,deadline=deadline)
+        require((pending_scope.card_id,pending_scope.handover_id)==owned_catalog_offer_ids(
+                                                                           reviewed_stage.proposal_sha256)
+                and reviewed_stage._attempt.acquire(blocking=False))
     actor = read_live_scope()
     require(type(actor) is VerifiedDesktopScope and actor.enabled and actor.invitation is None
             and (actor.account_id,actor.publisher_id,actor.group_id)==
@@ -1663,7 +1711,8 @@ def issue_reviewed_v3_catalog_transport(store,profile,accounts,journal,token,*,c
 
     opened_account = getattr(store,"_haos_v3_issue_account",None)
     if opened_account is None:
-        connection.sendall(V3_CATALOG_ISSUE)
+        if reviewed_stage is None:
+            connection.sendall(V3_CATALOG_ISSUE)
         _frame(connection,b"U",36,deadline,actor.account_id.encode("ascii"))
         marker = negotiate_congregation_card_marker("desktop",connection,local_journal=owner.verify,
                                                     authorize=live_authorize,deadline=deadline)
@@ -1679,6 +1728,8 @@ def issue_reviewed_v3_catalog_transport(store,profile,accounts,journal,token,*,c
     require(preview is None or type(preview) is DesktopV3ReviewedPreview
             and preview.seal is _V3_PREVIEW_SEAL and preview.expected==expected
             and preview.actor==actor and preview.floor==floor)
+    if reviewed_stage is not None:
+        _frame(connection,b"C",4096,deadline,reviewed_stage._draft)
     current = owner.verify()
     old = (shared_group_offer(owner.db,current,2),shared_group_offer(owner.db,current,6,followup=True))
     approval, = (e for raw, in owner.db.execute("SELECT body FROM main.d20_events WHERE sequence IN (1,5)")
@@ -1696,7 +1747,8 @@ def issue_reviewed_v3_catalog_transport(store,profile,accounts,journal,token,*,c
     proof,_ = stage_reviewed_v3_card_issue(store,profile,accounts,journal,token,negotiate=negotiate,
         expected=expected,local_publisher_id=local_publisher_id,gate=gate,portal_pointer=portal_pointer,
         paper_removed=paper_removed,floor=floor,pending_scope=pending_scope,read_live_scope=read_live_scope,
-        marker=marker,binding=binding,portal_guard=portal_guard,authorize=live_authorize,deadline=deadline,opt_in=opt_in)
+        marker=marker,binding=binding,portal_guard=portal_guard,authorize=live_authorize,deadline=deadline,
+        opt_in=opt_in,reviewed_stage=reviewed_stage)
     with _v3_read_connection(owner) as db:
         def read_pending():
             return read_isolated_desktop_pending_v3_snapshot(db,proof=proof)[0]
@@ -1727,6 +1779,8 @@ def issue_reviewed_v3_catalog_transport(store,profile,accounts,journal,token,*,c
     view = prepare_isolated_desktop_v3_receipt(proof=proof,predecessor=committed,portal_guard=portal_ack,
         marker=paired,authorize=live_authorize,deadline=deadline,credential_id=credential_id,witness_key=witness_key,
         request=request,response=response,receipt=receipt,offer=offer)
+    persist_v3_ack11_reopen_material(view,witness_key=witness_key,request=request,response=response,
+                                      receipt=receipt,offer=offer)
     with open_isolated_desktop_v3_receipt(view) as adopted:
         return adopt_isolated_desktop_v3_receipt(adopted,view,handoff=handoff)
 
@@ -1821,6 +1875,84 @@ def issue_provisioned_v3_catalog(server,root,token,*,publisher_id,expected,paper
     return _run_pending_exchange(exchange,deadline=monotonic()+7)
 
 
+@dataclass(frozen=True, repr=False)
+class DesktopReviewedCatalogIssueWorker:
+    """Exact paired issue composition; no ordinary launcher arms it yet."""
+    server: object
+    root: object
+
+    def run(self, token, *, card_id, publisher_id, selected=None, paper_removed=False):
+        from dataclasses import replace
+        from desktop_outbox import shared_group_offer
+        from distrikt.app.haos_card_workspace import _authorize_haos_desktop_card_peer, _open_authorized_card_slot
+        from distrikt.app.haos_peer_registry import HAOSDesktopPeerRegistry
+        from distrikt.app.haos_reviewed_card_sender import _run_pending_exchange
+        from haos_card_offer import (ReviewedCatalogSelection, inspect_reviewed_catalog_selection,
+                                    observe_reviewed_catalog_stage)
+        from haos_publisher_approvals import DesktopPublisherApprovals
+        from portal.haos_offer_expand import (OWNED_CATALOG_ISSUE, OWNED_CATALOG_PREVIEW,
+                                              _OPT, owned_catalog_offer_ids)
+        from portal.haos_pair_setup import DESKTOP
+        from portal.haos_peer_transport import read_verified_portal_pointer
+        from portal.haos_shared_reservation import decode_shared_group_offer
+        from portal.haos_version_gate import HAOSVersionGate, VersionPointer
+
+        require(self.root==DESKTOP and type(paper_removed) is bool and (
+            selected is None and not paper_removed or type(selected) is ReviewedCatalogSelection
+            and paper_removed and selected.candidate.card_id==card_id))
+        profile,accounts = self.server.store,self.server.accounts
+        journal = DesktopPublisherApprovals(self.root)
+        gate = HAOSVersionGate.load(self.root,role="desktop")
+        with self.server.portal_probe_lock:
+            pointer = read_verified_portal_pointer()
+        require(type(pointer) is VersionPointer and pointer.role=="portal")
+        peer = HAOSDesktopPeerRegistry()
+        actor_credential = peer.transport_credential()
+        actor_pair = peer.binding(actor_credential)
+        v1 = Binding(*(getattr(actor_pair,k) for k in Binding.__dataclass_fields__)).checked()
+        desktop_pointer = journal.pointer()
+
+        def exchange(link,*,peers,credential_id,witness_key,deadline):
+            binding,authorize,deadline = _authorize_haos_desktop_card_peer(
+                link,peers=peers,credential_id=credential_id,deadline=deadline)
+            link.settimeout(deadline-monotonic())
+            link.sendall(OWNED_CATALOG_ISSUE if paper_removed else OWNED_CATALOG_PREVIEW)
+            with _open_authorized_card_slot(link,peers=peers,credential_id=credential_id,binding=binding,
+                    authorize=authorize,deadline=deadline,v3_issue_account=None) as guarded:
+                picked = dict(card_id=card_id,publisher_id=publisher_id,gate=gate,portal_pointer=pointer,
+                              deadline=deadline)
+                if not paper_removed:
+                    return inspect_reviewed_catalog_selection(guarded,profile,accounts,journal,token,**picked)
+                stage = observe_reviewed_catalog_stage(guarded,profile,accounts,journal,token,
+                                                       paper_removed=True,**picked)
+                require(ReviewedCatalogSelection(stage.candidate,stage.proposal_sha256,
+                                                 stage.portal_receipt_sha256)==selected)
+                with journal.checked_live_card_target(profile,accounts,token,publisher_id=publisher_id,
+                         gate=gate,portal_pointer=pointer,deadline=deadline) as (access,recheck):
+                    require(access.enabled is True)
+                    recheck()
+                require(journal.pointer()==desktop_pointer)
+                actor = VerifiedDesktopScope(access.account_id,access.publisher_id,access.group_id,access.revision,
+                    True,v1.portal_id,v1.epoch_id,desktop_pointer,binding=v1)
+
+                def subject():
+                    require(monotonic()<deadline and peer.transport_credential()==actor_credential
+                            and peer.binding(actor_credential)==actor_pair)
+                    return actor
+
+                prior,_ = decode_shared_group_offer(shared_group_offer(guarded.db,
+                    guarded._desktop_outbox.verify(),6,followup=True),card_pair=binding)
+                card,handover = owned_catalog_offer_ids(stage.proposal_sha256)
+                pending_scope = replace(prior,card_id=card,handover_id=handover)
+                return issue_reviewed_v3_catalog_transport(guarded,profile,accounts,journal,token,
+                    connection=link,credential_id=credential_id,witness_key=witness_key,binding=binding,
+                    authorize=authorize,deadline=deadline,expected=stage.candidate,local_publisher_id=publisher_id,
+                    gate=gate,portal_pointer=pointer,read_live_scope=subject,pending_scope=pending_scope,
+                    paper_removed=True,handoff=None,opt_in=_OPT,reviewed_stage=stage)
+
+        return _run_pending_exchange(exchange,deadline=monotonic()+7)
+
+
 def fetch_isolated_v3_progress_evidence(link, *, view, snapshot, request, account_id, credential_id,
                                          authorize, deadline, opt_in, previous=None):
     """One same-card scoped poll. No D23 write until its signed receipt is adopted."""
@@ -1867,7 +1999,7 @@ def fetch_isolated_v3_progress_evidence(link, *, view, snapshot, request, accoun
         receipt=receipt,previous=previous)
 
 
-def import_isolated_v3_progress_evidence(progress, *, peers, connection, credential_id, witness_key):
+def import_isolated_v3_progress_evidence(progress, *, peers, connection, credential_id, witness_key, _recover_prepared=False):
     """Adopt the exact signed suffix locally, without sending any Portal ACK."""
     import json
     from distrikt.app.desktop_inbox import _prepare_committed_portal_poll,adopt_portal_poll
@@ -1877,7 +2009,612 @@ def import_isolated_v3_progress_evidence(progress, *, peers, connection, credent
     with open_isolated_desktop_v3_progress(progress) as store:
         poll = _prepare_committed_portal_poll(store,peers,connection,credential_id,progress.request,
                                              witness_key=witness_key,recheck=progress.authorize)
+        if json.loads(progress.request)["body"]["receive_after"]["sequence"]==0:
+            if _recover_prepared:
+                persist_v3_d23_reopen_material(progress,witness_key=witness_key,_recover_prepared=True)
+            else:
+                persist_v3_d23_reopen_material(progress,witness_key=witness_key)
         adopted = adopt_portal_poll(poll,progress.response,json.loads(progress.receipt))
         require(adopted is not None and adopted["contiguous_sequence"]==len(progress.prefix)+len(progress.events))
         snapshot = capture_isolated_progress_v3_catalog(store,progress,credential_id=credential_id)
         return adopted,snapshot
+
+
+_V3_ACK11_REOPEN = ".catalog-v3-desktop-ack11-reopen.json"
+_V3_ACK11_REOPEN_DOMAIN = b"ltm-desktop-ack11-reopen-v1\x00"
+
+
+def persist_v3_ack11_reopen_material(view, *, witness_key, request, response, receipt, offer):
+    """Keep bounded wire evidence before local D21 adoption, never a live capability."""
+    import hmac
+    from hashlib import sha256
+    from desktop_outbox import canonical,digest
+    from portal.card_delivery import MAX_SYNC
+    from portal.haos_card_provision import read_card_slot
+    from portal.haos_offer_activation import _stage_owned_bytes
+    from portal.haos_offer_cutover import _bytes
+
+    _v3_receipt_authority(view)
+    file_root = view.proof.floor.workspace.parent
+    slot = read_card_slot(file_root,role="desktop",binding=view.proof.binding)
+    require(type(witness_key) is bytes and len(witness_key)==32
+            and sha256(witness_key).hexdigest()==slot["witness_key_sha256"]
+            and all(type(part) is bytes and 0<len(part)<=MAX_SYNC for part in (request,response,offer))
+            and digest(receipt)==view.row[5])
+    checked = prepare_isolated_desktop_v3_receipt(proof=view.proof,predecessor=view.predecessor,
+        portal_guard=view.portal_guard,marker=view.marker,authorize=view.authorize,deadline=view.deadline,
+        credential_id=view.credential_id,witness_key=witness_key,request=request,response=response,
+        receipt=receipt,offer=offer)
+    require(checked.row==view.row)
+    body = dict(format="haos-desktop-ack11-wire-v2",binding=vars(view.proof.binding),
+        local_plan_sha256=sha256(_bytes(file_root/_LOCAL_PREPARED_V3)).hexdigest(),
+        prepared_sha256=sha256(_bytes(file_root/_DESKTOP_V3_PREPARED)).hexdigest(),
+        predecessor=view.predecessor,portal_guard=view.portal_guard,request=request.decode("utf-8"),
+        response=response.decode("utf-8"),receipt=receipt,offer=offer.decode("utf-8"))
+    raw = canonical(body)
+    envelope = canonical(dict(body=body,integrity=hmac.digest(witness_key,_V3_ACK11_REOPEN_DOMAIN+raw,"sha256").hex()))
+    require(len(envelope)<=6*MAX_SYNC+32768)
+    _stage_owned_bytes(file_root,_V3_ACK11_REOPEN,envelope)
+    _v3_receipt_authority(view)
+
+
+def _rehydrate_v3_ack11_wire(*, binding, marker, authorize, deadline, credential_id, witness_key,
+                             descendant=None,pending_recovery_guard=None):
+    """Inspect historical bytes; callers must verify the resulting actual store."""
+    import hmac
+    import json
+    import os
+    from hashlib import sha256
+    from desktop_outbox import canonical,guard_path,read_guard
+    from portal.card_delivery import MAX_SYNC
+    from portal.haos_card_provision import read_card_slot
+    from portal.haos_deployment import _unique
+    from portal.haos_offer_catalog import OfferEntry
+    from portal.haos_offer_cutover import _bytes
+    from portal.haos_offer_expand import HeldCatalogEntry,_OPT
+    from portal.haos_pair_setup import DESKTOP
+    from portal.haos_shared_reservation import decode_shared_group_offer
+    from portal.storage import _private
+    from scripts.ltm2_fictional_pair_marker import _pointer
+
+    folder = DESKTOP/"card-journal"
+    workspace = folder/"workspace"
+    require(type(binding) is Binding and binding.checked().contract_version=="2.0.0"
+            and type(marker) is PairMarker and marker._writer_role=="desktop" and marker._held is None
+            and authorize()==binding and monotonic()<deadline)
+    slot = read_card_slot(folder,role="desktop",binding=binding)
+    require(type(witness_key) is bytes and len(witness_key)==32
+            and sha256(witness_key).hexdigest()==slot["witness_key_sha256"])
+    checkpoint = read_guard(guard_path(workspace))
+    require(checkpoint["status"]=="committed" and checkpoint["state"]["stream_sequence"]==11
+            and marker._pair["desktop"]==_pointer("desktop",checkpoint["state"])
+            and checkpoint["state"]["card_offer_catalog"]["format"]=="haos-card-offer-catalog-v3-adopted")
+    leaf = folder/_V3_ACK11_REOPEN
+    require(os.path.lexists(leaf))
+    _private(leaf)
+    maximum = 6*MAX_SYNC+32768
+    with os.fdopen(os.open(leaf,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),"rb") as source:
+        raw = source.read(maximum+1)
+    require(0<len(raw)<=maximum)
+    try:
+        envelope = json.loads(raw,object_pairs_hook=_unique)
+    except (ValueError,UnicodeError):
+        require(False)
+    require(type(envelope) is dict and set(envelope)=={"body","integrity"} and canonical(envelope)==raw
+            and type(envelope["integrity"]) is str
+            and hmac.compare_digest(envelope["integrity"],hmac.digest(witness_key,
+                _V3_ACK11_REOPEN_DOMAIN+canonical(envelope["body"]),"sha256").hex()))
+    body = envelope["body"]
+    require(type(body) is dict and set(body)=={"format","binding","prepared_sha256","local_plan_sha256","predecessor",
+                 "portal_guard","request","response","receipt","offer"}
+            and body["format"]=="haos-desktop-ack11-wire-v2" and body["binding"]==vars(binding)
+            and marker._pair["portal"]==_pointer("portal",
+                    descendant[1] if descendant is not None else
+                    pending_recovery_guard if pending_recovery_guard is not None else body["portal_guard"]))
+    raw_prepared = _bytes(folder/_DESKTOP_V3_PREPARED)
+    require(sha256(raw_prepared).hexdigest()==body["prepared_sha256"]
+            and sha256(_bytes(folder/_LOCAL_PREPARED_V3)).hexdigest()==body["local_plan_sha256"])
+    prepared = json.loads(raw_prepared,object_pairs_hook=_unique)
+    require(canonical(prepared)==raw_prepared and prepared["format"]=="haos-desktop-prepared-expansion-v3"
+            and prepared["pair"]==list(binding.identity()) and prepared["status"]=="prepared-only")
+    index_value = prepared["prepared_index"]
+    index = canonical(index_value)
+    require(sha256(index).hexdigest()==prepared["prepared_index_sha256"])
+    offer = body["offer"].encode("utf-8")
+    scope,_ = decode_shared_group_offer(offer,card_pair=binding)
+    floor = DesktopCatalogExpansionFloor(_EXPANSION_FLOOR_SEAL,workspace,scope.group_id,
+        index_value["stream"],index_value["prior_digest"],tuple(map(tuple,prepared["checkpoint"])),
+        tuple(OfferEntry(**entry).checked() for entry in prepared["prior_entries"]),
+        tuple(HeldCatalogEntry(**hold) for hold in prepared["prior_holds"]),
+        tuple(map(tuple,prepared["prior_receipts"])),(9,11))
+    proof = IsolatedDesktopPendingV3(floor,binding,index,_OPT)
+    view = prepare_isolated_desktop_v3_receipt(proof=proof,predecessor=body["predecessor"],
+        portal_guard=body["portal_guard"],marker=marker,authorize=authorize,deadline=deadline,
+        credential_id=credential_id,witness_key=witness_key,request=body["request"].encode("utf-8"),
+        response=body["response"].encode("utf-8"),receipt=body["receipt"],offer=offer,
+        _reopened_state=checkpoint["state"] if descendant is None else descendant[0],
+        _cold_descendant=None if descendant is None else (checkpoint["state"],descendant[1]),
+        _pending_recovery_guard=pending_recovery_guard)
+    return view,checkpoint["state"]
+
+
+@_contextmanager
+def reopen_v3_ack11_from_durable_material(*, binding, marker, authorize, deadline, credential_id, witness_key):
+    """Cold reopen at exact witnessed ACK11 only; no pending mutation."""
+    view,current = _rehydrate_v3_ack11_wire(binding=binding,marker=marker,authorize=authorize,
+        deadline=deadline,credential_id=credential_id,witness_key=witness_key)
+    with open_isolated_desktop_v3_receipt(view) as store:
+        require(store._desktop_outbox.verify()==current)
+        yield store,view
+
+
+_V3_D23_REOPEN_DOMAIN = b"ltm-desktop-d23-reopen-v1\x00"
+
+
+def _d23_reopen_filename(sequence):
+    require(type(sequence) is int and 1<=sequence<=3)
+    return ".catalog-v3-desktop-d23-reopen-"+str(sequence)+".json"
+
+
+def _verified_d23_reopen_events(body, *, binding, credential_id, witness_key, slot):
+    """Validate historical transport bytes, not a fresh poll or authority."""
+    import hmac,json
+    from desktop_outbox import Contracts,canonical,digest
+
+    require(type(body) is dict and set(body)=={"format","binding","credential_id","prior","portal_guard",
+                                              "request","response","receipt"}
+            and body["format"]=="haos-desktop-d23-wire-v1" and body["binding"]==vars(binding)
+            and body["credential_id"]==credential_id)
+    request,response = (json.loads(body[k]) for k in ("request","response"))
+    contracts = Contracts(desktop_v2_contract_root())
+    require(canonical(request).decode()==body["request"] and canonical(response).decode()==body["response"]
+            and contracts.request.is_valid(request) and contracts.sync_response.is_valid(response)
+            and request["body"]["receive_after"]==dict(stream_id=slot["portal_stream"],sequence=0)
+            and response["status"]=="committed"
+            and all(response[k]==request[k] for k in ("contract_version","request_id","operation_id","endpoint")))
+    result = response["result"]
+    batch,state = result["batch"],result["state"]
+    require("ack" not in result and result["more_available"] is False
+            and state["guard"]["state"]=="intact"
+            and state["outbound"]==dict(stream_id=slot["portal_stream"],sequence=batch["to_sequence"])
+            and state["inbound"]==dict(stream_id=slot["desktop_stream"],sequence=11)
+            and batch["from_sequence"]==1 and len(batch["events"])==batch["to_sequence"]
+            and 1<=len(batch["events"])<=3)
+    portal_guard = body["portal_guard"]
+    receipt = body["receipt"]
+    require(portal_guard["status"]=="committed" and portal_guard["state"]["watermark"]==11
+            and type(receipt) is dict and set(receipt)=={"proof","signature"})
+    witness = dict(desktop_id=binding.desktop_id,portal_id=binding.portal_id,epoch_id=binding.epoch_id,
+        contract_version=binding.contract_version,credential_id=credential_id,desktop_pin=binding.desktop_pin,
+        portal_pin=binding.portal_pin,request_sha256=digest(request),response_sha256=digest(response),
+        batch_sha256=digest(batch),guard_db_sha256=portal_guard["db_sha256"],
+        guard_revision=portal_guard["state"]["revision"])
+    require(receipt["proof"]==witness and type(receipt["signature"]) is str
+            and hmac.compare_digest(hmac.digest(witness_key,canonical(witness),"sha256").hex(),receipt["signature"]))
+    return batch["events"]
+
+
+def persist_v3_d23_reopen_material(view, *, witness_key, _recover_prepared=False):
+    """Append one exact full-prefix wire receipt before D23 adopts its sole new event."""
+    import hmac,json
+    from hashlib import sha256
+    from desktop_outbox import canonical
+    from portal.card_delivery import MAX_SYNC
+    from portal.haos_card_provision import read_card_slot
+    from portal.haos_offer_activation import _stage_owned_bytes
+
+    _progress_authority(view)
+    folder = view.original.proof.floor.workspace.parent
+    binding = view.original.proof.binding
+    credential_id = view.original.credential_id
+    slot = read_card_slot(folder,role="desktop",binding=binding)
+    require(type(witness_key) is bytes and len(witness_key)==32
+            and sha256(witness_key).hexdigest()==slot["witness_key_sha256"] and len(view.events)==1)
+    body = dict(format="haos-desktop-d23-wire-v1",binding=vars(binding),credential_id=credential_id,
+        prior=view.prior,portal_guard=view.portal_guard,request=view.request.decode(),response=view.response.decode(),
+        receipt=json.loads(view.receipt))
+    events = _verified_d23_reopen_events(body,binding=binding,credential_id=credential_id,
+                                         witness_key=witness_key,slot=slot)
+    require(tuple(map(canonical,events))==view.prefix+view.events)
+    name = _d23_reopen_filename(len(events))
+    if _recover_prepared:
+        original,old_raw = _read_d23_reopen_packet(folder/name,witness_key)
+        _check_prepared_recovery(original,body,binding=binding,credential_id=credential_id,
+                                 witness_key=witness_key,slot=slot)
+        body = dict(format="haos-desktop-d23-prepared-recovery-v1",original_sha256=sha256(old_raw).hexdigest(),
+                    fresh_wire=body)
+        name = _d23_prepared_recovery_filename(len(events))
+    raw = canonical(dict(body=body,integrity=hmac.digest(witness_key,_V3_D23_REOPEN_DOMAIN+
+                                                      canonical(body),"sha256").hex()))
+    require(len(raw)<=4*MAX_SYNC+16384)
+    try:
+        _stage_owned_bytes(folder,name,raw)
+    except FileExistsError:
+        # Exact committed replay remains idempotent. Never replace bytes
+        # from a distinct request or try to finish a partially written file.
+        import os
+        from portal.storage import _private
+
+        leaf = folder/name
+        _private(leaf)
+        with os.fdopen(os.open(leaf,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),"rb") as source:
+            require(source.read(len(raw)+1)==raw)
+
+
+@_contextmanager
+def reopen_v3_d23_from_durable_material(*, binding, marker, authorize, deadline, credential_id, witness_key,
+                                        _pending_guard=None,_committed_count=None):
+    """Cold recover the whole current committed lane; never import an event."""
+    import json,os
+    from hashlib import sha256
+    from desktop_outbox import canonical,guard_path,read_guard
+    from portal.haos_card_provision import read_card_slot
+    from portal.haos_offer_expand import checked_isolated_loan_prefix
+    from portal.haos_pair_setup import DESKTOP
+    from scripts.ltm2_fictional_pair_marker import _pointer
+
+    folder = DESKTOP/"card-journal"
+    current_guard = read_guard(guard_path(folder/"workspace"))
+    current = current_guard["state"]
+    require(current_guard["status"]=="committed" and type(marker) is PairMarker
+            and marker._writer_role=="desktop" and marker._held is None
+            and marker._pair["desktop"]==_pointer("desktop",current) and authorize()==binding and monotonic()<deadline)
+    slot = read_card_slot(folder,role="desktop",binding=binding)
+    require(type(witness_key) is bytes and len(witness_key)==32
+            and sha256(witness_key).hexdigest()==slot["witness_key_sha256"])
+    files = tuple(i for i in (1,2,3) if os.path.lexists(folder/_d23_reopen_filename(i)))
+    require(files and files==tuple(range(1,len(files)+1)))
+    if _pending_guard is None:
+        require(_committed_count is None)
+    else:
+        require(type(_committed_count) is int and 1<=_committed_count<=2
+                and len(files) in (_committed_count,_committed_count+1))
+        files = files[:_committed_count]
+    saved = []
+    prefix = ()
+    for i in files:
+        body,raw = _read_d23_reopen_packet(folder/_d23_reopen_filename(i),witness_key)
+        recovered = folder/_d23_prepared_recovery_filename(i)
+        if os.path.lexists(recovered):
+            replacement,_ = _read_d23_reopen_packet(recovered,witness_key)
+            require(set(replacement)=={"format","original_sha256","fresh_wire"}
+                    and replacement["format"]=="haos-desktop-d23-prepared-recovery-v1"
+                    and replacement["original_sha256"]==sha256(raw).hexdigest())
+            _check_prepared_recovery(body,replacement["fresh_wire"],binding=binding,
+                credential_id=credential_id,witness_key=witness_key,slot=slot)
+            body = replacement["fresh_wire"]
+        events = _verified_d23_reopen_events(body,binding=binding,credential_id=credential_id,
+                                             witness_key=witness_key,slot=slot)
+        layer = tuple(map(canonical,events))
+        require(len(layer)==i and layer[:-1]==prefix)
+        if saved:
+            previous = saved[-1]
+            require(body["prior"]["guard_revision"]==previous["prior"]["guard_revision"]+1
+                    and body["prior"]["commit_watermark"]==previous["prior"]["commit_watermark"]+1
+                    and body["portal_guard"]["state"]["revision"]>previous["portal_guard"]["state"]["revision"])
+        saved.append(body)
+        prefix = layer
+    last = saved[-1]
+    if _pending_guard is not None:
+        require(_same_portal_claim_checkpoint(last["portal_guard"],_pending_guard)
+                and _pending_guard["state"]["revision"]>last["portal_guard"]["state"]["revision"])
+    active_portal_guard = last["portal_guard"] if _pending_guard is None else _pending_guard
+    require(marker._pair["portal"]==_pointer("portal",active_portal_guard)
+            and current["guard_revision"]==last["prior"]["guard_revision"]+1
+            and current["commit_watermark"]==last["prior"]["commit_watermark"]+1)
+    original,checked_current = _rehydrate_v3_ack11_wire(binding=binding,marker=marker,authorize=authorize,
+        deadline=deadline,credential_id=credential_id,witness_key=witness_key,
+        descendant=(saved[0]["prior"],active_portal_guard))
+    require(checked_current==current)
+    card = json.loads(original.proof.index)["pending"]
+    decoded = list(map(json.loads,prefix))
+    checked_isolated_loan_prefix(decoded,card_key=(card["card_id"],card["generation"]),
+                                  account_id=decoded[0]["payload"]["account_id"])
+    progress = _IsolatedV3Progress(_V3_PROGRESS_SEAL,original,last["prior"],marker,last["portal_guard"],
+                    authorize,deadline,prefix[:-1],prefix[-1:],last["request"].encode(),
+                    last["response"].encode(),canonical(last["receipt"]),_pending_guard)
+    with open_isolated_desktop_v3_progress(progress) as store:
+        require(store._desktop_outbox.verify()==current)
+        yield store,original,progress
+
+
+def _verify_boot_owner_review(store, view):
+    """A published card's recovery needs its exact original two-owner review."""
+    import json
+    from hashlib import sha256
+    from desktop_outbox import canonical
+    from haos_card_offer import _read_owned_catalog_review,_verify_reciprocal_issuance_review
+    from portal.haos_offer_cutover import _bytes
+
+    root = view.proof.floor.workspace.parent.parent
+    consent = _read_owned_catalog_review(root,"catalog-issuance-local-consent-v1.json")
+    paired = _read_owned_catalog_review(root,"catalog-issuance-paired-review-v1.json")
+    require(consent.get("kind")=="haos-desktop-catalog-local-consent-v1"
+            and consent.get("role")=="desktop" and consent.get("phase")=="local-review-only"
+            and type(paired.get("portal_admin_public")) is str)
+    draft = consent["proposal"]
+    verified = _verify_reciprocal_issuance_review(canonical(draft),canonical(paired["portal_review"]),
+                                                  bytes.fromhex(paired["portal_admin_public"]))
+    require(canonical(verified)==canonical(paired) and draft["binding"]==vars(view.proof.binding))
+    historic = {side:dict(revision=revision,digest=digest)
+                for side,revision,digest in view.proof.floor.checkpoint}
+    plan_raw = _bytes(view.proof.floor.workspace.parent/_LOCAL_PREPARED_V3)
+    plan = json.loads(plan_raw)
+    selected = draft["candidate"]
+    card = json.loads(view.proof.index)["pending"]["card_id"]
+    local, = store.db.execute("SELECT local_id FROM d20_cards WHERE card_id=?",(card,)).fetchone()
+    require(draft["desktop_ack8"]==historic["desktop"] and draft["portal_ack8"]==historic["portal"]
+            and (selected["account_id"],selected["publisher_id"],selected["group_id"],selected["card_id"],
+                 selected["workspace_revision"])==
+                (plan["account"],plan["publisher"],plan["group"],plan["local_card"],plan["profile_revision"])
+            and selected["group_id"]==view.proof.floor.group and canonical(plan)==plan_raw
+            and plan["remote_card"]==card and plan["local_card"]==local and plan["paper_removed"] is True
+            and plan["prepared_index_sha256"]==sha256(view.proof.index).hexdigest())
+
+
+def verify_normal_catalog_boot_link(connection, *, binding, authorize, deadline, credential_id, witness_key):
+    """Normal role-owned cold validation, not a member or writer lease."""
+    import os,json
+    from desktop_outbox import canonical,guard_path,read_guard
+    from desktop_inbox import high
+    from portal.haos_card_delivery_transport import _frame
+    from portal.haos_card_startup import CATALOG_BOOT_RECOVERY
+    from portal.haos_pair_setup import DESKTOP
+    from scripts.ltm2_fictional_pair_marker import _pointer,negotiate_congregation_card_marker
+
+    folder = DESKTOP/"card-journal"
+    def current():
+        guard = read_guard(guard_path(folder/"workspace"))
+        require(guard["status"]=="committed" and guard["state"]["stream_sequence"]==11
+                and guard["state"]["card_offer_catalog"]["format"]=="haos-card-offer-catalog-v3-adopted")
+        return guard["state"]
+
+    current()
+    require(authorize()==binding and monotonic()<deadline)
+    connection.settimeout(deadline-monotonic())
+    connection.sendall(CATALOG_BOOT_RECOVERY)
+    marker = negotiate_congregation_card_marker("desktop",connection,local_journal=current,
+                                                 authorize=authorize,deadline=deadline)
+    raw = _frame(connection,b"P",16384,deadline)
+    portal_guard = json.loads(raw)
+    require(canonical(portal_guard)==raw and marker._pair["portal"]==_pointer("portal",portal_guard))
+    args = dict(binding=binding,marker=marker,authorize=authorize,deadline=deadline,
+                credential_id=credential_id,witness_key=witness_key)
+    have_progress = any(os.path.lexists(folder/_d23_reopen_filename(i)) for i in (1,2,3))
+    if have_progress:
+        with reopen_v3_d23_from_durable_material(**args) as (store,view,_):
+            _verify_boot_owner_review(store,view)
+            count = high(store.db)
+    else:
+        with reopen_v3_ack11_from_durable_material(**args) as (store,view):
+            _verify_boot_owner_review(store,view)
+            count = high(store.db)
+            require(count==0)
+    require(authorize()==binding and monotonic()<deadline)
+    return {"status":"verified_read_only","progress":count}
+
+
+def probe_normal_catalog_boot_recovery():
+    """Run once in the ordinary startup probe using the established V2 relay."""
+    from distrikt.app.haos_card_workspace import _authorize_haos_desktop_card_peer
+    from distrikt.app.haos_reviewed_card_sender import _run_pending_exchange
+
+    def recover(link,*,peers,credential_id,witness_key,deadline):
+        binding,authorize,deadline = _authorize_haos_desktop_card_peer(link,peers=peers,
+                                                                credential_id=credential_id,deadline=deadline)
+        return verify_normal_catalog_boot_link(link,binding=binding,authorize=authorize,deadline=deadline,
+                                                credential_id=credential_id,witness_key=witness_key)
+
+    return _run_pending_exchange(recover,deadline=monotonic()+7)
+
+
+def next_owned_catalog_settlement_step(*, binding, authorize, witness_key):
+    """Choose the single passive D23 poll from the locally committed checkpoint.
+
+    This is scheduling only. The wire settlement still independently verifies
+    historical owner review, both live roles and exact event/receipt scope.
+    """
+    import os
+    from hashlib import sha256
+    from desktop_outbox import guard_path,read_guard
+    from portal.haos_card_provision import read_card_slot
+    from portal.haos_pair_setup import DESKTOP
+
+    folder = DESKTOP/"card-journal"
+    require(authorize()==binding)
+    slot = read_card_slot(folder,role="desktop",binding=binding)
+    require(type(witness_key) is bytes and len(witness_key)==32
+            and sha256(witness_key).hexdigest()==slot["witness_key_sha256"])
+    state = read_guard(guard_path(folder/"workspace"))
+    guard = state["state"]
+    require(state["status"]=="committed" and guard["stream_sequence"]==11
+            and guard["card_offer_catalog"]["format"]=="haos-card-offer-catalog-v3-adopted")
+    files = tuple(i for i in (1,2,3) if os.path.lexists(folder/_d23_reopen_filename(i)))
+    require(files==tuple(range(1,len(files)+1)))
+    count = 0
+    if files:
+        first,_ = _read_d23_reopen_packet(folder/_d23_reopen_filename(1),witness_key)
+        prior = first["prior"]
+        count = guard["guard_revision"]-prior["guard_revision"]
+        require(count in (len(files),len(files)-1)
+                and guard["commit_watermark"]==prior["commit_watermark"]+count)
+        for step in files:
+            review,_ = _read_d23_reopen_packet(folder/_d23_reopen_filename(step),witness_key)
+            require(review["prior"]["guard_revision"]==prior["guard_revision"]+step-1
+                    and review["prior"]["commit_watermark"]==prior["commit_watermark"]+step-1)
+    require(authorize()==binding and read_guard(guard_path(folder/"workspace"))==state)
+    if count==3:
+        return None
+    return count+1
+
+
+def poll_next_owned_catalog_settlement(*, deadline):
+    """Run the one pending installation-owned receipt poll; no member mutation."""
+    from distrikt.app.haos_card_workspace import _authorize_haos_desktop_card_peer
+    from distrikt.app.haos_reviewed_card_sender import _run_pending_exchange
+
+    def poll(link,*,peers,credential_id,witness_key,deadline):
+        binding,authorize,deadline = _authorize_haos_desktop_card_peer(
+            link,peers=peers,credential_id=credential_id,deadline=deadline)
+        step = next_owned_catalog_settlement_step(binding=binding,authorize=authorize,witness_key=witness_key)
+        if step is None:
+            return None
+        return settle_owned_first_claim_link(link,binding=binding,authorize=authorize,peers=peers,
+            credential_id=credential_id,witness_key=witness_key,deadline=deadline,step=step)
+
+    return _run_pending_exchange(poll,deadline=deadline)
+
+
+def settle_owned_first_claim_link(link, *, binding, authorize, peers, credential_id, witness_key, deadline,
+                                  step=1):
+    """Settle exactly the next owned loan event; never send a member action."""
+    import json,os
+    from datetime import datetime,timezone
+    from uuid import uuid4
+    from desktop_outbox import canonical,digest,guard_path,read_guard
+    from desktop_inbox import high
+    from haos_card_offer import _read_owned_catalog_review
+    from portal.card_delivery import MAX_SYNC
+    from portal.haos_card_delivery_transport import _frame
+    from portal.haos_offer_ack_reconcile import OWNED_CATALOG_CLAIM_RECEIPT,owned_claim_poll_guard
+    from portal.haos_card_provision import read_card_slot
+    from hashlib import sha256
+    from portal.haos_pair_setup import DESKTOP
+    from portal.access_policy import uuid
+    from scripts.ltm2_fictional_pair_marker import _pointer,negotiate_congregation_card_marker
+
+    root = DESKTOP
+    folder = root/"card-journal"
+    draft = _read_owned_catalog_review(root,"catalog-issuance-local-consent-v1.json")["proposal"]
+    account = uuid(draft["candidate"]["account_id"])
+    require(draft["binding"]==vars(binding) and authorize()==binding and type(step) is int and 1<=step<=3
+            and not os.path.lexists(folder/_d23_prepared_recovery_filename(step)))
+    present = tuple(i for i in (1,2,3) if os.path.lexists(folder/_d23_reopen_filename(i)))
+    require(present in (tuple(range(1,step)),tuple(range(1,step+1))))
+    slot = read_card_slot(folder,role="desktop",binding=binding)
+    require(type(witness_key) is bytes and len(witness_key)==32
+            and sha256(witness_key).hexdigest()==slot["witness_key_sha256"])
+
+    def current():
+        guard = read_guard(guard_path(folder/"workspace"))
+        require(guard["status"]=="committed" and guard["state"]["stream_sequence"]==11
+                and guard["state"]["card_offer_catalog"]["format"]=="haos-card-offer-catalog-v3-adopted")
+        return guard["state"]
+
+    prior = current()
+    original = None
+    kind = ("digital.claim","digital.retain","digital.return")[step-1]
+    if step>1:
+        first,_ = _read_d23_reopen_packet(folder/_d23_reopen_filename(1),witness_key)
+        require(prior["guard_revision"]==first["prior"]["guard_revision"]+step-1
+                and prior["commit_watermark"]==first["prior"]["commit_watermark"]+step-1)
+    prepared_path = folder/_d23_reopen_filename(step)
+    if os.path.lexists(prepared_path):
+        original,_ = _read_d23_reopen_packet(prepared_path,witness_key)
+        require(original.get("prior")==prior)
+        events = _verified_d23_reopen_events(original,binding=binding,credential_id=credential_id,
+                                             witness_key=witness_key,slot=slot)
+        require(len(events)==step and events[-1]["event_type"]==kind
+                and events[0]["payload"]["account_id"]==account)
+    link.settimeout(deadline-monotonic())
+    link.sendall(OWNED_CATALOG_CLAIM_RECEIPT)
+    _frame(link,b"U",36,deadline,account.encode("ascii"))
+    _frame(link,b"N",1,deadline,str(step).encode("ascii"))
+    require(_frame(link,b"Y",1,deadline)==b"1")
+    marker = negotiate_congregation_card_marker("desktop",link,local_journal=current,
+                                               authorize=authorize,deadline=deadline)
+    raw = _frame(link,b"P",16384,deadline)
+    pending_portal = json.loads(raw)
+    require(canonical(pending_portal)==raw and marker._pair["portal"]==_pointer("portal",pending_portal))
+    if original is not None:
+        require(_same_portal_claim_checkpoint(original["portal_guard"],pending_portal))
+    previous = None
+    if step==1:
+        view,observed = _rehydrate_v3_ack11_wire(binding=binding,marker=marker,authorize=authorize,deadline=deadline,
+            credential_id=credential_id,witness_key=witness_key,pending_recovery_guard=pending_portal)
+        require(observed==prior)
+        with open_isolated_desktop_v3_receipt(view) as store:
+            require(high(store.db)==0 and store._desktop_outbox.verify()==prior)
+            _verify_boot_owner_review(store,view)
+            snapshot = _capture_v3_catalog(store._desktop_outbox,view,credential_id)
+    else:
+        with reopen_v3_d23_from_durable_material(binding=binding,marker=marker,authorize=authorize,deadline=deadline,
+                credential_id=credential_id,witness_key=witness_key,_pending_guard=pending_portal,
+                _committed_count=step-1) as (store,view,previous):
+            require(high(store.db)==step-1 and store._desktop_outbox.verify()==prior)
+            _verify_boot_owner_review(store,view)
+            snapshot = _capture_v3_catalog(store._desktop_outbox,view,credential_id)
+    card = json.loads(view.proof.index)["pending"]
+    body = dict(receive_after=dict(stream_id=pending_portal["state"]["portal_stream"],sequence=0),max_events=3)
+    request = canonical(dict(installation_id=binding.desktop_id,peer_id=binding.portal_id,
+                security_epoch_id=binding.epoch_id,contract_version=binding.contract_version,
+                endpoint="/v1/sync/exchange",payload_sha256=digest(body),body=body,
+                occurred_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                **{name:str(uuid4()) for name in ("request_id","operation_id","idempotency_key")}))
+    for tag,data,limit in ((b"C",uuid(card["card_id"]).encode("ascii"),36),
+            (b"G",card["generation"].to_bytes(8,"big"),8),(b"O",snapshot,MAX_SYNC),(b"Q",request,MAX_SYNC)):
+        _frame(link,tag,limit,deadline,data)
+    response = _frame(link,b"E",MAX_SYNC,deadline)
+    guard = json.loads(_frame(link,b"P",16384,deadline))
+    receipt = json.loads(_frame(link,b"R",16384,deadline))
+    marker = negotiate_congregation_card_marker("desktop",link,local_journal=current,
+                                               authorize=authorize,deadline=deadline)
+    require(owned_claim_poll_guard(pending_portal,guard) and current()==prior)
+    progress = prepare_isolated_v3_next_progress(view,prior=prior,marker=marker,portal_guard=guard,
+        authorize=authorize,deadline=deadline,account_id=account,request=request,response=response,receipt=receipt,
+        previous=previous)
+    require(len(progress.prefix)==step-1 and len(progress.events)==1
+            and json.loads(progress.events[0])["event_type"]==kind)
+    adopted,_ = import_isolated_v3_progress_evidence(progress,peers=peers,connection=link,
+        credential_id=credential_id,witness_key=witness_key,_recover_prepared=original is not None)
+    return adopted
+
+
+_FIRST_D23_PREPARED_RECOVERY = ".catalog-v3-desktop-d23-reopen-1-recovery.json"
+
+
+def _read_d23_reopen_packet(path,witness_key):
+    import hmac,json,os
+    from desktop_outbox import canonical
+    from portal.card_delivery import MAX_SYNC
+    from portal.haos_deployment import _unique
+    from portal.storage import _private
+
+    maximum = 4*MAX_SYNC+16384
+    _private(path)
+    with os.fdopen(os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),"rb") as source:
+        raw = source.read(maximum+1)
+    require(0<len(raw)<=maximum)
+    try:
+        packet = json.loads(raw,object_pairs_hook=_unique)
+    except (ValueError,UnicodeError):
+        require(False)
+    require(type(packet) is dict and set(packet)=={"body","integrity"} and canonical(packet)==raw
+            and type(packet["body"]) is dict and type(packet["integrity"]) is str
+            and hmac.compare_digest(packet["integrity"],
+                hmac.digest(witness_key,_V3_D23_REOPEN_DOMAIN+canonical(packet["body"]),"sha256").hex()))
+    return packet["body"],raw
+
+
+def _same_portal_claim_checkpoint(earlier,later):
+    old,new = earlier["state"],later["state"]
+    return (earlier["status"]==later["status"]=="committed" and new["revision"]>=old["revision"]
+            and {k:v for k,v in old.items() if k not in ("revision","commit_id")}==
+                {k:v for k,v in new.items() if k not in ("revision","commit_id")}
+            and (later==earlier if new["revision"]==old["revision"] else new["commit_id"]!=old["commit_id"]))
+
+
+def _d23_prepared_recovery_filename(step):
+    return _d23_reopen_filename(step).removesuffix(".json")+"-recovery.json"
+
+
+def _check_prepared_recovery(original,fresh,*,binding,credential_id,witness_key,slot):
+    old = _verified_d23_reopen_events(original,binding=binding,credential_id=credential_id,
+                                      witness_key=witness_key,slot=slot)
+    new = _verified_d23_reopen_events(fresh,binding=binding,credential_id=credential_id,
+                                      witness_key=witness_key,slot=slot)
+    require(1<=len(old)<=3 and old==new and tuple(item["event_type"] for item in old)==
+            ("digital.claim","digital.retain","digital.return")[:len(old)]
+            and original["prior"]==fresh["prior"] and original["request"]!=fresh["request"]
+            and _same_portal_claim_checkpoint(original["portal_guard"],fresh["portal_guard"])
+            and fresh["portal_guard"]["state"]["revision"]>original["portal_guard"]["state"]["revision"])

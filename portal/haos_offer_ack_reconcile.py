@@ -48,17 +48,38 @@ V3_CATALOG_PROGRESS = b"LTM-CARD-CATPROG--3"
 
 
 def receive_isolated_v3_catalog_progress(link,*,scope_for,registry,binding,credential_id,tls,
-                                           witness_key,authorize,deadline,opt_in):
+                                           witness_key,authorize,deadline,opt_in,owned_claim=False):
     """Send committed evidence for one exact authorized 9–11 lane, never an ACK."""
     from .haos_offer_expand import _OPT
 
     require(opt_in==_OPT and authorize()==binding)
     account = uuid(_frame(link,b"U",36,deadline).decode("ascii"))
+    step = None
+    if owned_claim:
+        wanted = _frame(link,b"N",1,deadline)
+        require(wanted in (b"1",b"2",b"3"))
+        step = int(wanted)
     scope = scope_for(account,deadline=deadline)
     initial = scope()
     require(initial.account_id==account and initial.enabled is True and initial.invitation is None)
+    if owned_claim:
+        from .haos_card_startup import _read_owned_portal_catalog_review
+        from .haos_offer_expand import owned_catalog_offer_ids
+
+        review = _read_owned_portal_catalog_review(binding,credential_id)
+        require((initial.account_id,initial.publisher_id,initial.group_id)==
+                (review["account_id"],review["publisher_id"],review["group_id"]))
+        _frame(link,b"Y",1,deadline,b"1")
     inputs = dict(registry=registry,binding=binding,credential_id=credential_id,tls=tls)
     marker,_ = _negotiate_portal_card_journal(link,deadline=deadline,**inputs)
+    if owned_claim:
+        from .haos_card_journal import _open_portal_card_snapshot
+
+        with _open_portal_card_snapshot(registry,binding) as (_,current):
+            before = current()
+            require(before["status"]=="committed" and before["state"]["watermark"]==11
+                    and _pointer("portal",before)==marker._pair["portal"])
+        _frame(link,b"P",16384,deadline,_pack(before))
     card_id = uuid(_frame(link,b"C",36,deadline).decode("ascii"))
     # The span has a single newly issued generation; bind it in the same
     # private request instead of taking a browser field or inferring it.
@@ -66,6 +87,8 @@ def receive_isolated_v3_catalog_progress(link,*,scope_for,registry,binding,crede
     require(len(generation_raw)==8)
     generation = int.from_bytes(generation_raw,"big")
     require(generation>0)
+    if owned_claim:
+        require(card_id==owned_catalog_offer_ids(review["desktop_proposal_sha256"])[0])
     snapshot = _frame(link,b"O",MAX_SYNC,deadline)
     request = _frame(link,b"Q",MAX_SYNC,deadline)
     slot = read_card_slot(registry.path.parent,role="portal",binding=binding)
@@ -73,6 +96,12 @@ def receive_isolated_v3_catalog_progress(link,*,scope_for,registry,binding,crede
     response,receipt = inbox.poll_isolated_adopted_v3_progress(request,snapshot,card_key=(card_id,generation),
         connection=link,read_live_scope=scope,deadline=deadline,opt_in=_OPT)
     guard = _read_guard(inbox.guard)
+    if owned_claim:
+        import json
+
+        events = json.loads(response)["result"]["batch"]["events"]
+        require(tuple(item["event_type"] for item in events)==("digital.claim","digital.retain","digital.return")[:step]
+                and events[0]["payload"]["account_id"]==account and owned_claim_poll_guard(before,guard))
     require(scope()==initial and authorize()==binding and guard["state"]["watermark"]==11
             and marker._pair["portal"]==_pointer("portal",guard)
             and guard["db_sha256"]==receipt["proof"]["guard_db_sha256"])
@@ -81,3 +110,15 @@ def receive_isolated_v3_catalog_progress(link,*,scope_for,registry,binding,crede
     _frame(link,b"R",16384,deadline,_pack(receipt))
     _negotiate_portal_card_journal(link,deadline=deadline,**inputs)
     require(scope()==initial and authorize()==binding)
+
+
+OWNED_CATALOG_CLAIM_RECEIPT = b"LTM-CARD-OWNCLM---1"
+
+
+def owned_claim_poll_guard(before,after):
+    """One durable poll-request receipt advances only the guard generation."""
+    old,new = before["state"],after["state"]
+    return (before["status"]==after["status"]=="committed" and new["revision"]==old["revision"]+1
+            and new["commit_id"]!=old["commit_id"]
+            and {k:v for k,v in old.items() if k not in ("revision","commit_id")}==
+                {k:v for k,v in new.items() if k not in ("revision","commit_id")})

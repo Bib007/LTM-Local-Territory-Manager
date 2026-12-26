@@ -533,7 +533,8 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
     journal = DesktopPublisherApprovals(deployment_root)
     mutex, active = Lock(), Lock()
     pending = {}
-    from haos_normal_catalog_issue import (DesktopCatalogIssueArm,bind_provisioned_catalog_issue_arm,
+    from haos_normal_catalog_issue import (DesktopCatalogIssueArm, DesktopReviewedCatalogIssueWorker,
+                                           bind_provisioned_catalog_issue_arm,
                                            catalog_publication_state,record_catalog_publication)
 
     if getattr(server,"haos_catalog_issue_arm",None) is None:
@@ -552,7 +553,104 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
         import os
         return not os.path.lexists(deployment_root/"paper-handoff.json")
 
+    setup_pending = {}
+
     def prepare(token, request):
+        if type(request) is dict and ("catalog_review" in request or "confirm_catalog_review" in request):
+            from haos_card_offer import catalog_setup_preview_for_operator
+
+            if "confirm_catalog_review" in request:
+                require(request.keys()=={"confirm_catalog_review","acknowledge_review_only"}
+                        and type(request["confirm_catalog_review"]) is str
+                        and request["acknowledge_review_only"] is True)
+                with mutex:
+                    pending_review = setup_pending.get(request["confirm_catalog_review"])
+                    require(pending_review is not None and pending_review[0]==token
+                            and monotonic()<pending_review[-1])
+                    setup_pending.pop(request["confirm_catalog_review"])
+                _,selection,old,actor,_ = pending_review
+
+                checked_review = []
+
+                def confirm(fresh,current_actor):
+                    require(current_actor==actor and fresh.candidate==old.candidate
+                            and fresh.proposal==old.proposal and fresh.fingerprint==old.fingerprint)
+                    proposal = json.loads(fresh.proposal)
+                    _write_card_sidecar(deployment_root,"catalog-issuance-local-consent-v1.json",
+                        dict(kind="haos-desktop-catalog-local-consent-v1",role="desktop",
+                             phase="local-review-only",operator_id=actor,proposal=proposal))
+                    checked_review.append(fresh)
+
+                result = catalog_setup_preview_for_operator(server,journal,token,selection,_capture=confirm)
+                if not getattr(server,"haos_catalog_owner_paired_admin",False):
+                    return dict(status="desktop_review_recorded",proposal_sha256=result["proposal_sha256"])
+                from portal.haos_peer_transport import confirm_paired_catalog_owner
+                from haos_publisher_selection import _available_portal_lock
+
+                def check():
+                    with accounts.authorized_session(token) as user, store.lock:
+                        require(user["id"]==actor and not user["desk_only"]
+                                and set(_CARD_PLAN_RIGHTS)<=user["permissions"]
+                                and store.revision==old.candidate.workspace_revision
+                                and not _paper_fence(deployment_root,old.candidate.card_id))
+                        return True
+
+                with _available_portal_lock(server.portal_probe_lock):
+                    check()
+                    paired = confirm_paired_catalog_owner(json.loads(old.proposal),revalidate=check)
+                require(paired==dict(status="recorded",proposal_sha256=result["proposal_sha256"]))
+                if catalog_followup_opt_in:
+                    from haos_card_offer import adopt_normal_catalog_setup_review
+
+                    adopt_normal_catalog_setup_review(server,journal,token,selection=selection,
+                                                     preview=checked_review[0],actor=actor)
+                return dict(status="paired_review_recorded",proposal_sha256=result["proposal_sha256"])
+
+            if "prepare_local_review" not in request:
+                return catalog_setup_preview_for_operator(server,journal,token,request)
+            require(request.keys()=={"card_id","publisher_id","catalog_review","prepare_local_review"}
+                    and request["prepare_local_review"] is True and request["catalog_review"] is True)
+            selection = dict(request)
+            del selection["prepare_local_review"]
+            captured = []
+            result = catalog_setup_preview_for_operator(server,journal,token,selection,
+                _capture=lambda preview,actor:captured.append((preview,actor)))
+            with mutex:
+                now = monotonic()
+                for stale in [k for k,item in setup_pending.items() if item[-1]<=now]:
+                    setup_pending.pop(stale)
+                require(len(setup_pending)<16)
+                review_token = token_urlsafe(24)
+                preview,actor = captured[0]
+                setup_pending[review_token]=(token,selection,preview,actor,now+60)
+            return dict(result,review_confirmation=review_token)
+        if type(request) is dict and "catalog_owned_reviewed_issue" in request:
+            from haos_card_offer import ReviewedCatalogSelection
+
+            require(request.keys()=={"card_id","publisher_id","catalog_owned_reviewed_issue"}
+                    and request["catalog_owned_reviewed_issue"] is True)
+            worker = getattr(server,"haos_reviewed_catalog_issue_worker",None)
+            require(type(worker) is DesktopReviewedCatalogIssueWorker and worker.server is server
+                    and worker.root==deployment_root and active.acquire(blocking=False))
+            try:
+                reviewed = worker.run(token,card_id=request["card_id"],publisher_id=request["publisher_id"])
+            finally:
+                active.release()
+            require(type(reviewed) is ReviewedCatalogSelection and reviewed.candidate.card_id==request["card_id"])
+            with store.lock:
+                require(reviewed.candidate.workspace_revision==store.revision
+                        and not _paper_fence(deployment_root,reviewed.candidate.card_id))
+                card = store.require("cards",reviewed.candidate.card_id)
+                group = store.require("publishers",request["publisher_id"])["group"]
+            with mutex:
+                now = monotonic()
+                for stale in [key for key,value in pending.items() if value[-1]<=now]:
+                    pending.pop(stale)
+                require(len(pending)<16)
+                permit = token_urlsafe(24)
+                pending[permit]=(token,request["publisher_id"],reviewed.candidate,None,None,(worker,reviewed),now+30)
+            return dict(confirmation=permit,card=str(card["number"]),group=group)
+
         require(type(request) is dict and request.keys() in (
             {"card_id","publisher_id"},{"card_id","publisher_id","second_publisher_id"},
             {"card_id","publisher_id","catalog_followup"},{"card_id","publisher_id","catalog_expansion"}))
@@ -639,6 +737,17 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
         require(active.acquire(blocking=False))
         phase = "availability"
         try:
+            if type(preview) is tuple:
+                worker,reviewed = preview
+                phase = "owned-reviewed-issue"
+                require(type(worker) is DesktopReviewedCatalogIssueWorker
+                        and worker is getattr(server,"haos_reviewed_catalog_issue_worker",None)
+                        and worker.server is server and worker.root==deployment_root)
+                delivered = worker.run(token,card_id=target.card_id,publisher_id=publisher_id,
+                                       selected=reviewed,paper_removed=True)
+                require(delivered=={"status":"desktop-adopted","acknowledged":11})
+                record_catalog_publication(deployment_root,target.card_id)
+                return {"status":"received"}
             if preview is not None:
                 from haos_normal_catalog_issue import issue_provisioned_v3_catalog
 
@@ -706,4 +815,10 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
     server.haos_card_offer_preview,server.haos_card_offer_issue = prepare,send
     server.haos_card_offer_available = available
     server.haos_catalog_issue_available = lambda:catalog_ready() is not None
+    if catalog_followup_opt_in:
+        server.haos_catalog_owner_paired_admin = True
+        from haos_card_offer import probe_normal_catalog_setup_preview
+
+        server.haos_catalog_setup_review_probe = lambda token,**picked: probe_normal_catalog_setup_preview(
+            server,journal,token,**picked)
     store._haos_catalog_publication_state = lambda card_id:catalog_publication_state(deployment_root,card_id)

@@ -153,6 +153,10 @@ class ProfileRuntime:
                         {'settings.manage','users.manage','roles.manage','cards.view','loans.view','loans.issue'}
                         <= set(user['permissions']) and catalog()):
                     setup['can_issue_catalog_followup']=True
+                if (callable(getattr(self.server,'haos_catalog_setup_review_probe',None)) and
+                        {'settings.manage','users.manage','roles.manage','cards.view','loans.view','loans.issue'}
+                        <= set(user['permissions'])):
+                    setup['can_review_catalog_setup']=True
             plan = self.server.haos_card_plan_ids
             if (setup and setup['state']=='setup' and callable(plan)
                     and setup.get('origin') == 'https://betaportal.localterritorymanager.com'

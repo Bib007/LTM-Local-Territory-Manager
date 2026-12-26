@@ -475,7 +475,8 @@ def _check_shared_login_shell(page, *, unlinked=False):
 def run_shared_browser_journey(first_context, second_context, *, private_response,
                                first_invitation, invite_second, card_number, issue, restart, receipt,
                                issue_followup=None, followup_number=None,
-                               issue_expansion=None, expansion_number=None, expansion_receipt=None):
+                               issue_expansion=None, expansion_number=None, expansion_receipt=None,
+                               restart_owned_expansion=False):
     """Two independent normal invite/passkey sessions use the exact same shared offer."""
     if (first_context is second_context or not callable(invite_second)
             or not fullmatch(r"TEST-[A-Z0-9-]{1,32}", card_number)):
@@ -598,6 +599,9 @@ def run_shared_browser_journey(first_context, second_context, *, private_respons
             phase = "catalog-member-v3-ack11"
             if issue_expansion() != {"status":"received"}:
                 raise ValueError("Desktop did not confirm the third catalog offer")
+            if restart_owned_expansion:
+                phase = "catalog-member-v3-cold-ack11"
+                restart()
             phase = "catalog-member-v3-three-available"
             second.get_by_role("button",name="Available cards",exact=True).click()
             second.locator("[data-available-load]").click()

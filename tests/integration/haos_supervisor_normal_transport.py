@@ -825,7 +825,7 @@ else:
                "catalog-offline-no-paper-loan")
         print(json.dumps({"catalog_paper_fences":True}))
         raise SystemExit(0)
-    expect(action in ("issue","issue-shared","issue-catalog","issue-expansion"),"normal-test-issue")
+    expect(action in ("issue","issue-shared","issue-catalog","issue-expansion","issue-owned-expansion"),"normal-test-issue")
     card=packet["card"]
     selection={"card_id":card,"publisher_id":packet["publisher"]}
     if action=="issue-shared":
@@ -845,13 +845,24 @@ else:
     if action=="issue-expansion":
         call("/api/portal/card-plan",{"card_id":card,"planned":True})
         selection["catalog_expansion"]=True
+    if action=="issue-owned-expansion":
+        call("/api/portal/card-plan",{"card_id":card,"planned":True})
+        stage("v3-owned-review")
+        review=call("/api/portal/card-preview",dict(selection,catalog_review=True,prepare_local_review=True))
+        expect(review.get("status")=="review_only" and "confirmation" not in review,
+               "owned-expansion-review-only")
+        recorded=call("/api/portal/card-preview",{
+            "confirm_catalog_review":review["review_confirmation"],"acknowledge_review_only":True})
+        expect(recorded.get("status")=="paired_review_recorded"
+               and recorded.get("proposal_sha256")==review["proposal_sha256"],"owned-expansion-reviewed")
+        selection["catalog_owned_reviewed_issue"]=True
     if action=="issue-catalog":stage("catalog-preview")
-    if action=="issue-expansion":stage("v3-preview")
+    if action in ("issue-expansion","issue-owned-expansion"):stage("v3-preview")
     confirmation=call("/api/portal/card-preview",selection)
-    if action in ("issue-shared","issue-catalog","issue-expansion"):
+    if action in ("issue-shared","issue-catalog","issue-expansion","issue-owned-expansion"):
         expect(confirmation.get("group")=="TEST-NORD","shared-operator-reviewed-group")
     if action=="issue-catalog":stage("catalog-paper-confirm-and-issue")
-    if action=="issue-expansion":stage("v3-paper-confirm-and-issue")
+    if action in ("issue-expansion","issue-owned-expansion"):stage("v3-paper-confirm-and-issue")
     result=call("/api/portal/card-issue",{"confirmation":confirmation["confirmation"],"paper_removed":True})
     if result != {"status":"received"}:
         state=result.get("status")
@@ -1337,7 +1348,8 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
             next_card.update(created)
             return run_desktop("issue-catalog",card=next_card["card"])
 
-        expansion = catalog and os.environ.get("LTM_CI_CATALOG_V3")=="1"
+        owned_expansion = catalog and os.environ.get("LTM_CI_CATALOG_V3_OWNED")=="1"
+        expansion = owned_expansion or catalog and os.environ.get("LTM_CI_CATALOG_V3")=="1"
         third = {}
         third_number = "TEST-HAOS-CATALOG-03"
 
@@ -1346,7 +1358,7 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
             if set(created)!={"card"}:
                 raise ValueError("Unexpected third fictional card result")
             third.update(created)
-            return run_desktop("issue-expansion",card=third["card"])
+            return run_desktop("issue-owned-expansion" if owned_expansion else "issue-expansion",card=third["card"])
 
         def expansion_receipt(*,sequence):
             # This dedicated scenario has one exact supported V3 loan lane;
@@ -1355,7 +1367,8 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
             until = monotonic()+20
             while monotonic()<until:
                 log = transport.run("docker","logs","--tail","150",transport.app(DESK),timeout=8,check=False)
-                events = re.findall(rb"(?m)^LTM-V3-CI-DESKTOP-ADOPTED ([1-3])\r?$",log.stdout+b"\n"+log.stderr)
+                prefix = b"LTM-V3-OWNED-DESKTOP-ADOPTED" if owned_expansion else b"LTM-V3-CI-DESKTOP-ADOPTED"
+                events = re.findall(rb"(?m)^"+prefix+rb" ([1-3])\r?$",log.stdout+b"\n"+log.stderr)
                 if events==[str(i).encode() for i in range(1,sequence+1)]:
                     return
                 if events and int(events[-1])>=sequence:
@@ -1371,7 +1384,8 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
             issue_followup=issue_catalog_followup if catalog else None,followup_number=next_number if catalog else None,
             issue_expansion=issue_catalog_expansion if expansion else None,
             expansion_number=third_number if expansion else None,
-            expansion_receipt=expansion_receipt if expansion else None)
+            expansion_receipt=expansion_receipt if expansion else None,
+            restart_owned_expansion=owned_expansion)
         transport.checkpoint="paper-without-portal"
         transport.run("ha","apps","stop","local_"+SLUGS[PORT],timeout=150)
         if run_desktop("paper-offline")!={"paper_without_portal":True}:
@@ -1605,7 +1619,7 @@ def main():
         print("Installed F32 reset rejected the old fictional passkey and code, registered a new key and preserved Desktop paper records.")
         return
     if catalog:
-        expansion = os.environ.get("LTM_CI_CATALOG_V3")=="1"
+        expansion = any(os.environ.get(name)=="1" for name in ("LTM_CI_CATALOG_V3","LTM_CI_CATALOG_V3_OWNED"))
         transport.checkpoint = "normal-catalog-result-v3" if expansion else "normal-catalog-result-v2"
         try:
             _require_catalog_result(result,expansion=expansion)
