@@ -135,8 +135,10 @@ def local_mount(path):
     return ident
 
 
-def verify_sqlite(db, root):
-    require(not db.in_transaction)
+def verify_sqlite(db, root, *, read_snapshot=False):
+    require(type(read_snapshot) is bool and
+            (db.in_transaction and db.execute("PRAGMA query_only").fetchone()[0]==1
+             if read_snapshot else not db.in_transaction))
     root = Path(root).resolve()
     devices = set()
     mounts = set()
@@ -364,7 +366,11 @@ def _delivery_ack(current,ack,last):
     checked_uuid(ack["commit_id"])
 
 
-def verify_delivery(db,current):
+def verify_delivery(db,current,*,pending_v3=None):
+    if "catalog_span_index_sha256" in current or pending_v3 is not None:
+        from haos_normal_catalog_issue import _verify_desktop_v3_stored_spans
+
+        return _verify_desktop_v3_stored_spans(db,current,pending_v3)
     if not has_delivery(db):
         return
     stream,_ = delivery_config(db)
@@ -469,13 +475,20 @@ def rows(db, table):
     return [list(row) for row in db.execute("SELECT * FROM " + table + " ORDER BY 1")]
 
 
-def registry_hash(db):
+def registry_hash(db, *, exclude_last_receipt_commit=None):
     names = ("d20_cards","d20_objects","d20_accounts","d20_commits")
     if has_delivery(db):
         names += ("d21_config","d21_delivery")
     if has_inbox(db):
         names += ("d23_inbox",)
     values = [rows(db,"main."+name) for name in names]
+    if exclude_last_receipt_commit is not None:
+        mark,commit_id,receipt = exclude_last_receipt_commit
+        require(has_delivery(db) and values[3] and values[5]
+                and tuple(values[3][-1][:2])==(mark,commit_id)
+                and tuple(values[5][-1])==receipt and receipt[0:2]==(11,9))
+        values[3] = values[3][:-1]
+        values[5] = values[5][:-1]
     if targeted_enabled(db):
         values.append(["targeted-reservations-1", *[
             [first, last, card, generation, hashlib.sha256(raw).hexdigest()]
@@ -569,7 +582,7 @@ def _targeted_tail_hash(db):
         ORDER BY first_sequence DESC LIMIT 1""").fetchone()
     return hashlib.sha256(row[0]).hexdigest() if row is not None else "0"*64
 
-def state(db):
+def state(db,*,pending_v3=None):
     rows = db.execute("SELECT body FROM main.d20_state WHERE singleton=1").fetchall()
     require(len(rows) == 1)
     result = json.loads(rows[0][0])
@@ -580,7 +593,13 @@ def state(db):
     if targeted_enabled(db):
         fields.add("targeted_tail_sha256")
         require(result.get("targeted_tail_sha256") == _targeted_tail_hash(db))
-    if "card_offer_catalog" in result:
+    if "catalog_span_index_sha256" in result or pending_v3 is not None:
+        from haos_normal_catalog_issue import _verify_desktop_v3_stored_spans
+
+        fields.update(("catalog_span_index_sha256","card_offer_catalog"))
+        require(set(result)==fields and targeted_enabled(db) and has_delivery(db))
+        _verify_desktop_v3_stored_spans(db,result,pending_v3)
+    elif "card_offer_catalog" in result:
         from haos_offer_catalog_state import STATE_FIELD, state_value
 
         require(targeted_enabled(db) and has_delivery(db) and result["contract_version"] == "2.0.0"
@@ -629,10 +648,13 @@ class DesktopOutbox:
     No send/read-for-send function is provided. D19 remains unconditionally
     quarantined. No ownership transition or recovery operation is provided.
     """
-    def __init__(self, store, contracts, *, fixture_marker=None):
+    def __init__(self, store, contracts, *, fixture_marker=None, isolated_v3_receipt=None, isolated_v3_progress=None):
         self.contracts = Contracts(contracts)
         require(fixture_marker is None or (self.contracts.version == "2.0.0" and callable(fixture_marker)))
         self._fixture_marker = fixture_marker
+        require(isolated_v3_receipt is None or isolated_v3_progress is None)
+        self._isolated_v3_receipt = isolated_v3_receipt
+        self._isolated_v3_progress = isolated_v3_progress
         self.db = store.db
         self.lock = store.lock
         self.root = Path(store.root)
@@ -722,13 +744,23 @@ class DesktopOutbox:
         verify_sqlite(self.db, self.root)
         observed = external_snapshot(self.db)
         require(self.external is None or self.external == observed)
-        current = state(self.db)
+        if self._isolated_v3_progress is not None:
+            from haos_normal_catalog_issue import _verify_v3_progress_store
+
+            current = _verify_v3_progress_store(self,self._isolated_v3_progress)
+        elif self._isolated_v3_receipt is None:
+            current = state(self.db)
+        else:
+            from haos_normal_catalog_issue import _verify_v3_receipt_store
+
+            current = _verify_v3_receipt_store(self,self._isolated_v3_receipt)
         require(read_guard(self.path) == {"status": "committed", "state": current})
         require(current["registry_sha256"] == registry_hash(self.db))
         require(current["journal_head_sha256"] == journal_head(self.db, current, self.contracts))
         require(current["domain_sha256"] == domain_hash(self.db))
         verify_bindings(self.db)
-        verify_delivery(self.db,current)
+        if self._isolated_v3_receipt is self._isolated_v3_progress is None:
+            verify_delivery(self.db,current)
         if has_inbox(self.db):
             from desktop_inbox import verify_inbox
             verify_inbox(self.db,current,self.contracts)
@@ -853,8 +885,12 @@ class DesktopOutbox:
                     if not ticket.finished:
                         if not ticket.attempted:
                             try:
-                                require(ticket.phase == "rolled_back" and not self.db.in_transaction
-                                        and state(self.db) == previous)
+                                require(ticket.phase == "rolled_back" and not self.db.in_transaction)
+                                if self._isolated_v3_receipt is self._isolated_v3_progress is None:
+                                    require(state(self.db)==previous)
+                                else:
+                                    require(self.db.execute("SELECT body FROM main.d20_state WHERE singleton=1").fetchone()[0]
+                                            ==canonical(previous).decode())
                                 require(registry_hash(self.db) == previous["registry_sha256"])
                                 require(domain_hash(self.db) == previous["domain_sha256"])
                                 require(journal_head(self.db, previous, self.contracts) == previous["journal_head_sha256"])
@@ -1199,6 +1235,9 @@ class _Ticket:
         self.followup_card_member = False
         self.held_haos_card = None
         self.fixture_followup_card = False
+        self.isolated_v3 = None
+        self.isolated_v3_adopt = None
+        self.isolated_v3_progress = None
         self.catalog_readonly_migration = None
         self.external_ids = {}
         self.global_change = False
@@ -1264,8 +1303,19 @@ class _Ticket:
                 indexes[module][ident] = before
         prior = [[table[key] for key in sorted(table)] for table in indexes.values()] + images
         require(digest(prior) == self.previous["domain_sha256"])
-        require(state(self.db) == self.previous
-                and registry_hash(self.db) == self.previous["registry_sha256"]
+        if self.owner._isolated_v3_progress is not None:
+            from haos_normal_catalog_issue import _verify_v3_d23_ticket
+
+            _verify_v3_d23_ticket(self)
+            require(self.db.execute("SELECT body FROM main.d20_state WHERE singleton=1").fetchone()[0]
+                    ==canonical(self.previous).decode())
+        elif self.owner._isolated_v3_receipt is None:
+            require(state(self.db)==self.previous)
+        else:
+            require(self.isolated_v3_adopt is self.owner._isolated_v3_receipt and not self.changes
+                    and self.db.execute("SELECT body FROM main.d20_state WHERE singleton=1").fetchone()[0]
+                        ==canonical(self.previous).decode())
+        require(registry_hash(self.db) == self.previous["registry_sha256"]
                 and journal_head(self.db, self.previous, self.owner.contracts)
                     == self.previous["journal_head_sha256"])
         for ident in self.retained:
@@ -1305,6 +1355,11 @@ class _Ticket:
         self.attempted = True
 
     def _persist(self, current):
+        if self.isolated_v3_adopt is not None:
+            from haos_normal_catalog_issue import _persist_isolated_v3_receipt
+
+            _persist_isolated_v3_receipt(self,current)
+            return
         changed = {key: pair for key, pair in self.changes.items() if pair[0] != pair[1]}
         account = self.first_card_account
         catalog_migration = self.catalog_readonly_migration
@@ -1438,7 +1493,11 @@ class _Ticket:
             self.db.execute("""UPDATE main.d20_cards SET projection_revision=?,
                 projected_loan_id=NULL,projected_account_id=NULL WHERE local_id=?""",
                 (projection+1, local_id))
-        if self.assignment is not None:
+        if self.isolated_v3 is not None:
+            from haos_normal_catalog_issue import _persist_isolated_desktop_v3_assignment
+
+            _persist_isolated_desktop_v3_assignment(self,current,changed)
+        elif self.assignment is not None:
             require(not changed and not self.retained)
             self._persist_assignment(current)
         command_changed = False
@@ -1479,14 +1538,25 @@ class _Ticket:
                        registry_sha256=registry_hash(self.db), domain_sha256=domain_hash(self.db))
         if targeted_enabled(self.db):
             current["targeted_tail_sha256"] = _targeted_tail_hash(self.db)
-        if "card_offer_catalog" in current:
+        if self.isolated_v3 is self.isolated_v3_progress is None and "card_offer_catalog" in current:
             from haos_offer_catalog_state import STATE_FIELD, state_value
 
             current[STATE_FIELD] = state_value(self.db,current)
         self.db.execute("UPDATE main.d20_state SET body=? WHERE singleton=1",
                         (canonical(current).decode(),))
         verify_bindings(self.db)
-        verify_delivery(self.db,current)
+        if self.isolated_v3_progress is not None:
+            from haos_normal_catalog_issue import _verify_v3_progress_snapshot
+
+            _verify_v3_progress_snapshot(self.db,current,self.isolated_v3_progress)
+        elif self.isolated_v3 is None:
+            verify_delivery(self.db,current)
+        else:
+            from haos_normal_catalog_issue import _validate_desktop_v3_draft
+
+            proof,marker,authorize,lease,deadline = self.isolated_v3
+            _validate_desktop_v3_draft(self,current,proof=proof,marker=marker,authorize=authorize,
+                                      recheck_local=lease,deadline=deadline)
         if has_inbox(self.db):
             from desktop_inbox import verify_inbox
             verify_inbox(self.db,current,self.owner.contracts)
@@ -1638,8 +1708,18 @@ class _Ticket:
                 require(any(e["event_type"] == "reservation.release" and
                             e["payload"]["generation"] == previous for e in history))
             generation = previous+1
+            handover = new_uuid()
+            if self.isolated_v3 is not None:
+                proposed = json.loads(self.isolated_v3[0].index)["pending"]
+                from haos_normal_catalog_issue import _LOCAL_PREPARED_V3
+                from portal.haos_offer_cutover import _bytes
+
+                prepared = json.loads(_bytes(self.owner.root.parent/_LOCAL_PREPARED_V3))
+                require((card,generation)==(proposed["card_id"],proposed["generation"])
+                        and prepared["local_card"]==local_id and prepared["remote_card"]==card)
+                handover = checked_uuid(prepared["handover_id"])
             freeze = dict(card_id=card,generation=generation,card_revision=revision,
-                          handover_id=new_uuid(),paper_removed=True)
+                          handover_id=handover,paper_removed=True)
             self.db.execute("""UPDATE main.d20_cards SET ownership='reserved',
                 projection_revision=? WHERE local_id=?""",(projection+1,local_id))
             self._append_event(current,"reservation.freeze",freeze)
@@ -1715,6 +1795,21 @@ class _Ticket:
         current["journal_head_sha256"] = digest([current["journal_head_sha256"], event])
 
     def after_commit(self):
+        if self.isolated_v3_progress is not None:
+            from haos_normal_catalog_issue import _finish_v3_d23_ticket
+
+            _finish_v3_d23_ticket(self)
+            return
+        if self.isolated_v3_adopt is not None:
+            from haos_normal_catalog_issue import _finish_isolated_v3_receipt
+
+            _finish_isolated_v3_receipt(self)
+            return
+        if self.isolated_v3 is not None:
+            from haos_normal_catalog_issue import _finish_isolated_desktop_v3
+
+            _finish_isolated_desktop_v3(self)
+            return
         require(self.phase == "db_committed" and self.attempted and not self.denied
                 and not self.db.in_transaction and state(self.db) == self.next)
         require(registry_hash(self.db) == self.next["registry_sha256"])

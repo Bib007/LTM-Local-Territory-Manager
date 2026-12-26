@@ -464,7 +464,10 @@ def serve_portal_pairing(options,state,*,open_owned_accounts=None,open_owned_ori
                         followup = catalog_followup_requested(options,paired_fictional=(
                             os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE")=="1" and runtime is not None))
                         state.card_startup = lifetime.enter_context(serve_portal_card_startup(
-                            runtime=runtime,catalog_followup_opt_in=followup))
+                            runtime=runtime,catalog_followup_opt_in=followup,
+                            catalog_v3_rehearsal=(followup and
+                                os.environ.get("LTM_CATALOG_SUPERVISOR_REHEARSAL")=="1" and
+                                os.environ.get("LTM_CATALOG_V3_SUPERVISOR_REHEARSAL")=="1")))
                     except (ValueError, OSError, TypeError, RuntimeError, SQLiteError):
                         state.card_startup = "unverified"
                 stopped.wait()

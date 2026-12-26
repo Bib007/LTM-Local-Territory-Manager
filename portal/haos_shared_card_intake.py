@@ -22,6 +22,9 @@ class SharedCardIntake(_CongregationIntake):
         self._fixture_progress = ContextVar("ltm_private_shared_catalog_progress", default=None)
         self._ack_catalog_poll = ContextVar("ltm_private_ack_catalog_poll",default=None)
         self._fixture_partner = ContextVar("ltm_private_shared_catalog_partner", default=None)
+        self._isolated_v3_pending = ContextVar("ltm_private_isolated_v3_pending", default=None)
+        self._isolated_v3_member_card = ContextVar("ltm_private_isolated_v3_member_card", default=None)
+        self._isolated_v3_progress = ContextVar("ltm_private_isolated_v3_progress", default=None)
         self._shared_context = ContextVar("ltm_private_shared_group_offer", default=None)
         super().__init__(marker=marker,trusted_recipient=lambda *_: None,**kwargs)
 
@@ -68,6 +71,283 @@ class SharedCardIntake(_CongregationIntake):
                 return response,receipt
         finally:
             self._shared_context.reset(token)
+
+    def receive_isolated_v3_pending(self, request, offer, snapshot, prepared, prior_offers, *,
+            authorization_event, desktop_successor, connection, read_live_scope, deadline, opt_in):
+        """Adopt one exact prepared 9–11 into the private Portal journal only."""
+        from .haos_offer_expand import _OPT,verify_portal_catalog_expansion_predecessor
+        from .haos_card_provision import read_card_slot
+        from .haos_shared_card_source import isolated_v3_pending_source
+        from .haos_shared_reservation import decode_shared_group_offer
+        from scripts.ltm2_fictional_pair_marker import _pointer
+
+        require(opt_in==_OPT and self._fixture_followup and not self._allow_browser_return
+                and self._shared_context.get() is None and self._isolated_v3_pending.get() is None
+                and callable(read_live_scope) and monotonic()<deadline)
+        group,_ = decode_shared_group_offer(offer,card_pair=self.binding)
+        marker = self._shared_marker
+        predecessor = verify_portal_catalog_expansion_predecessor(prepared,prior_offers,group,
+            authorization_event=authorization_event,registry=self.registry,binding=self.binding,
+            credential_id=self.credential_id,tls=self._tls,connection=connection,
+            marker=marker,read_live_scope=read_live_scope,deadline=deadline,opt_in=opt_in,
+            desktop_successor=desktop_successor)
+        original = read_live_scope()
+        source = isolated_v3_pending_source(snapshot,offer,snapshot_state=desktop_successor,prepared=prepared,
+            prior_offers=prior_offers,authorization_event=authorization_event,registry=self.registry,binding=self.binding,
+            credential_id=self.credential_id,slot=read_card_slot(self.path.parent,role="portal",binding=self.binding),
+            scope=original)
+        old_groups = tuple(decode_shared_group_offer(raw,card_pair=self.binding)[0] for raw in prior_offers)
+
+        def check():
+            require(read_live_scope()==original and monotonic()<deadline
+                    and marker._pair["desktop"]==_pointer("desktop",desktop_successor))
+            # D21 performs the transport check on its existing SQL lock,
+            # not through a second registry transaction inside this callback.
+            source.audience_under_witness(marker)
+            return source.check()
+
+        saved = []
+        token = self._isolated_v3_pending.set((predecessor,old_groups,saved))
+        shared = self._shared_context.set((source,check))
+        try:
+            with marker.desktop_offer(desktop_successor):
+                check()
+                response = self.receive(request,endpoint="/v1/sync/exchange",connection=connection,source=source)
+                check()
+                receipt = self._committed_receipt(request,response,connection=connection,offer=offer)
+                require(receipt["proof"]["ack"]["contiguous_sequence"]==11)
+                return response,receipt
+        finally:
+            self._shared_context.reset(shared)
+            self._isolated_v3_pending.reset(token)
+
+    @staticmethod
+    def _isolated_v3_preserved_rows(db, groups):
+        ids = tuple(group.card_id for group in groups)
+        require(len(ids)==2)
+        return tuple(tuple(db.execute(statement,args)) for statement,args in (
+            ("SELECT * FROM d21_batches WHERE last_sequence<=8 ORDER BY first_sequence",()),
+            ("SELECT * FROM d21_inbox WHERE sequence<=8 ORDER BY sequence",()),
+            ("SELECT * FROM c64_shared_groups WHERE card_id IN (?,?) ORDER BY card_id,generation",ids),
+            ("SELECT * FROM c64_reservations WHERE card_id IN (?,?) ORDER BY card_id,generation",ids),
+            ("SELECT * FROM c16_projections WHERE card_id IN (?,?) ORDER BY card_id",ids),
+            ("SELECT * FROM c64_loans WHERE card_id IN (?,?) ORDER BY card_id,generation,loan_id",ids),
+            ("SELECT * FROM c64_outbox ORDER BY event_id",()),
+        ))
+
+    def read_isolated_adopted_v3_catalog(self, raw, *, connection, session, evidence,
+                                           read_live_scope, deadline, opt_in, inventory=False,
+                                           member_reauthorize=None, member_intent_only=False):
+        """Isolated protected collection; writes require the original authorization callback."""
+        from types import SimpleNamespace
+        from .card_delivery import ProtectedCardDelivery
+        from .reservations import Reservations
+        from .access_policy import emergency_stopped
+        from .content_transport import ProtectedResult
+        from .haos_card_activation import _authorize_portal
+        from .haos_card_journal import _open_portal_card_snapshot
+        from .haos_card_provision import read_card_slot
+        from .haos_offer_expand import _OPT
+        from .haos_reviewed_browser_read import _ReviewedBrowserRead
+        from .haos_shared_card_source import isolated_adopted_v3_source
+        from scripts.ltm2_fictional_pair_marker import _pointer
+
+        actions = {"cards.claim","loans.retain","loans.return"}
+        write = evidence.operation in actions
+        require(opt_in==_OPT and self._fixture_followup and type(inventory) is bool
+                and type(member_intent_only) is bool
+                and (not member_intent_only or write and member_reauthorize is None)
+                and (write and self._allow_browser_return and (callable(member_reauthorize) or member_intent_only) and not inventory
+                     or not write and evidence.operation in ("cards.available","cards.mine") and evidence.body==b"{}"
+                     and member_reauthorize is None and (not inventory or evidence.operation=="cards.available"))
+                and self._isolated_v3_member_card.get() is None
+                and callable(read_live_scope) and monotonic()<deadline)
+        initial = read_live_scope()
+        marker = self._shared_marker
+        source = isolated_adopted_v3_source(raw,marker=marker,registry=self.registry,binding=self.binding,
+            credential_id=self.credential_id,slot=read_card_slot(self.path.parent,role="portal",binding=self.binding),
+            scope=initial)
+        auth = source.actor_event
+        member = auth["payload"]
+
+        def local_scope(payload):
+            require(payload==member and read_live_scope()==initial and monotonic()<deadline)
+            return source.check()
+
+        with _open_portal_card_snapshot(self.registry,self.binding) as (db,current):
+            observed = current()
+            require(observed["status"]=="committed" and
+                    observed["state"]["watermark"]==source.snapshot["state"]["card_offer_catalog"]["watermark"]
+                    and marker._pair["portal"]==_pointer("portal",observed) and not emergency_stopped(db))
+            _authorize_portal(db,connection,tls=self._tls,registry=self.registry,binding=self.binding,
+                              credential_id=self.credential_id)
+            for entry,group,batch,commit_id,_ in source._isolated_catalog_index.values():
+                row = db.execute("SELECT batch_sha256,commit_id FROM d21_batches WHERE first_sequence=? AND last_sequence=?",
+                                 (entry.first_sequence,entry.last_sequence)).fetchone()
+                require(row==(_digest(batch),commit_id) and self._stored_group(db,group)==(group.group_id,))
+                for event in batch["events"]:
+                    require(self._desktop_receipt(db,event["stream_sequence"])==
+                            (event["event_id"],_digest(event),commit_id))
+            auth_row = self._desktop_receipt(db,auth["stream_sequence"])
+            require(auth_row is not None and auth_row[:2]==(auth["event_id"],_digest(auth)))
+            require(db.execute("""SELECT a.publisher_id,a.auth_revision,a.enabled,m.role,m.group_id,
+                m.state,m.local_deny,p.group_id FROM accounts a JOIN account_authorization m USING(account_id)
+                JOIN publishers p ON p.publisher_id=a.publisher_id WHERE a.account_id=?""",
+                (initial.account_id,)).fetchone()==(initial.publisher_id,member["auth_revision"],1,"publisher",
+                                                   initial.group_id,"active",0,initial.group_id))
+            catalog_rows = []
+            if inventory:
+                for entry,group,batch,_,_ in source._isolated_catalog_visible.values():
+                    held = db.execute("""SELECT state FROM c64_reservations WHERE card_id=? AND generation=?""",
+                        (entry.card_id,entry.generation)).fetchone()
+                    require(held is not None)
+                    catalog_rows.append(dict(card_id=entry.card_id,generation=entry.generation,
+                        number=batch["events"][1]["payload"]["card"]["base"]["number"],state=held[0]))
+            require(marker.participant("portal")("verify",None,observed) is True and current()==observed)
+            local_scope(member)
+
+        source._reviewed_live_access = local_scope
+        if write:
+            if evidence.operation=="cards.claim":
+                fields = Reservations._claim_body(evidence.body)
+            elif evidence.operation=="loans.retain":
+                _,fields = ProtectedCardDelivery._retain_body(evidence.body,physical=False)
+            else:
+                _,fields,_ = ProtectedCardDelivery._return_body(evidence.body)
+            card_key = (fields["card_id"],fields["generation"])
+            selected = source._isolated_catalog_visible.get(card_key)
+            require(selected is not None)
+            _,group,batch,_,audience = selected
+            require((fields["card_revision"],fields["projection_revision"])==
+                    (group.card_revision,group.projection_revision))
+            source.group,source.batch,source._raw_audience = group,batch,audience
+            target = SimpleNamespace(card_id=group.card_id,generation=group.generation,
+                card_revision=group.card_revision,projection_revision=group.projection_revision,
+                authorization_revision=member["auth_revision"])
+            reader = _ReviewedBrowserRead(inbox=self,source=source,target=target,connection=connection,
+                read_scope=read_live_scope,deadline=deadline,initial=initial,front=batch["events"][1]["payload"]["card"])
+            if member_intent_only:
+                return reader._claim_or_return(session,evidence)
+            token = self._isolated_v3_member_card.set(card_key)
+            try:
+                return reader._apply_committed_browser_action(session,evidence,reauthorize=member_reauthorize)
+            finally:
+                self._isolated_v3_member_card.reset(token)
+        reader = _ReviewedBrowserRead(inbox=self,source=source,target=SimpleNamespace(
+            authorization_revision=member["auth_revision"]),connection=connection,read_scope=read_live_scope,
+            deadline=deadline,initial=initial,front=None)
+        paired,check = reader._authorize_browser(session,evidence,operations=("cards.available","cards.mine"))
+        op = "available" if evidence.operation=="cards.available" else "mine"
+        key = "cards" if op=="available" else "assignments"
+
+        def read():
+            rows = self.publisher_card_action(op,connection=connection,source=source,session=paired,
+                                              evidence=None,recheck=check)[key]
+            keys = [(r["card_id"],r["generation"]) for r in rows]
+            require(len(keys)==len(set(keys)) and set(keys)<=set(source._isolated_catalog_visible))
+            for row,row_key in zip(rows,keys,strict=True):
+                group = source._isolated_catalog_visible[row_key][1]
+                require((row["card_revision"],row["projection_revision"])==(group.card_revision,group.projection_revision))
+            if op=="mine":
+                require(all(r["loan_type"]=="digital" and r["auth_revision"]==paired.auth_revision for r in rows))
+                rows = [dict(r,auth_revision=session.auth_revision) for r in rows]
+            return {key:rows}
+
+        result = read()
+
+        def final():
+            check()
+            require(read()==result)
+            check()
+
+        # Keep the existing browser response shape. This separate inventory
+        # status is reachable only in the explicitly isolated catalog read.
+        if inventory:
+            available = {(r["card_id"],r["generation"]) for r in result["cards"]}
+            return ProtectedResult({"catalog":[dict(row,available=(row["card_id"],row["generation"]) in available)
+                                                for row in catalog_rows]},final)
+        return ProtectedResult(result,final)
+
+    def poll_isolated_adopted_v3_progress(self, request, raw, *, card_key, connection, read_live_scope, deadline, opt_in):
+        """Export one exact current same-card prefix suffix, never skip a global row."""
+        import json
+        from .access_policy import emergency_stopped
+        from .card_assignments import _pack
+        from .haos_card_provision import read_card_slot
+        from .haos_offer_expand import _OPT
+        from .haos_shared_card_source import isolated_adopted_v3_source
+
+        require(opt_in==_OPT and self._fixture_followup and not self._allow_browser_return
+                and self._shared_context.get() is self._isolated_v3_progress.get() is None
+                and callable(read_live_scope) and type(card_key) is tuple and len(card_key)==2)
+        marker = self._shared_marker
+        live = read_live_scope()
+        source = isolated_adopted_v3_source(raw,marker=marker,registry=self.registry,binding=self.binding,
+            credential_id=self.credential_id,slot=read_card_slot(self.path.parent,role="portal",binding=self.binding),
+            scope=live)
+        selected = source._isolated_catalog_visible.get(card_key)
+        require(selected is not None and selected[0].first_sequence==9 and selected[0].last_sequence==11)
+        _,source.group,source.batch,_,source._raw_audience = selected
+
+        def check():
+            require(read_live_scope()==live and monotonic()<deadline)
+            source.audience_under_witness(marker)
+            return source.check()
+
+        snapshots = []
+        shared = self._shared_context.set((source,check))
+        progress = self._isolated_v3_progress.set((live,card_key,snapshots))
+        try:
+            with marker.desktop_offer(source.snapshot["state"]):
+                check()
+                response = self.receive(request,endpoint="/v1/sync/exchange",connection=connection,source=source)
+                result = json.loads(response)["result"]
+                require(result["more_available"] is False and len(snapshots)==1
+                        and result["batch"]["events"]==snapshots[0])
+                check()
+                return response,self.committed_poll_receipt(request,response,connection=connection)
+        finally:
+            self._isolated_v3_progress.reset(progress)
+            self._shared_context.reset(shared)
+
+    def _check_isolated_v3_progress(self, db, message, source, context):
+        import json
+        from .access_policy import emergency_stopped
+
+        from .haos_offer_expand import checked_isolated_loan_prefix
+
+        actor,key,snapshots = context
+        body = message["body"]
+        cursor = body["receive_after"]["sequence"]
+        require(type(cursor) is int and 0<=cursor<3 and message["endpoint"]=="/v1/sync/exchange" and
+                body=={"receive_after":{"stream_id":self.portal_stream,"sequence":cursor},"max_events":3-cursor}
+                and db.execute("SELECT watermark FROM d21_state WHERE singleton=1").fetchone()==(11,)
+                and not emergency_stopped(db))
+        for entry,group,batch,commit_id,_ in source._isolated_catalog_index.values():
+            require(db.execute("SELECT batch_sha256,commit_id FROM d21_batches WHERE first_sequence=? AND last_sequence=?",
+                (entry.first_sequence,entry.last_sequence)).fetchone()==(_digest(batch),commit_id)
+                and self._stored_group(db,group)==(group.group_id,))
+            for item in batch["events"]:
+                require(self._desktop_receipt(db,item["stream_sequence"])==(item["event_id"],_digest(item),commit_id))
+        member = source.actor_event["payload"]
+        require(db.execute("""SELECT a.publisher_id,a.auth_revision,a.enabled,m.role,m.group_id,
+            m.state,m.local_deny,p.group_id FROM accounts a JOIN account_authorization m USING(account_id)
+            JOIN publishers p ON p.publisher_id=a.publisher_id WHERE a.account_id=?""",
+            (actor.account_id,)).fetchone()==(actor.publisher_id,member["auth_revision"],1,"publisher",
+                                           actor.group_id,"active",0,actor.group_id))
+        events = [json.loads(row[0]) for row in db.execute("""SELECT o.envelope FROM events e
+            JOIN c64_outbox o ON o.event_id=e.event_id WHERE e.stream_id=? ORDER BY e.stream_sequence LIMIT 4""",
+            (self.portal_stream,))]
+        require(cursor<len(events)<=3)
+        claim = checked_isolated_loan_prefix(events,card_key=key,account_id=actor.account_id,
+                                             publisher_id=actor.publisher_id)
+        disposition = ((1,1,1),(2,2,1),(3,2,0))[len(events)-1]
+        require(db.execute("""SELECT account_id,publisher_id,loan_revision,cycle_revision,active
+                    FROM c64_loans WHERE loan_id=? AND card_id=? AND generation=?""",
+                    (claim["loan_id"],*key)).fetchone()==(actor.account_id,actor.publisher_id,*disposition))
+        suffix = events[cursor:]
+        require(not snapshots or snapshots==[suffix])
+        snapshots[:] = [suffix]
 
     def bind_shared_history(self, source, *, connection, read_live_scope, deadline):
         require(type(source) is SharedCardSource and source._registry is self.registry
@@ -338,6 +618,20 @@ class SharedCardIntake(_CongregationIntake):
             self._return_check.reset(returning)
             self._shared_context.reset(scoped)
 
+    def _final(self, db, source, window, connection, checks, original):
+        v3 = self._isolated_v3_pending.get()
+        if v3 is not None:
+            _,old_groups,saved = v3
+
+            def preserve():
+                require(saved==[self._isolated_v3_preserved_rows(db,old_groups)]
+                        and db.execute("SELECT watermark FROM d21_state WHERE singleton=1").fetchone()==(11,)
+                        and self._stored_group(db,source.group)==(source.group.group_id,))
+                return source.check()
+
+            checks = (*checks,preserve)
+        return super()._final(db,source,window,connection,checks,original)
+
     def _proof(self, source, window):
         locked, check = self._shared_context.get()
         require(source is locked)
@@ -352,6 +646,11 @@ class SharedCardIntake(_CongregationIntake):
         locked, check = self._shared_context.get()
         require(source is locked and db.execute("PRAGMA user_version").fetchone()[0] >= 27)
         group, expected = source.group, source.batch
+        progress_v3 = self._isolated_v3_progress.get()
+        if progress_v3 is not None:
+            self._check_isolated_v3_progress(db,message,source,progress_v3)
+            check()
+            return
         catalog = self._ack_catalog_poll.get()
         if catalog is not None:
             import json
@@ -451,6 +750,28 @@ class SharedCardIntake(_CongregationIntake):
         require(message["endpoint"] == "/v1/sync/exchange" and message["body"] == {
             "batch":expected,"max_events":1,"receive_after":{"stream_id":self.portal_stream,"sequence":0}})
         watermark, = db.execute("SELECT watermark FROM d21_state WHERE singleton=1").fetchone()
+        v3 = self._isolated_v3_pending.get()
+        if v3 is not None:
+            predecessor,old_groups,saved = v3
+            require(self._fixture_followup and not self._allow_browser_return and watermark==8
+                    and self._stored_group(db,group) is None
+                    and tuple(row[0] for row in db.execute("SELECT commit_id FROM d21_batches ORDER BY first_sequence"))
+                        ==predecessor.prior_commit_ids
+                    and all(self._stored_group(db,old)==(old.group_id,) for old in old_groups))
+            from .access_policy import emergency_stopped
+
+            require(not emergency_stopped(db))
+            member = source.actor_event["payload"]
+            require(db.execute("""SELECT a.publisher_id,a.auth_revision,a.enabled,m.role,m.group_id,
+                m.state,m.local_deny,p.group_id FROM accounts a JOIN account_authorization m USING(account_id)
+                JOIN publishers p ON p.publisher_id=a.publisher_id WHERE a.account_id=?""",
+                (member["account_id"],)).fetchone()==(member["publisher_id"],member["auth_revision"],1,
+                    "publisher",group.group_id,"active",0,group.group_id))
+            before = self._isolated_v3_preserved_rows(db,old_groups)
+            require(not saved or saved==[before])
+            saved[:] = [before]
+            check()
+            return
         followup = getattr(source,"_fixture_followup",None)
         if followup is not None:
             require(self._fixture_followup and followup[-1] is False and not self._allow_browser_return)
@@ -508,6 +829,15 @@ class SharedCardIntake(_CongregationIntake):
 
         def audience_for(*keys):
             check()
+            if hasattr(source,"_isolated_catalog_visible"):
+                selected = self._isolated_v3_member_card.get()
+                operation = self._normal_card_action.get()
+                require(self._fixture_followup and hasattr(source,"_reviewed_live_access")
+                        and (selected is None and operation in ("available","mine")
+                             or selected==keys[:2] and self._allow_browser_return
+                             and operation in ("available","claim","retain","return")))
+                source._reviewed_live_access(source.actor_event["payload"])
+                return source.isolated_catalog_audience(keys,self._shared_marker)
             partner = self._fixture_partner.get()
             if partner is not None:
                 require(self._fixture_followup and self._normal_card_action.get() in ("available","mine")
@@ -533,5 +863,9 @@ class SharedCardIntake(_CongregationIntake):
         group,expected = decode_shared_group_offer(offer,card_pair=self.binding)
         require(group == source.group and batch == expected == source.batch
                 and self._stored_group(db,group) == (group.group_id,))
+        v3 = self._isolated_v3_pending.get()
+        if v3 is not None:
+            _,old_groups,saved = v3
+            require(saved==[self._isolated_v3_preserved_rows(db,old_groups)])
         check()
         return "shared_offer_sha256"

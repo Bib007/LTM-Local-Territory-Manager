@@ -18,14 +18,7 @@ from distrikt.app.store import MODULES, Store
 from scripts.ltm2_fictional_pair_marker import negotiate_congregation_card_marker
 
 
-@contextmanager
-def _open_haos_desktop_card_store(connection, *, peers, credential_id, deadline):
-    """Hold only an existing card writer for one bonded transport/deadline.
-
-    Do not open the ordinary store, adopt a journal, start a transaction
-    before independent comparison, or reconnect on expiry. The local slot
-    may be reopened after a clean restart only when the same witness agrees.
-    """
+def _authorize_haos_desktop_card_peer(connection, *, peers, credential_id, deadline):
     from portal.haos_pair_setup import DESKTOP
 
     require(not isolated_owned_login_image() and type(peers) is HAOSDesktopCardPeerRegistry
@@ -49,6 +42,37 @@ def _open_haos_desktop_card_store(connection, *, peers, credential_id, deadline)
         return binding
 
     authorize()
+    return binding, authorize, deadline
+
+
+@contextmanager
+def _open_haos_desktop_card_store(connection, *, peers, credential_id, deadline, v3_issue_account=None,v3_probe=False):
+    """Hold only an existing card writer for one bonded transport/deadline.
+
+    Do not open the ordinary store, adopt a journal, start a transaction
+    before independent comparison, or reconnect on expiry. The local slot
+    may be reopened after a clean restart only when the same witness agrees.
+    """
+    from portal.haos_pair_setup import DESKTOP
+
+    binding, authorize, deadline = _authorize_haos_desktop_card_peer(
+        connection, peers=peers, credential_id=credential_id, deadline=deadline)
+    with _open_authorized_card_slot(connection,peers=peers,credential_id=credential_id,
+            binding=binding,authorize=authorize,deadline=deadline,v3_issue_account=v3_issue_account,v3_probe=v3_probe) as store:
+        yield store
+
+
+@contextmanager
+def _open_authorized_card_slot(connection, *, peers, credential_id, binding, authorize, deadline, v3_issue_account,v3_probe=False):
+    """Compose the guarded slot only after the caller has authorized this socket."""
+    from portal.haos_pair_setup import DESKTOP
+
+    require(authorize()==binding and monotonic()<deadline and type(v3_probe) is bool
+            and (not v3_probe or v3_issue_account is not None))
+    if v3_issue_account is not None:
+        require(os.environ.get("LTM_CATALOG_SUPERVISOR_REHEARSAL")=="1"
+                and os.environ.get("LTM_CATALOG_V3_SUPERVISOR_REHEARSAL")=="1")
+        uuid(v3_issue_account)
     folder = DESKTOP/"card-journal"
     workspace = folder/"workspace"
     metadata = read_card_slot(folder,role="desktop",binding=binding)
@@ -101,13 +125,27 @@ def _open_haos_desktop_card_store(connection, *, peers, credential_id, deadline)
                 outbox._haos_card_marker_observation = (marker,verified_marker)
                 return marker
 
+            if v3_issue_account is not None:
+                from portal.haos_card_delivery_transport import _frame
+                from portal.haos_offer_expand import V3_CATALOG_ISSUE,V3_CATALOG_PROBE
+
+                state = current()
+                require(state["stream_sequence"]==8 and
+                        state["card_offer_catalog"]["format"]=="haos-card-offer-catalog-fixture-v2"
+                        and authorize()==binding)
+                connection.sendall(V3_CATALOG_PROBE if v3_probe else V3_CATALOG_ISSUE)
+                _frame(connection,b"U",36,deadline,v3_issue_account.encode("ascii"))
             initial = compare_versions()
+            store._haos_v3_issue_account = None if v3_probe else v3_issue_account
+            store._haos_v3_probe_account = v3_issue_account if v3_probe else None
             store._haos_card_exchange = (connection,peers,credential_id,authorize,compare_versions,initial)
             try:
                 yield store
                 authorize()
             finally:
                 store._haos_card_exchange = None
+                store._haos_v3_issue_account = None
+                store._haos_v3_probe_account = None
     finally:
         if store._d20_instance is not None:
             store.close()

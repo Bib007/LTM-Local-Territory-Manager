@@ -147,6 +147,11 @@ F32_OVERLAY
   if [[ $fresh_profile == --catalog-journey ]]; then
     # Mutate only this disposable extraction, never the checked release archive.
     printf '\nENV LTM_CATALOG_SUPERVISOR_REHEARSAL=1\n' >> "$stage/Dockerfile"
+    if [[ ${LTM_CI_CATALOG_V3:-} == 1 ]]; then
+      printf '\nENV LTM_CATALOG_V3_SUPERVISOR_REHEARSAL=1\n' >> "$stage/Dockerfile"
+      printf '\nENV LTM_CATALOG_SUPERVISOR_REHEARSAL=1\nENV LTM_CATALOG_V3_SUPERVISOR_REHEARSAL=1\n' \
+        >> "$temp/normal-desktop/distrikt/Dockerfile"
+    fi
   fi
 else
 stage="$(

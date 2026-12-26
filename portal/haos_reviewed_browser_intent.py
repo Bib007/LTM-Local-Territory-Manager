@@ -30,13 +30,14 @@ class ReviewedHAOSIntentAdmission(PairedBetaIntentAdmission):
         return transport is not None and transport is self._owner and not transport._fictional_session
 
     def _reader(self):
-        from .haos_offer_ack_browser import _ReviewedAckCatalogRead
+        from .haos_offer_ack_browser import _ReviewedAckCatalogRead, _ReviewedV3MemberRehearsal
 
         reader = self._owner._reviewed_card_reader
         # Only the exact sealed ACK reader; never arbitrary subclasses or
         # the separate child/activation rehearsal adapters.
         require(type(reader) is _ReviewedBrowserRead
-                or type(reader) is _ReviewedAckCatalogRead and reader.writable is True)
+                or type(reader) is _ReviewedAckCatalogRead and reader.writable is True
+                or type(reader) is _ReviewedV3MemberRehearsal)
         return reader
 
     def routes(self):

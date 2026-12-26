@@ -555,11 +555,20 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
     def prepare(token, request):
         require(type(request) is dict and request.keys() in (
             {"card_id","publisher_id"},{"card_id","publisher_id","second_publisher_id"},
-            {"card_id","publisher_id","catalog_followup"}))
+            {"card_id","publisher_id","catalog_followup"},{"card_id","publisher_id","catalog_expansion"}))
+        import os
+        from haos_normal_catalog_issue import DesktopV3ReceiptHandoff,issue_provisioned_v3_catalog
+
+        expand = "catalog_expansion" in request
+        if expand:
+            require(request["catalog_expansion"] is True
+                    and os.environ.get("LTM_CATALOG_SUPERVISOR_REHEARSAL")=="1"
+                    and os.environ.get("LTM_CATALOG_V3_SUPERVISOR_REHEARSAL")=="1"
+                    and type(getattr(server,"haos_v3_read_handoff",None)) is DesktopV3ReceiptHandoff)
         catalog = "catalog_followup" in request
         prepared_catalog = catalog_ready() if catalog else None
         require((catalog and request["catalog_followup"] is True and prepared_catalog is not None)
-                or (not catalog and available()))
+                or expand or (not catalog and available()))
         shared = "second_publisher_id" in request
         second = request.get("second_publisher_id")
         if shared and (type(second) is not str or second == request["publisher_id"]):
@@ -574,6 +583,9 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
             if catalog:
                 require(prepared_catalog[1].group==target.group_id and
                         target.card_id in _planned_portal_cards(store.require("settings","config"))
+                        and not _paper_fence(deployment_root,target.card_id))
+            if expand:
+                require(target.card_id in _planned_portal_cards(store.require("settings","config"))
                         and not _paper_fence(deployment_root,target.card_id))
             if shared:
                 if (alternate.group_id != target.group_id or alternate.workspace_revision != store.revision
@@ -598,15 +610,23 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
                 raise ValueError(unavailable) from error
             finally:
                 active.release()
+        preview = None
+        if expand:
+            require(active.acquire(blocking=False))
+            try:
+                preview = issue_provisioned_v3_catalog(server,deployment_root,token,
+                    publisher_id=request["publisher_id"],expected=target,paper_removed=False)
+            finally:
+                active.release()
         with mutex:
             time = monotonic()
             for stale in [key for key,entry in pending.items() if entry[-1] <= time]:
                 pending.pop(stale)
             require(len(pending) < 16)
             permit = token_urlsafe(24)
-            pending[permit] = (token,request["publisher_id"],target,second,prepared_catalog,time+60)
+            pending[permit] = (token,request["publisher_id"],target,second,prepared_catalog,preview,time+(30 if expand else 60))
         return {"confirmation":permit,"card":str(card["number"]),
-                **({"group":recipient["group"]} if shared or catalog else {"publisher":recipient["name"]})}
+                **({"group":recipient["group"]} if shared or catalog or expand else {"publisher":recipient["name"]})}
 
     def send(token, request):
         require(type(request) is dict and request.keys() == {"confirmation","paper_removed"}
@@ -615,10 +635,19 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
             item = pending.get(request["confirmation"])
             require(item is not None and item[0] == token and monotonic() < item[-1])
             pending.pop(request["confirmation"])
-        _,publisher_id,target,second,prepared_catalog,_ = item
+        _,publisher_id,target,second,prepared_catalog,preview,_ = item
         require(active.acquire(blocking=False))
         phase = "availability"
         try:
+            if preview is not None:
+                from haos_normal_catalog_issue import issue_provisioned_v3_catalog
+
+                phase = "catalog-expansion"
+                delivered = issue_provisioned_v3_catalog(server,deployment_root,token,publisher_id=publisher_id,
+                    expected=target,paper_removed=True,preview=preview)
+                require(delivered=={"status":"desktop-adopted","acknowledged":11})
+                record_catalog_publication(deployment_root,target.card_id)
+                return {"status":"received"}
             if prepared_catalog is not None:
                 phase = "catalog-followup"
                 arm,ready = prepared_catalog

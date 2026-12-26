@@ -1,4 +1,5 @@
 """Guarded next-group fixture operations in disposable storage only."""
+from dataclasses import dataclass
 from hashlib import sha256
 import json
 from time import monotonic
@@ -15,8 +16,58 @@ from portal.haos_shared_reservation import (decode_shared_group_offer,decode_sha
 from scripts.ltm2_fictional_pair_marker import PairMarker
 
 
+_READY_ACK5_SEAL = object()
+
+
+@dataclass(frozen=True, repr=False)
+class _AvailableAck5:
+    seal: object
+    marker: PairMarker
+    binding: object
+    offer_sha256: str
+    recheck: object
+
+
+def accept_isolated_available_ack5(raw, *, store, marker, binding, credential_id, witness_key, authorize, deadline, opt_in):
+    """Validate the observed Portal disposition on the current independent pair."""
+    import hmac
+    from desktop_outbox import canonical
+    from portal.haos_card_provision import read_card_slot
+    from portal.haos_offer_expand import _OPT
+    from portal.haos_pair_setup import DESKTOP
+    from scripts.ltm2_fictional_pair_marker import _pointer
+
+    owner = store._desktop_outbox
+    require(opt_in==_OPT and callable(authorize) and authorize()==binding
+            and store.root==DESKTOP/"card-journal"/"workspace" and type(marker) is PairMarker
+            and marker._writer_role=="desktop" and marker._pair is not None
+            and type(raw) is bytes and 0<len(raw)<=4096)
+    slot = read_card_slot(store.root.parent,role="desktop",binding=binding)
+    require(type(witness_key) is bytes and len(witness_key)==32 and sha256(witness_key).hexdigest()==slot["witness_key_sha256"])
+    original = owner.verify()
+    offer = shared_group_offer(owner.db,original,2)
+    expected = tuple(owner.db.execute("SELECT first_sequence,last_sequence,commit_id FROM main.d21_delivery ORDER BY first_sequence"))
+    require(tuple(row[:2] for row in expected)==((1,1),(2,4),(5,5)))
+    pair = {side:pin.copy() for side,pin in marker._pair.items()}
+    value = dict(format="haos-ack5-available-predecessor-v1",pair=list(binding.identity()),
+                 credential=credential_id,offer_sha256=sha256(offer).hexdigest(),pair_state=pair,
+                 commit_ids=[row[2] for row in expected],disposition="digital_ready")
+    received = json.loads(raw)
+    require(canonical(received)==raw and type(received) is dict and received.keys()=={"proof","signature"}
+            and received["proof"]==value and type(received["signature"]) is str
+            and hmac.compare_digest(hmac.digest(witness_key,canonical(value),"sha256").hex(),received["signature"]))
+
+    def recheck():
+        require(monotonic()<deadline and authorize()==binding and marker._pair==pair
+                and owner.verify()==original and pair["desktop"]==_pointer("desktop",original)
+                and marker.participant("desktop")("verify",None,original) is True)
+
+    recheck()
+    return _AvailableAck5(_READY_ACK5_SEAL,marker,binding,value["offer_sha256"],recheck)
+
+
 def stage_fictional_next_group(store,profile,accounts,journal,token,*,marker,binding,expected,publisher_id,
-                               gate,portal_pointer,deadline):
+                               gate,portal_pointer,deadline,available_predecessor=None):
     """Use actual scoped Desktop stagers without enabling normal group delivery."""
     from dataclasses import replace
     from portal.haos_pair_setup import DESKTOP
@@ -46,7 +97,17 @@ def stage_fictional_next_group(store,profile,accounts,journal,token,*,marker,bin
             and not _paper_fence(DESKTOP,expected.card_id))
     original_loan = store.active_loan(first_local)
     original_card = store.require("cards",first_local)
-    require(original_loan is not None)
+    if original_loan is None:
+        require(type(available_predecessor) is _AvailableAck5 and available_predecessor.seal is _READY_ACK5_SEAL
+                and available_predecessor.marker is marker and available_predecessor.binding==binding
+                and available_predecessor.offer_sha256==sha256(old_offer).hexdigest()
+                and legacy_fence["handoff_id"]==first.card_id and _paper_fence(DESKTOP,first_local)
+                and tuple(outbox.db.execute("""SELECT card_id,ownership,card_revision,projection_revision
+                    FROM main.d20_cards WHERE local_id=?""",(first_local,)).fetchone())==
+                    (first.card_id,"reserved",first.card_revision,first.projection_revision))
+        available_predecessor.recheck()
+    else:
+        require(available_predecessor is None)
     card_id = expected.card_id
     handoff_id = str(uuid4())
     with journal.checked_live_card_target(profile,accounts,token,publisher_id=publisher_id,

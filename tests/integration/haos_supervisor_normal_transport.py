@@ -2,6 +2,7 @@
 import base64
 import json
 import re
+import os
 import subprocess
 
 from haos_supervisor_owned_startup import (
@@ -580,6 +581,7 @@ packet=json.load(sys.stdin)
 catalog_packet_fields={
     "prepare-catalog-card":{"action","administrator","number"},
     "check-catalog-fences":{"action","administrator","publisher","cards"},
+    "check-expansion-fences":{"action","administrator","publisher","cards"},
 }
 if type(packet) is dict and packet.get("action") in catalog_packet_fields:
     assert packet.keys() == catalog_packet_fields[packet["action"]]
@@ -790,10 +792,10 @@ else:
             "polygon":[[9.76,55.55],[9.765,55.55],[9.765,55.555],[9.76,55.555],[9.76,55.55]]})
         print(json.dumps({"card":card}))
         raise SystemExit(0)
-    if action=="check-catalog-fences":
+    if action in ("check-catalog-fences","check-expansion-fences"):
         result=call("/api/state")
         expected=set(packet["cards"])
-        expect(len(expected)==2 and {c["id"] for c in result["cards"]
+        expect(len(expected)==(3 if action=="check-expansion-fences" else 2) and {c["id"] for c in result["cards"]
             if c["id"] in expected and c.get("haos_paper_blocked") is True
             and not any(l["card_id"]==c["id"] and not l.get("returned") for l in result["loans"])}==expected,
             "catalog-paper-fences")
@@ -811,7 +813,7 @@ else:
                "catalog-offline-no-paper-loan")
         print(json.dumps({"catalog_paper_fences":True}))
         raise SystemExit(0)
-    expect(action in ("issue","issue-shared","issue-catalog"),"normal-test-issue")
+    expect(action in ("issue","issue-shared","issue-catalog","issue-expansion"),"normal-test-issue")
     card=packet["card"]
     selection={"card_id":card,"publisher_id":packet["publisher"]}
     if action=="issue-shared":
@@ -828,9 +830,12 @@ else:
             sleep(.25)
         expect(status.get("can_issue_catalog_followup") is True,"catalog-floor-offered")
         selection["catalog_followup"]=True
+    if action=="issue-expansion":
+        call("/api/portal/card-plan",{"card_id":card,"planned":True})
+        selection["catalog_expansion"]=True
     if action=="issue-catalog":stage("catalog-preview")
     confirmation=call("/api/portal/card-preview",selection)
-    if action in ("issue-shared","issue-catalog"):
+    if action in ("issue-shared","issue-catalog","issue-expansion"):
         expect(confirmation.get("group")=="TEST-NORD","shared-operator-reviewed-group")
     if action=="issue-catalog":stage("catalog-paper-confirm-and-issue")
     result=call("/api/portal/card-issue",{"confirmation":confirmation["confirmation"],"paper_removed":True})
@@ -1118,7 +1123,7 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
         def run_desktop(action, **fields):
             transport.checkpoint = "normal-operator-" + action
             packet = dict(action=action, administrator=administrator)
-            if action not in ("prepare-catalog-card","check-catalog-fences"):
+            if action not in ("prepare-catalog-card","check-catalog-fences","check-expansion-fences"):
                 packet["card"]=chosen["card"]
             if action!="prepare-catalog-card":
                 packet["publisher"]=chosen["publisher"]
@@ -1190,16 +1195,50 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
             next_card.update(created)
             return run_desktop("issue-catalog",card=next_card["card"])
 
+        expansion = catalog and os.environ.get("LTM_CI_CATALOG_V3")=="1"
+        third = {}
+        third_number = "TEST-HAOS-CATALOG-03"
+
+        def issue_catalog_expansion():
+            created = run_desktop("prepare-catalog-card",number=third_number)
+            if set(created)!={"card"}:
+                raise ValueError("Unexpected third fictional card result")
+            third.update(created)
+            return run_desktop("issue-expansion",card=third["card"])
+
+        def expansion_receipt(*,sequence):
+            # This dedicated scenario has one exact supported V3 loan lane;
+            # startup emits a counter only after the guarded D23 commit.
+            transport.checkpoint = f"normal-v3-desktop-progress-{sequence}"
+            until = monotonic()+20
+            while monotonic()<until:
+                log = transport.run("docker","logs","--tail","150",transport.app(DESK),timeout=8,check=False)
+                events = re.findall(rb"(?m)^LTM-V3-CI-DESKTOP-ADOPTED ([1-3])\r?$",log.stdout+b"\n"+log.stderr)
+                if events==[str(i).encode() for i in range(1,sequence+1)]:
+                    return
+                if events and int(events[-1])>=sequence:
+                    raise ValueError("Unexpected duplicate or out-of-order Desktop V3 confirmation")
+                sleep(.2)
+            raise ValueError("Desktop did not confirm the exact V3 progress")
+
         result = run_shared_browser_journey(context, staff_context, private_response=response,
             first_invitation=first_handoff, invite_second=invite_second, card_number=number,
             issue=lambda:run_desktop("issue-shared",second_publisher=chosen["staff"]),
             restart=transport.restart_pair, receipt=shared_receipt,
-            issue_followup=issue_catalog_followup if catalog else None,followup_number=next_number if catalog else None)
+            issue_followup=issue_catalog_followup if catalog else None,followup_number=next_number if catalog else None,
+            issue_expansion=issue_catalog_expansion if expansion else None,
+            expansion_number=third_number if expansion else None,
+            expansion_receipt=expansion_receipt if expansion else None)
         transport.checkpoint="paper-without-portal"
         transport.run("ha","apps","stop","local_"+SLUGS[PORT],timeout=150)
         if run_desktop("paper-offline")!={"paper_without_portal":True}:
             raise ValueError("The shared reservation did not keep its paper hold")
-        if catalog:
+        if expansion:
+            if run_desktop("check-expansion-fences",cards=[chosen["card"],next_card["card"],third["card"]])!={
+                    "catalog_paper_fences":True}:
+                raise ValueError("All three physical cards must remain held offline")
+            result["three_paper_fences"] = True
+        elif catalog:
             if run_desktop("check-catalog-fences",cards=[chosen["card"],next_card["card"]])!={"catalog_paper_fences":True}:
                 raise ValueError("Both physically held cards must remain blocked offline")
             result["both_paper_fences"] = True

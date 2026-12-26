@@ -412,7 +412,8 @@ def _check_shared_login_shell(page, *, unlinked=False):
 
 def run_shared_browser_journey(first_context, second_context, *, private_response,
                                first_invitation, invite_second, card_number, issue, restart, receipt,
-                               issue_followup=None, followup_number=None):
+                               issue_followup=None, followup_number=None,
+                               issue_expansion=None, expansion_number=None, expansion_receipt=None):
     """Two independent normal invite/passkey sessions use the exact same shared offer."""
     if (first_context is second_context or not callable(invite_second)
             or not fullmatch(r"TEST-[A-Z0-9-]{1,32}", card_number)):
@@ -420,6 +421,12 @@ def run_shared_browser_journey(first_context, second_context, *, private_respons
     if (issue_followup is not None and (not callable(issue_followup)
             or not fullmatch(r"TEST-[A-Z0-9-]{1,32}",followup_number or "") or followup_number==card_number)):
         raise ValueError("Expected a distinct second fictional card")
+
+    if issue_expansion is not None and (
+            not callable(issue_expansion) or not callable(issue_followup) or not callable(expansion_receipt)
+            or not fullmatch(r"TEST-[A-Z0-9-]{1,32}",expansion_number or "")
+            or len({card_number,followup_number,expansion_number}) != 3):
+        raise ValueError("Expected a separately verified disposable V3 card scenario")
 
     catalog_http = {}
 
@@ -512,6 +519,54 @@ def run_shared_browser_journey(first_context, second_context, *, private_respons
         phase = "desktop-group-operator"
         if issue() != {"status":"received"}:
             raise ValueError("Desktop did not confirm both group members received scope")
+        if issue_expansion is not None:
+            # Keep the first two available: the scoped third-card D23 stream
+            # deliberately refuses any prior/interleaved card progress.
+            phase = "catalog-member-v3-ack8-no-loan"
+            if issue_followup() != {"status":"received"}:
+                raise ValueError("Desktop did not confirm the unclaimed second catalog offer")
+            phase = "catalog-member-v3-ack11"
+            if issue_expansion() != {"status":"received"}:
+                raise ValueError("Desktop did not confirm the third catalog offer")
+            phase = "catalog-member-v3-three-available"
+            second.get_by_role("button",name="Available cards",exact=True).click()
+            second.locator("[data-available-load]").click()
+            for number in (card_number,followup_number,expansion_number):
+                match = second.get_by_role("button",name=f"Take territory · Territory {number}",exact=True)
+                match.wait_for()
+                if match.count()!=1:
+                    raise ValueError("Each exact witnessed offer must appear once")
+            name = f"Territory {expansion_number}"
+            phase = "catalog-member-v3-claim"
+            second.get_by_role("button",name=f"Take territory · {name}",exact=True).click()
+            second.get_by_role("button",name="Confirm assignment",exact=True).click()
+            second.get_by_text("The territory is saved in Portal. Desktop syncs separately.",exact=True).wait_for()
+            expansion_receipt(sequence=1)
+            second.get_by_role("button",name="My cards",exact=True).click()
+            phase = "catalog-member-v3-retain"
+            second.get_by_role("button",name=f"Report completed and keep territory · {name}",exact=True).click()
+            second.get_by_role("button",name="Confirm completion",exact=True).click()
+            second.get_by_text("The completion is saved in Portal, and you keep the territory. Desktop sync happens separately.",
+                               exact=True).wait_for()
+            expansion_receipt(sequence=2)
+            second.get_by_role("button",name="My cards",exact=True).click()
+            phase = "catalog-member-v3-return"
+            second.get_by_role("button",name=f"Return territory · {name}",exact=True).click()
+            review = second.get_by_label("Mark as completed",exact=True)
+            review.wait_for(state="visible")
+            if review.is_checked():
+                review.uncheck()
+            second.get_by_role("button",name="Confirm return",exact=True).click()
+            second.get_by_text("The return is saved in Portal. Desktop sync happens separately.",exact=True).wait_for()
+            expansion_receipt(sequence=3)
+            second.get_by_role("button",name="My cards",exact=True).click()
+            second.get_by_text("You have no active territories.",exact=True).wait_for()
+            phase = "catalog-member-v3-original-two-unaffected"
+            second.get_by_role("button",name="Available cards",exact=True).click()
+            second.locator("[data-available-load]").click()
+            for number in (card_number,followup_number):
+                second.get_by_role("button",name=f"Take territory · Territory {number}",exact=True).wait_for()
+            return {"v3_third_return_verified":True,"v3_other_two_still_available":True}
         began = monotonic()
         name = f"Territory {card_number}"
         phase = "both-see-same-shared-card"

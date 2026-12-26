@@ -42,3 +42,42 @@ def receive_ack_catalog_progress(link,*,scope_for,registry,binding,credential_id
     _negotiate_portal_card_journal(link,registry=registry,binding=binding,
                                   credential_id=credential_id,tls=tls,deadline=deadline)
     require(authorize()==binding)
+
+
+V3_CATALOG_PROGRESS = b"LTM-CARD-CATPROG--3"
+
+
+def receive_isolated_v3_catalog_progress(link,*,scope_for,registry,binding,credential_id,tls,
+                                           witness_key,authorize,deadline,opt_in):
+    """Send committed evidence for one exact authorized 9–11 lane, never an ACK."""
+    from .haos_offer_expand import _OPT
+
+    require(opt_in==_OPT and authorize()==binding)
+    account = uuid(_frame(link,b"U",36,deadline).decode("ascii"))
+    scope = scope_for(account,deadline=deadline)
+    initial = scope()
+    require(initial.account_id==account and initial.enabled is True and initial.invitation is None)
+    inputs = dict(registry=registry,binding=binding,credential_id=credential_id,tls=tls)
+    marker,_ = _negotiate_portal_card_journal(link,deadline=deadline,**inputs)
+    card_id = uuid(_frame(link,b"C",36,deadline).decode("ascii"))
+    # The span has a single newly issued generation; bind it in the same
+    # private request instead of taking a browser field or inferring it.
+    generation_raw = _frame(link,b"G",8,deadline)
+    require(len(generation_raw)==8)
+    generation = int.from_bytes(generation_raw,"big")
+    require(generation>0)
+    snapshot = _frame(link,b"O",MAX_SYNC,deadline)
+    request = _frame(link,b"Q",MAX_SYNC,deadline)
+    slot = read_card_slot(registry.path.parent,role="portal",binding=binding)
+    inbox = SharedCardIntake(**inputs,slot=slot,witness_key=witness_key,marker=marker,fixture_followup=True)
+    response,receipt = inbox.poll_isolated_adopted_v3_progress(request,snapshot,card_key=(card_id,generation),
+        connection=link,read_live_scope=scope,deadline=deadline,opt_in=_OPT)
+    guard = _read_guard(inbox.guard)
+    require(scope()==initial and authorize()==binding and guard["state"]["watermark"]==11
+            and marker._pair["portal"]==_pointer("portal",guard)
+            and guard["db_sha256"]==receipt["proof"]["guard_db_sha256"])
+    _frame(link,b"E",MAX_SYNC,deadline,response)
+    _frame(link,b"P",16384,deadline,_pack(guard))
+    _frame(link,b"R",16384,deadline,_pack(receipt))
+    _negotiate_portal_card_journal(link,deadline=deadline,**inputs)
+    require(scope()==initial and authorize()==binding)

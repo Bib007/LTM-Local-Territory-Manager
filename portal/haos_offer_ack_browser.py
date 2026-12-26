@@ -38,3 +38,65 @@ class _ReviewedAckCatalogRead(_ReviewedBrowserRead):
         result = apply_verified_catalog_action(self.readers,session,evidence,reauthorize=reauthorize)
         self.progress_account = session.account_id
         return result
+
+
+CATALOG_V3_ACK_BROWSER = b'{"catalog_readonly_ack":3}'
+CATALOG_V3_PROGRESS_BROWSER = b'{"catalog_scoped_progress":3}'
+
+
+class _ReviewedV3CatalogRead:
+    """Read-only stock lease adapter; no B62 writer admission."""
+
+    def __init__(self, *, inbox, raw, connection, scope, authorize, deadline):
+        self.inbox, self.raw, self.connection = inbox, raw, connection
+        self.scope, self.authorize, self.deadline = scope, authorize, deadline
+        self._final = None
+
+    def browser_read(self, session, evidence):
+        from .haos_offer_expand import _OPT
+
+        require(self._final is None)
+        self.authorize()
+        result = self.inbox.read_isolated_adopted_v3_catalog(self.raw, connection=self.connection,
+            session=session, evidence=evidence, read_live_scope=self.scope, deadline=self.deadline, opt_in=_OPT)
+        self._final = result.final_check
+        return result
+
+    def _publication_check(self):
+        require(self._final is not None)
+        self.authorize()
+        self._final()
+        self.authorize()
+
+
+class _ReviewedV3MemberRehearsal(_ReviewedV3CatalogRead):
+    """Sealed, disposable ACK11 member-action lease. No progress receipt is implied."""
+
+    def __init__(self, *, target_key=None, **kwargs):
+        super().__init__(**kwargs)
+        self.attempted = False
+        self.target_key, self.attempt_account = target_key, None
+
+    def _claim_or_return(self, session, evidence):
+        from .haos_offer_expand import _OPT
+
+        require(not self.attempted and evidence.operation in ("cards.claim","loans.retain","loans.return"))
+        self.authorize()
+        intent = self.inbox.read_isolated_adopted_v3_catalog(self.raw,connection=self.connection,
+            session=session,evidence=evidence,read_live_scope=self.scope,deadline=self.deadline,
+            opt_in=_OPT,member_intent_only=True)
+        if self.target_key is not None:
+            fields = intent[1]
+            require((fields["card_id"],fields["generation"])==self.target_key)
+        return intent
+
+    def _apply_committed_browser_action(self, session, evidence, *, reauthorize):
+        from .haos_offer_expand import _OPT
+
+        _,_,_,check = self._claim_or_return(session,evidence)
+        self._final = check
+        self.attempt_account = self.scope().account_id
+        self.attempted = True
+        return self.inbox.read_isolated_adopted_v3_catalog(self.raw,connection=self.connection,
+            session=session,evidence=evidence,read_live_scope=self.scope,deadline=self.deadline,
+            opt_in=_OPT,member_reauthorize=reauthorize)

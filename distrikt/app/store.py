@@ -157,7 +157,7 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
         """Explicit test-only opening of an existing guarded fixture."""
         self._open_sealed_d20(contracts, marker)
 
-    def _open_sealed_d20(self, contracts, marker):
+    def _open_sealed_d20(self, contracts, marker, *, isolated_v3_receipt=None, isolated_v3_progress=None):
         """Common sealed journal opener; callers admit their own fixed slot."""
         from desktop_outbox import DesktopOutbox, acquire_instance, read_guard, require
         self.lock = threading.RLock()
@@ -183,7 +183,8 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                 self.db.execute('PRAGMA '+alias+'.secure_delete=ON')
             self.db.execute("SELECT json_extract('{}', '$.id')").fetchone()
             self._sqlite_json = True
-            self._desktop_outbox = DesktopOutbox(self, contracts, fixture_marker=marker)
+            self._desktop_outbox = DesktopOutbox(self, contracts, fixture_marker=marker, isolated_v3_receipt=isolated_v3_receipt,
+                                                 isolated_v3_progress=isolated_v3_progress)
             current = self._desktop_outbox.verify()
             if marker is not None:
                 require(marker("verify", None, dict(current)) is True)

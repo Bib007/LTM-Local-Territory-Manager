@@ -344,3 +344,53 @@ class PairMarker:
                 return True
 
         return call
+
+
+def negotiate_isolated_catalog_v3_predecessor(role, connection, *, binding, verified_floor,
+        prepared_index_sha256, local_journal, authorize, deadline, opt_in):
+    """Two-role opt-in to one prepared expansion at ACK8; not a write permit.
+
+    Each caller obtains its own verified predecessor from its actual role
+    journal. No claimed future guard value can satisfy this handshake.
+    """
+    from portal.haos_card_delivery_transport import _frame
+    from portal.haos_offer_expand import PortalCatalogExpansionPredecessor, _OPT
+    from portal.peer_pairing import Binding
+
+    require(opt_in==_OPT and role in ("desktop","portal") and type(binding) is Binding
+            and binding.checked().contract_version=="2.0.0" and callable(local_journal)
+            and callable(authorize) and type(prepared_index_sha256) is str and len(prepared_index_sha256)==64
+            and all(c in "0123456789abcdef" for c in prepared_index_sha256))
+    if role=="desktop":
+        from haos_normal_catalog_issue import DesktopCatalogExpansionFloor, _EXPANSION_FLOOR_SEAL
+
+        require(type(verified_floor) is DesktopCatalogExpansionFloor and verified_floor.seal is _EXPANSION_FLOOR_SEAL)
+    else:
+        require(type(verified_floor) is PortalCatalogExpansionPredecessor and
+                verified_floor.prepared_index_sha256==prepared_index_sha256)
+    require(verified_floor.proposed_span==(9,11))
+    checkpoint = verified_floor.checkpoint
+    require(tuple(row[0] for row in checkpoint)==("desktop","portal"))
+    pinned = {side:dict(revision=revision,digest=digest) for side,revision,digest in checkpoint}
+
+    def current():
+        require(monotonic()<deadline and authorize()==binding)
+        observed = local_journal()
+        require(_pointer(role,observed)==pinned[role] and
+                (observed["stream_sequence"]==8 if role=="desktop" else
+                 observed["status"]=="committed" and observed["state"]["watermark"]==8))
+        return observed
+
+    current()
+    marker = negotiate_congregation_card_marker(role,connection,local_journal=current,authorize=authorize,deadline=deadline)
+    require(marker._pair==pinned and marker._writer_role==role)
+    other = "portal" if role=="desktop" else "desktop"
+    common = dict(purpose="haos-isolated-v3-predecessor",pair=list(binding.identity()),
+                  checkpoint=checkpoint,index_sha256=prepared_index_sha256,planned_span=[9,11])
+    _frame(connection,b"3",1024,deadline,_pack(dict(common,role=role)))
+    require(_frame(connection,b"3",1024,deadline)==_pack(dict(common,role=other)))
+    observed = current()
+    require(marker.participant(role)("verify",None,observed) is True and marker._pair==pinned)
+    current()
+    marker._catalog_v3_predecessor = (role,binding,checkpoint,prepared_index_sha256)
+    return marker

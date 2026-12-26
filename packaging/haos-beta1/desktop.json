@@ -334,6 +334,7 @@
     "distrikt/portal/haos_login.py": "portal/haos_login.py",
     "distrikt/portal/haos_login_keys.py": "portal/haos_login_keys.py",
     "distrikt/portal/haos_offer_ack_browser.py": "portal/haos_offer_ack_browser.py",
+    "distrikt/portal/haos_offer_expand.py": "portal/haos_offer_expand.py",
     "distrikt/portal/haos_offer_ack_progress.py": "portal/haos_offer_ack_progress.py",
     "distrikt/portal/haos_offer_ack_reconcile.py": "portal/haos_offer_ack_reconcile.py",
     "distrikt/portal/haos_offer_action_successor.py": "portal/haos_offer_action_successor.py",

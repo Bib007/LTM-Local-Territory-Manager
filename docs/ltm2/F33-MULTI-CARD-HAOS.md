@@ -615,3 +615,205 @@ operate during interrupted third pending, retry of the third offer makes
 exactly one acknowledgment, an unrelated member never sees the third,
 and old or restored versions cannot remove any paper hold. The
 unmounted V3 proof validates the input shape but is not that upgrade.
+
+### Isolated Desktop expansion floor
+
+`observe_catalog_expansion_floor` is an unmounted read-only prerequisite,
+not a third-card writer or publication capability. It reconstructs ACK8 from
+the existing sealed Desktop journal and its exact four adopted receipts,
+matches the fresh opposite-role committed guard and both witness pointers,
+and verifies the separate paper sidecars including the immutable legacy
+mirror. The returned observation pins the old catalog, both card generations,
+the exact receipts and holds, and the proposed unacknowledged 9–11 span.
+
+A future V3 stage must reacquire this observation under its own guarded
+operation and pair both role opt-ins. It must keep the ACK8 offers readable
+while staging only the third physical hold, use a dedicated exact 9–11
+receipt and durable recovery boundary, then adopt only the matching
+independent Portal observation. None of that is activated by this reader.
+
+`read_desktop_v3_pending_offers` decodes the isolated canonical
+`haos-desktop-ack8-pending-spans-v3` index only within an existing query-only
+transaction. The future paired V3 verifier, not the descriptor or operator,
+must supply the current pinned index hash and match the reciprocal checkpoint.
+The decoder compares all original D21 receipt rows and reconstructs the
+exact acknowledged offer bytes at 2–4 and 6–8, even with a distinct pending
+9–11 projection. The pending encoding is checked internally but is not
+returned; no receipt exists for it. No default reader or writer is changed,
+and no schema activation, real third hold, or V3 adopter exists yet.
+
+The explicitly isolated Desktop preparation adapter can now persist one
+owner-only `.catalog-v3-desktop-prepared.json` beside the real ACK8 journal.
+The file pins the entire prospective index, both roles' exact observed
+checkpoints, and the old receipt and hold records. Creation is exclusive and
+synced; readback recomputes the record from the independently re-observed
+floor and live group scope. A partial, substituted or stale record is refused
+and left intact for inspection. Neither creation nor readback changes the
+active slot, actual card journal, ACKs, or physical holds. The record is not
+a V3 guard, rollback approval or a Portal receipt. Startup and browser
+routing never consult it. A paired migration with guarded role-local commit
+and recovery is still required before any recipient can receive a third card.
+
+The unmounted Portal predecessor validator independently reopens the fixed
+D21 journal in a query-only transaction after the normal mTLS card witness
+comparison. It requires the exact ACK8 role checkpoints and both prior
+offer frames, verifies their actual batch/event receipts and live same-group
+publisher scope, and correlates the canonical Desktop prepared 9–11 index.
+Its result is a predecessor observation, not a signed 9–11 receipt. It
+does not write a Portal sidecar, insert a group, acknowledge or advance
+the journal. Mounting a commit still requires Desktop's actual witnessed
+9–11 events and a versioned Portal intake/adopter that can transact that
+exact next batch while preserving old group and loan records.
+
+The Desktop stored-state parser and delivery verifier have a separate
+V3-pending dispatch when explicitly supplied the isolated
+`IsolatedDesktopPendingV3` observation. It validates the exact state keys,
+version, index pin and both old delivery ranges in one query-only
+transaction. The normal `DesktopOutbox.verify()` does not supply that type
+and refuses V3. The test reopens a disposable projection on disk with real
+copied ACK8 receipts and synthetic pending events. This is not a production
+migration, a full guarded V3 reopen, or a writer: mounting still needs an
+authenticated reciprocal mode negotiation and verified current V3
+guard, journal/domain digests, and unchanged Portal ACK8 guard.
+
+The isolated reciprocal preflight uses the existing private V2 card mTLS
+pair and its role-pinned independent G41 marker; it then exchanges one
+bounded canonical transcript requiring the exact same ACK8 pointers,
+prepared-index digest and prospective 9–11 range under distinct roles.
+Each caller verifies its own role's local journal snapshot independently.
+The preflight refuses a future guard instead of treating a proposed state
+as committed. It is not registered in any normal dispatcher, witnesses no
+third card, and does not prepare or finish a journal mutation. A future
+combined writer must authenticate an actually committed V3 post-state
+instead of passing that state to this predecessor-only handshake.
+
+The unmounted Desktop V3 guarded-reopen invariant now requires a physical
+committed D20 guard, a fresh independent Desktop successor witness, an
+unchanged Portal ACK8 witness, and exactly one successor commit with journal
+events 9–11 from that same operation. It rechecks complete local
+schema/domain/journal digests and validates the old mappings plus all three
+role-local paper holds. It does not turn the prepared ACK8 handshake into
+a successor witness. The exercised negative case uses the real ACK8 Store
+and genuine reciprocal marker and proves they cannot stand in for a
+committed V3 post-state. No positive successor reopen is asserted until a
+combined, guarded writer can produce that state. The writer must ensure
+that only the third card's ownership/projection rows change, without
+updating either old loan.
+
+The unmounted local handoff coordinator persists one exact, owner-only plan
+for the selected Profile Store revision, card bytes, paper removal and
+prepared generation. It re-observes the role witness and current operator
+and publisher before attempting only the local paper/profile step. The
+unchanged Store guard requires profile metadata to be written inside the
+uncommitted transaction before the independent paper fence is synced.
+An interruption after that sync safely rolls back the profile row but
+leaves the physical fence in place. The resulting
+`fenced-profile-pending` receipt is explicitly not success: another local
+call observes it without touching the card, since the existing Store
+blocks all edits to an independently held card. No automatic unlock,
+authentication bypass, D20 event write or Portal retry is provided.
+
+The unmounted internal V3 draft assertion is separate from read-only
+reopen: it requires the actual active Desktop `_Ticket` inside its
+persisting phase and the matching still-held role marker and pending disk
+guard. It compares the exact freshly checked local handoff plan and physical
+hold, both old D21 receipts, and the new operation's 9–11 front-only payload
+and complete journal/domain hashes. It does not insert events, commit, or
+produce receipts. The tested writable projection is disposable material
+validation only, not a guarded ticket. A future combined writer must
+provide its own held-marker-compatible local plan/hold recheck; the public
+ACK8 observer tries a new witness verify that correctly denies while a
+ticket is held. No draft validator is mounted in normal Store execution.
+
+The held-ticket local recheck no longer accepts an arbitrary callback.
+It keeps the briefly authorized V1 operator/profile context from before
+the V2 card marker prepare, pins the exact held ticket and physical D20
+pending guard, and rechecks the same local plan bytes, committed profile
+revision and third-card fence inside that ticket. It calls the original
+V1 account check and private transport authorization, not a new V2
+marker operation. A real disposable test reserves a workerd ticket,
+checks it while held, denies wrong/expired/tampered evidence, and rolls
+back the empty local SQLite transaction. The isolated witness is then
+discarded, not artificially finished or unheld. No 9–11 write or Portal
+receipt is produced.
+
+The explicitly isolated Desktop combined writer now inserts one physically
+held card, renders its front and commits the exact prepared freeze/projection/
+grant at 9–11 inside one ordinary D20 SQLite ticket. The writer requires the
+specific successfully negotiated reciprocal transcript, not a plain ACK8
+marker. It validates the SQL draft before commit, checks the resulting local
+state, finishes the independent Desktop witness, and reopens the physical
+guard to verify the resulting pending state. Its outcome only reports
+Desktop-pending: ACK remains 8 and the pending reader returns only original
+offers 2–4 and 6–8. An ambiguous local marker finish remains quarantined by
+the existing transaction mechanism. The ordinary opener does not recognize
+V3; no Portal adoption, browser routing, or rollout is included.
+
+The unmounted isolated Portal intake now accepts exact 9–11 bytes from the
+already witnessed Desktop successor, only while Portal independently still
+witnesses the prepared ACK8 floor. It validates the approved current actor,
+canonical prior offers, separate account receipt, and front-only batch. Its
+real D21 transaction preserves the old D21 proofs and C64 group, projection,
+reservation, loan and outbox rows. It returns a real committed Portal
+receipt for 9–11 with the exact committed guard and offer digest. The
+test admits private mTLS frames after rejecting altered bytes, wrong scope
+and expiry. No normal Portal listener, recipient view, Desktop receipt
+adopter, or publication gate is changed; the Desktop watermark is still 8.
+
+The separate isolated Desktop adopter pins the original still-pending
+Desktop guard and the independently current committed Portal ACK11 guard
+and validates the exact signed receipt, request, response and stored offer.
+Its private opener rejects legacy/default use, and its single local
+transaction appends only the D21 receipt and its D20 commit/state metadata;
+the event head and domain bytes are unchanged. The new current Desktop
+witness must finish and be reacquired on reopen. This adopter never resends
+the offer and the isolated snapshot reader still only returns the prior
+two offers; no ordinary multi-card availability or release is mounted.
+
+The isolated adopted-reader checks both current role witnesses, canonical
+catalog entries keyed by card and generation, Portal batch/event receipts,
+and exact current scoped publisher evidence before entering the existing
+protected C17 available/Mine read. Its optional private inventory reports
+all authorized catalog identities with their actual C64 disposition; it
+does not turn a returned card into an available one. The mTLS rehearsal
+observes three distinct same-group inventory records, two return-pending
+and only one currently claimable, and an empty Mine list. Wrong group,
+substituted commit and stale opposite pointer are denied. No normal
+WebAuthn/UI route, write operation, or rollout is mounted.
+
+An isolated second-card stager can additionally preserve a genuinely
+unclaimed first card. It requires a role-local Portal ACK5 receipt on the
+private mTLS pair, the same independently witnessed marker pointers,
+exact prior offer/receipt rows and C64 digital-ready handover/projection,
+and absence of a scoped active loan. The Desktop still checks its exact
+old reservation mapping and original physical hold. No proof is inferred
+from a missing Desktop loan, and the existing active-loan path is unchanged.
+The associated real rehearsal performs actual ACK8 and ACK11 adoption and
+then observes all three eligible offers once in protected C17
+`cards.available`, with zero claims and foreign group denied. No
+production route or publication has been enabled.
+
+The isolated adopted collection now accepts exact C17 claim, retain and
+return evidence only with its original live member reauthorization and
+one selected verified card/generation. The existing guarded C64 action
+executes the request; the other indexed cards are not eligible targets
+inside that write. A fresh current Portal witness is reacquired for
+each action/read. In the rehearsal, card 3 can be claimed, retained and
+returned; Mine shows the exact active loan and then empties, while the
+other two remain available and their stored projections, reservations
+and loans are unchanged. The original Desktop ACK11 guard is untouched
+and the live Portal progress guard advances at the same watermark. The
+Portal return is confirmed locally; Desktop D23 receipt import and
+normal browser routing are not included.
+
+An isolated terminal D23 descendant now imports the exact three witnessed
+events for one adopted card and its authenticated actor (claim, retain and
+return). The Portal poll supplies a signed proof of its fresh progress guard,
+which is separate from the original ACK11 grant receipt; the latter remains
+byte-for-byte unchanged in Desktop D21. The existing D23 committer applies
+the validated events locally. Current role witnesses are reacquired on
+reopen, the existing completion and return are verified, and replay returns
+the same local acknowledgement without new writes. The temporary narrow
+path requires the exact terminal prefix at cursor zero; it is not a general
+multi-card progress poll, no paper release is done, and no regular browser
+or Supervisor route is mounted.

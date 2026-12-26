@@ -548,6 +548,11 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
 
                 followup = catalog_followup_requested(options,paired_fictional=(
                     normal_private_beta and same_profile and getattr(store,"_haos_approved_existing_profile",False) is True))
+                if (followup and os.environ.get("LTM_CATALOG_SUPERVISOR_REHEARSAL")=="1"
+                        and os.environ.get("LTM_CATALOG_V3_SUPERVISOR_REHEARSAL")=="1"):
+                    from haos_normal_catalog_issue import DesktopV3ReceiptHandoff
+
+                    server.haos_v3_read_handoff = DesktopV3ReceiptHandoff(deployment_root)
                 bind_fictional_card_issue(server,deployment_root,catalog_followup_opt_in=followup)
                 prepare_catalog = getattr(server,"haos_catalog_prepare",None)
                 if followup and callable(prepare_catalog):
@@ -575,6 +580,17 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
                 from distrikt.app.haos_shared_card_return import fetch_shared_group_return
 
                 def follow_card_read():
+                    handoff = getattr(server,"haos_v3_read_handoff",None)
+                    receipt = handoff.current() if handoff is not None else None
+                    if receipt is not None:
+                        from haos_reviewed_browser_peer import serve_disposable_v3_member_work
+
+                        outcome = serve_disposable_v3_member_work(handoff,deadline=monotonic()+3)
+                        if type(outcome) is dict and outcome.get("contiguous_sequence") in (1,2,3):
+                            # Exact signed D23 adoption completed; fixture-only
+                            # status, never expose actor, card or receipt bytes.
+                            print(f"LTM-V3-CI-DESKTOP-ADOPTED {outcome['contiguous_sequence']}",flush=True)
+                        return
                     result = supply_pending_card_read(deadline=monotonic()+3)
                     shared = type(result) is tuple and len(result) == 2 and result[0] == "shared_return_ready"
                     catalog = type(result) is tuple and len(result) == 2 and result[0] == "catalog_progress_ready"

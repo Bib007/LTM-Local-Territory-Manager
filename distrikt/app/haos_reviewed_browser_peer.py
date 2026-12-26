@@ -26,7 +26,68 @@ def _shared_progress_hint(link, result, deadline, *, adopted):
     return ("shared_return_ready",account)
 
 
-def _answer_reviewed_read(link, *, peers, credential_id, witness_key, deadline):
+def _supply_isolated_v3_read(link, *, authorization, credential_id, receipt_view, opt_in,
+                             adopt_progress=False,progress=None):
+    """Send only the read-only ACK11 frame after independently rechecking both roles."""
+    from dataclasses import replace
+    from desktop_outbox import guard_path, read_guard
+    from haos_normal_catalog_issue import (
+        _IsolatedV3Receipt, _V3_RECEIPT_SEAL, _adopted_v3_manifest,
+        _IsolatedV3Progress,_V3_PROGRESS_SEAL,capture_isolated_progress_v3_catalog,
+        open_isolated_desktop_v3_progress,capture_isolated_adopted_v3_catalog,open_isolated_desktop_v3_receipt)
+    from portal.haos_offer_ack_browser import CATALOG_V3_ACK_BROWSER,CATALOG_V3_PROGRESS_BROWSER
+    from portal.haos_offer_expand import _OPT
+    from portal.haos_pair_setup import DESKTOP
+    from scripts.ltm2_fictional_pair_marker import _pointer, negotiate_congregation_card_marker
+
+    binding, authorize, deadline = authorization
+    require(opt_in==_OPT and type(receipt_view) is _IsolatedV3Receipt
+            and receipt_view.seal is _V3_RECEIPT_SEAL and credential_id==receipt_view.credential_id
+            and authorize()==binding==receipt_view.proof.binding
+            and receipt_view.proof.floor.workspace==DESKTOP/"card-journal"/"workspace"
+            and monotonic()<deadline)
+
+    def current():
+        guard = read_guard(guard_path(receipt_view.proof.floor.workspace))
+        require(guard["status"]=="committed" and guard["state"]["stream_sequence"]==11
+                and guard["state"]["card_offer_catalog"]==_adopted_v3_manifest(receipt_view.proof))
+        return guard["state"]
+
+    marker = negotiate_congregation_card_marker("desktop", link, local_journal=current,
+                                               authorize=authorize, deadline=deadline)
+    require(type(adopt_progress) is bool and (progress is None or adopt_progress
+            and type(progress) is _IsolatedV3Progress and progress.seal is _V3_PROGRESS_SEAL
+            and progress.original is receipt_view))
+    active = receipt_view if progress is None else progress
+    require(marker._pair["portal"]==_pointer("portal",active.portal_guard))
+    refreshed = replace(active,marker=marker,authorize=authorize,deadline=deadline)
+    opener = open_isolated_desktop_v3_receipt if progress is None else open_isolated_desktop_v3_progress
+    capture = capture_isolated_adopted_v3_catalog if progress is None else capture_isolated_progress_v3_catalog
+    with opener(refreshed) as store:
+        owner = store._desktop_outbox
+        with owner.lock:
+            observed = owner.verify()
+            require(observed==current())
+            raw = capture(store,refreshed,credential_id=credential_id)
+            authorize()
+            _frame(link,b"T",MAX_SYNC,deadline,CATALOG_V3_PROGRESS_BROWSER if adopt_progress else CATALOG_V3_ACK_BROWSER)
+            _frame(link,b"O",MAX_SYNC,deadline,raw)
+            reply = _read(link,1,deadline)
+            if reply==b"6" and adopt_progress:
+                from desktop_outbox import checked_uuid
+
+                # Only an authenticated hint. Portal's pointer may have
+                # advanced; do not treat its former guard as a receipt.
+                account = checked_uuid(_frame(link,b"U",36,deadline).decode("ascii"))
+                require(current()==observed and authorize()==binding)
+                return ("v3-progress-required",account,raw)
+            require(reply==b"1" and owner.verify()==observed and current()==observed)
+            authorize()
+    return True
+
+
+def _answer_reviewed_read(link, *, peers, credential_id, witness_key, deadline,
+                          v3_receipt_view=None, v3_rehearsal=None, v3_progress_mode=False, v3_progress=None):
     from distrikt.app.haos_card_workspace import _open_haos_desktop_card_store
 
     require(monotonic() < deadline)
@@ -37,6 +98,14 @@ def _answer_reviewed_read(link, *, peers, credential_id, witness_key, deadline):
     if hint == b"0":
         return False
     require(hint == b"1")
+    if v3_rehearsal is not None or v3_receipt_view is not None:
+        from distrikt.app.haos_card_workspace import _authorize_haos_desktop_card_peer
+
+        authorization = _authorize_haos_desktop_card_peer(link,peers=peers,
+            credential_id=credential_id,deadline=deadline)
+        return _supply_isolated_v3_read(link,authorization=authorization,credential_id=credential_id,
+                                        receipt_view=v3_receipt_view,opt_in=v3_rehearsal,
+                                        adopt_progress=v3_progress_mode,progress=v3_progress)
     with _open_haos_desktop_card_store(link,peers=peers,credential_id=credential_id,deadline=deadline) as store:
         owned, registry, credential, authorize, compare, initial = store._haos_card_exchange
         require((owned,registry,credential) == (link,peers,credential_id))
@@ -104,11 +173,67 @@ def _answer_reviewed_read(link, *, peers, credential_id, witness_key, deadline):
     return "return_ready" if result == b"2" else True
 
 
-def supply_pending_card_read(*, deadline):
+def supply_pending_card_read(*, deadline, v3_receipt_view=None, v3_rehearsal=None):
     """Offer data only on an explicit pending request from the paired Portal."""
     from distrikt.app.haos_reviewed_card_sender import _run_pending_exchange
     from portal.haos_pair_setup import DESKTOP
 
     if not (DESKTOP/"card-journal"/".workspace.d20-guard.json").is_file():
         return False
-    return _run_pending_exchange(_answer_reviewed_read,deadline=deadline)
+    if v3_receipt_view is None and v3_rehearsal is None:
+        return _run_pending_exchange(_answer_reviewed_read,deadline=deadline)
+    from functools import partial
+    from portal.haos_offer_expand import _OPT
+
+    require(v3_rehearsal==_OPT and v3_receipt_view is not None)
+    return _run_pending_exchange(partial(_answer_reviewed_read,v3_receipt_view=v3_receipt_view,
+                                         v3_rehearsal=v3_rehearsal),deadline=deadline)
+
+
+
+def serve_disposable_v3_member_work(handoff, *, deadline):
+    """One browser lease and at most one receipt poll; never repeat an action."""
+    from functools import partial
+    import os
+    from uuid import uuid4
+    from desktop_outbox import canonical,digest
+    from distrikt.app.haos_card_workspace import _authorize_haos_desktop_card_peer
+    from distrikt.app.haos_reviewed_card_sender import _run_pending_exchange
+    from haos_normal_catalog_issue import (DesktopV3ReceiptHandoff,fetch_isolated_v3_progress_evidence,
+                                            import_isolated_v3_progress_evidence)
+    from portal.haos_offer_expand import _OPT
+    from datetime import datetime,timezone
+
+    require(type(handoff) is DesktopV3ReceiptHandoff and
+            os.environ.get("LTM_CATALOG_SUPERVISOR_REHEARSAL")=="1" and
+            os.environ.get("LTM_CATALOG_V3_SUPERVISOR_REHEARSAL")=="1")
+    with handoff.flight():
+        original,previous = handoff.current(),handoff.progress()
+        require(original is not None)
+        read = partial(_answer_reviewed_read,v3_receipt_view=original,v3_rehearsal=_OPT,
+                       v3_progress_mode=True,v3_progress=previous)
+        result = _run_pending_exchange(read,deadline=deadline)
+        if result is True or result is False:
+            return result
+        require(type(result) is tuple and len(result)==3 and result[0]=="v3-progress-required")
+        _,account,raw = result
+
+        def receive(link,*,peers,credential_id,witness_key,deadline):
+            binding,authorize,end = _authorize_haos_desktop_card_peer(link,peers=peers,
+                credential_id=credential_id,deadline=deadline)
+            require(binding==original.proof.binding)
+            body = {"receive_after":{"stream_id":original.portal_guard["state"]["portal_stream"],"sequence":0},
+                    "max_events":3}
+            request = canonical(dict(installation_id=binding.desktop_id,peer_id=binding.portal_id,
+                security_epoch_id=binding.epoch_id,contract_version=binding.contract_version,endpoint="/v1/sync/exchange",
+                payload_sha256=digest(body),body=body,occurred_at=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                **{name:str(uuid4()) for name in ("request_id","operation_id","idempotency_key")}))
+            progress = fetch_isolated_v3_progress_evidence(link,view=original,snapshot=raw,request=request,
+                account_id=account,credential_id=credential_id,authorize=authorize,deadline=end,opt_in=_OPT,
+                previous=previous)
+            adopted,_ = import_isolated_v3_progress_evidence(progress,peers=peers,connection=link,
+                credential_id=credential_id,witness_key=witness_key)
+            handoff._advance(previous,progress)
+            return adopted
+
+        return _run_pending_exchange(receive,deadline=monotonic()+7)
