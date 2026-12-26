@@ -1020,6 +1020,7 @@ function portalPublisherPreview(setup){
      <button type="button" data-group-intent-save hidden>${ui('Gem flytteønsket')}</button>
      <button type="button" data-group-intent-wake hidden>${ui('Bed Portal kontrollere det gemte flytteønske')}</button>
      <button type="button" data-group-intent-ib-fence hidden>${ui('Sæt nye IB-testanmodninger på pause')}</button>
+     <button type="button" data-group-intent-card-account hidden>${ui('Klargør første kortkonto uden at udlevere et kort')}</button>
      <button type="button" data-group-intent-card-fence hidden>${ui('Sæt nye kortanmodninger på pause')}</button>
      <button type="button" data-group-intent-drain hidden>${ui('Kontrollér alle åbne sager')}</button>
      <button type="button" data-group-intent-retire hidden>${ui('Spær den gamle Portal-adgang')}</button>
@@ -1373,7 +1374,7 @@ document.addEventListener('change',event=>{
  panel.querySelector('[data-group-intent-status]').textContent='';
 });
 document.addEventListener('click',async event=>{
- const button=event.target.closest('[data-group-intent-review],[data-group-intent-save],[data-group-intent-wake],[data-group-intent-ib-fence],[data-group-intent-card-fence],[data-group-intent-drain],[data-group-intent-retire],[data-group-intent-adopt],[data-group-intent-prepare],[data-group-intent-handoff],[data-group-intent-key-offer],[data-group-intent-key-ack],[data-group-intent-prospective],[data-group-intent-disabled-target],[data-group-intent-active-target-cards]');
+ const button=event.target.closest('[data-group-intent-review],[data-group-intent-save],[data-group-intent-wake],[data-group-intent-ib-fence],[data-group-intent-card-account],[data-group-intent-card-fence],[data-group-intent-drain],[data-group-intent-retire],[data-group-intent-adopt],[data-group-intent-prepare],[data-group-intent-handoff],[data-group-intent-key-offer],[data-group-intent-key-ack],[data-group-intent-prospective],[data-group-intent-disabled-target],[data-group-intent-active-target-cards]');
  const panel=button?.closest('[data-group-intent]');
  if(!panel||panel.hidden||panel.disabled||button.hidden)return;
  const form=button.form, publisher=form.elements.publisher_id.value;
@@ -1382,6 +1383,7 @@ document.addEventListener('click',async event=>{
  const save=panel.querySelector('[data-group-intent-save]');
  const wake=panel.querySelector('[data-group-intent-wake]');
  const fence=panel.querySelector('[data-group-intent-ib-fence]');
+ const cardAccount=panel.querySelector('[data-group-intent-card-account]');
  const cardFence=panel.querySelector('[data-group-intent-card-fence]');
  const drain=panel.querySelector('[data-group-intent-drain]');
  const retire=panel.querySelector('[data-group-intent-retire]');
@@ -1428,14 +1430,14 @@ document.addEventListener('click',async event=>{
   }
   return;
  }
- if([wake,fence,cardFence,drain,retire].includes(button)){
+ if([wake,fence,cardAccount,cardFence,drain,retire].includes(button)){
   if(button.dataset.publisher!==publisher)return;
   const fencing=button===fence, stage={};
   portalGroupIntentReview.set(panel,stage);
   button.hidden=true;
   try{
    const operation=button===retire?{stage_retire_old:true}:button===drain?{stage_joined_drain:true}
-     :button===cardFence?{stage_card_fence:true}:fencing?{stage_ib_fence:true}:{stage_wake:true};
+     :button===cardAccount?{stage_prepare_first_card_account:true}:button===cardFence?{stage_card_fence:true}:fencing?{stage_ib_fence:true}:{stage_wake:true};
    const response=await(await api('/api/portal/publisher-group-intent',{publisher_id:publisher,...operation})).json();
    if(!form.isConnected||panel.hidden||portalGroupIntentReview.get(panel)!==stage
       ||form.elements.publisher_id.value!==publisher)return;
@@ -1453,6 +1455,9 @@ document.addEventListener('click',async event=>{
     }else if(response.status==='old_group_obligations_pending'&&drain){
      drain.dataset.publisher=publisher;drain.hidden=false;
     }
+   }else if(button===cardAccount){
+    if(response.status!=='first_card_account_confirmed')throw new Error();
+    output.textContent=I18n.text('Kortkontoen er klargjort. Der er ikke udleveret et kort.');
    }else if(button===cardFence){
     output.textContent=response.status==='old_card_admissions_fenced'
       ?I18n.text(response.obligations_pending
@@ -1460,6 +1465,7 @@ document.addEventListener('click',async event=>{
          :'Nye kortanmodninger er sat på pause. Portal fandt ingen åbne kortsager for denne konto.')
       :I18n.text('Portal bekræftede ikke kortpausen. Kontrollér status før et nyt forsøg.');
     if(response.status==='old_card_admissions_fenced'&&drain){
+     if(cardAccount)cardAccount.hidden=true;
      drain.dataset.publisher=publisher;drain.hidden=false;
     }
    }else if(fencing){
@@ -1467,6 +1473,7 @@ document.addEventListener('click',async event=>{
      ?I18n.text('Nye IB-testanmodninger er sat på pause. Eksisterende sager kan stadig afsluttes.')
      :I18n.text('Portal bekræftede ikke pausen. Kontrollér status før et nyt forsøg.');
     if(response.status==='pilot_ib_admission_fenced'&&cardFence){
+     if(cardAccount){cardAccount.dataset.publisher=publisher;cardAccount.hidden=false;}
      cardFence.dataset.publisher=publisher;cardFence.hidden=false;
     }
    }else{

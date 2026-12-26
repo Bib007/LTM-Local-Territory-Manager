@@ -286,7 +286,7 @@ def guarded_group_intent(journal, store, accounts, token, request, *, lock):
     target_shape=({"publisher_id","target_review"},{"publisher_id","target_review","review"})
     post_fields={"stage_adopt_retirement":"adopt_retirement","stage_prepare_target":"prepare_target",
                  "stage_issue_handoff":"issue_handoff","stage_key_offer":"key_offer","stage_key_ack":"key_ack"}
-    phases=frozenset(("stage_wake","stage_ib_fence","stage_card_fence","stage_joined_drain","stage_retire_old","stage_prospective_sides","stage_disabled_target","stage_active_target_cards","stage_publish_target",*post_fields))
+    phases=frozenset(("stage_wake","stage_ib_fence","stage_prepare_first_card_account","stage_card_fence","stage_joined_drain","stage_retire_old","stage_prospective_sides","stage_disabled_target","stage_active_target_cards","stage_publish_target",*post_fields))
     phase_shapes=tuple({"publisher_id",phase} for phase in phases)
     if (type(request) is not dict or set(request) not in (*intent_shape,*target_shape,*phase_shapes)
             or ("review" in request and type(request["review"]) is not dict)
@@ -348,6 +348,11 @@ def guarded_group_intent(journal, store, accounts, token, request, *, lock):
                 return prepare_or_retire_reviewed_group(store,accounts,token,owner=journal,local_id=saved.local_id,
                     wake=wake,desktop=journal.pointer(),portal=portal,revalidate=revalidate,gate=gate,
                     deadline=fields["deadline"],retire=request.get("stage_retire_old") is True)
+            if request.get("stage_prepare_first_card_account") is True:
+                from distrikt.app.haos_reviewed_card_sender import prepare_first_reviewed_card_account
+
+                return prepare_first_reviewed_card_account(store,accounts,token,journal=journal,local_id=saved.local_id,
+                    wake=wake,desktop=journal.pointer(),portal=portal,gate=gate,revalidate=revalidate,deadline=fields["deadline"])
             if request.get("stage_card_fence") is True:
                 from distrikt.app.haos_reviewed_card_sender import fence_reviewed_group_cards
 

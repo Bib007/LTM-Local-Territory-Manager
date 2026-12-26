@@ -1308,7 +1308,10 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
                 return
             for selector,status in (
                 ("review","review_only"),("save","intent_recorded"),("wake","intent_scope_exchanged"),
-                ("ib-fence","pilot_ib_admission_fenced"),("card-fence","old_card_admissions_fenced"),
+                ("ib-fence","pilot_ib_admission_fenced"),
+                *((("card-account","first_card_account_confirmed"),)
+                  if os.environ.get("LTM_CI_F71_CLOSED_HISTORY")=="1" else ()),
+                ("card-fence","old_card_admissions_fenced"),
                 ("drain","portal_readiness_recorded"),("retire","old_group_scope_retired"),("adopt","old_scope_quarantined")):
                 step("[data-group-intent-"+selector+"]",status)
             old=select(publisher)

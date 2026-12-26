@@ -168,6 +168,33 @@ def _with_reviewed_transfer_card_link(ordinary_store, *, wake, desktop, portal, 
     return _run_pending_exchange(exchange,deadline=deadline)
 
 
+def prepare_first_reviewed_card_account(store,accounts,token,*,journal,local_id,wake,desktop,portal,gate,
+                                        revalidate,deadline):
+    """Reuse the stock first-card account exchange without issuing any card."""
+    from distrikt.app.haos_card_account_sender import send_committed_first_card_account
+    from haos_card_authorization import stage_normal_first_card_account
+    from portal.haos_peer_transport import ReviewedGroupWake
+
+    require(type(wake) is ReviewedGroupWake and callable(revalidate))
+
+    def exchange(connection,*,deadline,**wire):
+        require(revalidate(desktop,portal,deadline) is True)
+        with journal.checked_live_card_target(store,accounts,token,publisher_id=local_id,gate=gate,
+                                             portal_pointer=portal,deadline=deadline) as (member,check):
+            require((member.account_id,member.publisher_id,member.group_id,member.revision,member.enabled)
+                    ==(wake.account,wake.query.publisher_id,wake.query.old_group_id,wake.query.access_revision,True))
+            check()
+
+        return send_committed_first_card_account(connection,deadline=deadline,**wire,
+            _prepare=lambda checked:stage_normal_first_card_account(checked,store,accounts,journal,token,
+                    publisher_id=local_id,gate=gate,portal_pointer=portal,deadline=deadline,expected_access=member))
+
+    receipt=_run_pending_exchange(exchange,deadline=deadline)
+    require(type(receipt) is dict and receipt.get("contiguous_sequence")==1
+            and receipt.get("committed_watermark")==1)
+    return {"status":"first_card_account_confirmed"}
+
+
 def fence_reviewed_group_cards(ordinary_store, *, wake, desktop, portal, revalidate, deadline):
     """Independent V2 card role + bounded V1 paired recheck for one reviewed intent."""
     from portal.haos_version_gate import VersionPointer

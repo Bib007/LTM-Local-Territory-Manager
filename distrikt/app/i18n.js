@@ -869,6 +869,8 @@ const I18n={
   "Portal svarede ikke ved seneste test.":"Portal did not respond to the last test.",
   "Forbindelsen kunne ikke bekræftes ved seneste test.":"The last test could not verify the connection.",
   "Forbindelsestest er ikke tilgængelig.":"Connection testing is unavailable.",
+  "Klargør første kortkonto uden at udlevere et kort":"Set up the first card account without issuing a territory",
+  "Kortkontoen er klargjort. Der er ikke udleveret et kort.":"The card account is ready. No territory was issued.",
   "En forbindelsestest kører allerede.":"A connection test is already running.",
   "Husnumre i denne vejlinje: {numbers}":"House numbers on this street line: {numbers}",
   "Forhåndsvisningen ændres, når du vælger et interval. Vælg Gem og fremvis kort for at bruge ændringen i print og eksport.":"The preview updates when you choose a range. Select Save and show card to use the change in print and exports.",
