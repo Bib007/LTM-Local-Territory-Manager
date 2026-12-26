@@ -1011,9 +1011,14 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
         raise ValueError("Expected the bounded Desktop browser relay")
 
     owner_requests = 0
+    # Retain exact static bytes served by this installed candidate for this
+    # browser only. Chromium disables its cache under Playwright routing,
+    # otherwise every reload serializes dozens of Docker exec requests.
+    static_assets = {}
+    static_bytes = 0
 
     def relay(route):
-        nonlocal owner_requests
+        nonlocal owner_requests, static_bytes
         request = route.request
         url = urlsplit(request.url)
         if f"{url.scheme}://{url.netloc}" != ORIGIN or request.method not in ("GET","POST"):
@@ -1022,6 +1027,13 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
         path = url.path or "/"
         if url.query:
             path += "?" + url.query
+        static = (request.method == "GET" and not url.query
+                  and re.fullmatch(r"/(?:vendor/)?[a-zA-Z0-9_.-]+\.(?:js|css|svg|png)", path)
+                  is not None)
+        if static and path in static_assets:
+            headers, decoded = static_assets[path]
+            route.fulfill(status=200,headers=headers,body=decoded)
+            return
         raw = base64.b64encode(request.post_data_buffer or b"").decode()
         packet = json.dumps([request.method,path,list(request.all_headers().items()),raw]).encode()
         owner_step = request.method == "POST" and path == "/api/portal/publisher-group-intent"
@@ -1052,6 +1064,10 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
                     login_probe["state"] = (
                         "200-profile" if status == 200 and type(decode_object(decoded).get("profile")) is dict
                         else status_kind(status))
+        if (static and status == 200 and static_bytes + len(decoded) <= 16 * 1024 * 1024
+                and not any(k.lower() in ("set-cookie","vary","content-encoding") for k in headers)):
+            static_assets[path] = (headers,decoded)
+            static_bytes += len(decoded)
         route.fulfill(status=status,headers=headers,body=decoded)
 
     def response(path):
