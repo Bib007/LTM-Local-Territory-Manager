@@ -45,7 +45,7 @@ class _CongregationIntake(SyntheticInbox):
         self._first_account = ContextVar("ltm_first_card_account", default=None)
         self._return_check = ContextVar("ltm_normal_return_check", default=None)
         self._normal_congregation_view = ContextVar("ltm_normal_congregation_view", default=None)
-        self._reviewed_card_fence = ContextVar("ltm_reviewed_card_fence", default=None)
+        self._reviewed_card_action = ContextVar("ltm_reviewed_card_action", default=None)
         self._initialize(registry, binding, credential_id, slot["desktop_stream"], slot["portal_stream"],
                          tls=tls, witness_key=witness_key, synthetic_ib_enabled=False,
                          fixture_marker=marker.participant("portal"), trusted_recipient=trusted_recipient)

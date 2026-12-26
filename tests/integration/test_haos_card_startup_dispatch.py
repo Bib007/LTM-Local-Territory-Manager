@@ -52,12 +52,12 @@ class CardStartupDispatchTest(unittest.TestCase):
 
 class ReviewedCardFenceScopeTest(unittest.TestCase):
     def test_exact_peer_source_and_read_only_action_are_bound(self):
-        from portal.domain_guard import _owned_reviewed_card_fence
-        from portal.haos_peer_transport import VerifiedGroupIntent
+        from portal.domain_guard import _owned_reviewed_card_action
+        from portal.haos_peer_transport import CommittedGroupRemap, VerifiedGroupIntent
         from portal.haos_targeted_intake import _CongregationIntake
 
         inbox = object.__new__(_CongregationIntake)
-        inbox._reviewed_card_fence = ContextVar("test_exact_card_fence", default=None)
+        inbox._reviewed_card_action = ContextVar("test_exact_card_fence", default=None)
         inbox._live_transport = Mock()
         source = object.__new__(delivery._TransferFenceSource)
         source._intent = object.__new__(VerifiedGroupIntent)
@@ -65,23 +65,35 @@ class ReviewedCardFenceScopeTest(unittest.TestCase):
         link, other_link, commit = object(), object(), object()
 
         def run_read():
-            self.assertTrue(_owned_reviewed_card_fence(inbox, link, source, None))
-            self.assertFalse(_owned_reviewed_card_fence(inbox, link, source, commit))
-            self.assertFalse(_owned_reviewed_card_fence(inbox, other_link, source, None))
-            self.assertFalse(_owned_reviewed_card_fence(inbox, None, source, None))
-            self.assertFalse(_owned_reviewed_card_fence(inbox, link, object(), None))
+            self.assertTrue(_owned_reviewed_card_action(inbox, link, source, None))
+            self.assertFalse(_owned_reviewed_card_action(inbox, link, source, commit))
+            self.assertFalse(_owned_reviewed_card_action(inbox, other_link, source, None))
+            self.assertFalse(_owned_reviewed_card_action(inbox, None, source, None))
+            self.assertFalse(_owned_reviewed_card_action(inbox, link, object(), None))
             raise RuntimeError("abort the read")
 
-        self.assertFalse(_owned_reviewed_card_fence(inbox, link, source, None))
+        self.assertFalse(_owned_reviewed_card_action(inbox, link, source, None))
         with self.assertRaises(RuntimeError):
-            delivery._with_reviewed_card_fence(inbox, link, source, "read", run_read)
-        self.assertIsNone(inbox._reviewed_card_fence.get())
+            delivery._with_reviewed_card_action(inbox, link, source, "read", run_read)
+        self.assertIsNone(inbox._reviewed_card_action.get())
 
         def run_fence():
-            self.assertTrue(_owned_reviewed_card_fence(inbox, link, source, None))
-            self.assertTrue(_owned_reviewed_card_fence(inbox, link, source, commit))
+            self.assertTrue(_owned_reviewed_card_action(inbox, link, source, None))
+            self.assertTrue(_owned_reviewed_card_action(inbox, link, source, commit))
 
-        delivery._with_reviewed_card_fence(inbox, link, source, "fence", run_fence)
-        self.assertFalse(_owned_reviewed_card_fence(inbox, link, source, commit))
+        delivery._with_reviewed_card_action(inbox, link, source, "fence", run_fence)
+        self.assertFalse(_owned_reviewed_card_action(inbox, link, source, commit))
         self.assertEqual(inbox._live_transport.call_count, 2)
         self.assertEqual(source.check.call_count, 2)
+
+        # A reviewed request cannot stand in for the later committed plan.
+        from portal.access_policy import AccessDenied
+        with self.assertRaises(AccessDenied):
+            delivery._with_reviewed_card_action(inbox,link,source,"stage",run_fence)
+        source._intent=object.__new__(CommittedGroupRemap)
+        with self.assertRaises(AccessDenied):
+            delivery._with_reviewed_card_action(inbox,link,source,"fence",run_fence)
+        with self.assertRaises(RuntimeError):
+            delivery._with_reviewed_card_action(inbox,link,source,"read_stage",run_read)
+        delivery._with_reviewed_card_action(inbox,link,source,"stage",run_fence)
+        self.assertIsNone(inbox._reviewed_card_action.get())

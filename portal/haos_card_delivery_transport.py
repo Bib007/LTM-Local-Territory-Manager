@@ -439,23 +439,25 @@ class _TransferFenceSource:
         return self._utc_until
 
 
-def _with_reviewed_card_fence(inbox,connection,source,operation,apply):
+def _with_reviewed_card_action(inbox,connection,source,operation,apply):
     """Pin only the verified peer action, source and live connection."""
-    from .haos_peer_transport import VerifiedGroupIntent
+    from .haos_peer_transport import CommittedGroupRemap, VerifiedGroupIntent
     from .haos_targeted_intake import _CongregationIntake
 
-    require(type(source) is _TransferFenceSource and type(source._intent) is VerifiedGroupIntent
-            and operation in ("fence","read") and connection is not None and callable(apply))
+    require(type(source) is _TransferFenceSource
+            and ((operation in ("fence","read") and type(source._intent) is VerifiedGroupIntent)
+                 or (operation in ("stage","read_stage") and type(source._intent) is CommittedGroupRemap))
+            and connection is not None and callable(apply))
     if type(inbox) is not _CongregationIntake:
         return apply()
-    require(inbox._reviewed_card_fence.get() is None)
+    require(inbox._reviewed_card_action.get() is None)
     inbox._live_transport(connection)
     source.check()
-    token=inbox._reviewed_card_fence.set((operation,source,connection))
+    token=inbox._reviewed_card_action.set((operation,source,connection))
     try:
         return apply()
     finally:
-        inbox._reviewed_card_fence.reset(token)
+        inbox._reviewed_card_action.reset(token)
 
 
 def fence_and_read_reviewed_transfer_cards(inbox, *, connection,intent,read_current,deadline):
@@ -470,9 +472,9 @@ def fence_and_read_reviewed_transfer_cards(inbox, *, connection,intent,read_curr
         return intent.scope
 
     inbox._live_transport(connection)
-    _with_reviewed_card_fence(inbox,connection,source,"fence",lambda:
+    _with_reviewed_card_action(inbox,connection,source,"fence",lambda:
         inbox._fence_transfer_admission(connection=connection,source=source,intent=intent,recheck=recheck))
-    mark,pending=_with_reviewed_card_fence(inbox,connection,source,"read",lambda:
+    mark,pending=_with_reviewed_card_action(inbox,connection,source,"read",lambda:
         inbox._read_fenced_transfer_cards(connection=connection,source=source,intent=intent,recheck=recheck))
     inbox._live_transport(connection)
     recheck()
@@ -522,7 +524,7 @@ def receive_reviewed_transfer_card_fence(link, *, runtime,registry,binding,crede
 
         directory=runtime._read_current_transfer_directory(intent,deadline=deadline)
         source=_TransferFenceSource(inbox=inbox,intent=intent,read_current=current,deadline=deadline)
-        mark,pending=_with_reviewed_card_fence(inbox,link,source,"read",lambda:
+        mark,pending=_with_reviewed_card_action(inbox,link,source,"read",lambda:
             inbox._read_fenced_transfer_cards(connection=link,source=source,intent=intent,recheck=current))
         pointer=VersionPointer("portal",**_pointer("portal",mark))
         require(runtime._read_current_transfer_directory(intent,deadline=deadline)==directory
@@ -554,7 +556,8 @@ def stage_reviewed_transfer_portal_side(inbox,directory,*,connection,plan,rechec
             and callable(recheck) and recheck()==plan and monotonic()<deadline)
     source=_TransferFenceSource(inbox=inbox,intent=plan,read_current=recheck,deadline=deadline)
     portal_directory=directory.stage_reviewed_group_remap(plan,recheck=recheck)
-    inbox._stage_pending_group_remap(connection=connection,source=source,plan=plan,recheck=recheck)
+    _with_reviewed_card_action(inbox,connection,source,"stage",lambda:
+        inbox._stage_pending_group_remap(connection=connection,source=source,plan=plan,recheck=recheck))
     require(recheck()==plan)
     return portal_directory
 
@@ -637,7 +640,8 @@ def receive_reviewed_transfer_side_stage(link,*,runtime,registry,binding,credent
     inbox=_CongregationIntake(registry=registry,binding=binding,credential_id=credential_id,slot=slot,tls=tls,
                             witness_key=witness_key,marker=marker,trusted_recipient=lambda *_:None)
     source=_TransferFenceSource(inbox=inbox,intent=plan,read_current=current,deadline=deadline)
-    card=inbox._read_reviewed_group_card_side_stage(connection=link,source=source,plan=plan,recheck=current,marker=marker)
+    card=_with_reviewed_card_action(inbox,link,source,"read_stage",lambda:
+        inbox._read_reviewed_group_card_side_stage(connection=link,source=source,plan=plan,recheck=current,marker=marker))
     require(directory_receipt.desktop==directory_desktop and directory_receipt.portal==portal_directory)
     _send_scope_frame(link,{"status":"portal_sides_witnessed","old_card_revision":card.old_card_revision,
         "cards": [card.desktop.request_value(),card.portal.request_value()],
