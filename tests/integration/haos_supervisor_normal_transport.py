@@ -526,20 +526,31 @@ finally:
         self.checkpoint = f'read-normal-{channel}-witness-pointers'
         diagnostic=channel=="directory" and os.environ.get("LTM_CI_F71_REVIEWED_TRANSFER")=="1"
         prefix=("env","LTM_CI_F71_DIRECTORY_DIAG=1") if diagnostic else ()
-        try:
-            raw=self.command(DESK,*prefix,"python3","-m","portal.haos_setup",command,timeout=12)
-        except subprocess.CalledProcessError as failure:
-            if diagnostic:
-                record=re.findall(rb"(?m)^LTM-F71-DIRECTORY-BASELINE desktop "
-                    rb"(?:settings|paired-binding|listener-bind|tls|local-revision|remote-frame|receipt-check|relay-finish) "
-                    rb"(?:address-in-use|eof-or-denied|timeout|sqlite|invalid-or-io)$",failure.stderr or b"")
-                portal=self.run("docker","logs","--tail","45",self.app(PORT),check=False)
-                record+=re.findall(rb"(?m)^LTM-F71-DIRECTORY-BASELINE portal "
-                    rb"(?:settings|pair-before|local-revision|pair-after|send-frame)$",
-                    (portal.stdout or b"")+b"\n"+(portal.stderr or b""))[-1:]
-                for row in record:
-                    print(row.decode("ascii"),flush=True)
-            raise
+        from time import monotonic, sleep
+        retry_by=monotonic()+9
+        busy=b"LTM-F71-DIRECTORY-BASELINE desktop listener-bind address-in-use"
+        while True:
+            try:
+                raw=self.command(DESK,*prefix,"python3","-m","portal.haos_setup",command,timeout=12)
+                break
+            except subprocess.CalledProcessError as failure:
+                error=failure.stderr or b""
+                # Only a failure to acquire the loopback socket can be retried:
+                # no handshake, pointer exchange or witness mutation has occurred.
+                if diagnostic and busy in error.splitlines() and monotonic()<retry_by:
+                    sleep(.4)
+                    continue
+                if diagnostic:
+                    record=re.findall(rb"(?m)^LTM-F71-DIRECTORY-BASELINE desktop "
+                        rb"(?:settings|paired-binding|listener-bind|tls|local-revision|remote-frame|receipt-check|relay-finish) "
+                        rb"(?:address-in-use|eof-or-denied|timeout|sqlite|invalid-or-io)$",error)
+                    portal=self.run("docker","logs","--tail","45",self.app(PORT),check=False)
+                    record+=re.findall(rb"(?m)^LTM-F71-DIRECTORY-BASELINE portal "
+                        rb"(?:settings|pair-before|local-revision|pair-after|send-frame)$",
+                        (portal.stdout or b"")+b"\n"+(portal.stderr or b""))[-1:]
+                    for row in record:
+                        print(row.decode("ascii"),flush=True)
+                raise
         pair=json.loads(raw.stdout)
         self.checkpoint = f'provision-normal-{channel}-witness'
         self.command(DESK,"python3","-c",program,data=json.dumps(
