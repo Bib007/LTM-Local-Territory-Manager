@@ -53,6 +53,9 @@ _GROUP_CAPABILITY = b"LTM-CARD-GCHECK---1"
 _SHARED_MEMBER = b"LTM-CARD-MEMBER---1"
 _SHARED_RETURN = b"LTM-CARD-GRETURN--1"
 _REVIEWED_RETURN = b"LTM-CARD-RETURN---1"
+_REVIEWED_CLOSING_ACK = b"LTM-CARD-CLOSEACK-1"
+_REVIEWED_SURRENDER = b"LTM-CARD-SURREND-1"
+_REVIEWED_RELEASE = b"LTM-CARD-RELSE---1"
 _BROWSER_READ = b"LTM-CARD-BROWSER--1"
 _EMPTY_BROWSER_OFFER = b'{"empty_baseline":true}'
 _BASELINE_POINTERS = b"LTM-CARD-POINTERS-1"
@@ -638,9 +641,10 @@ class _CardCheck(socketserver.BaseRequestHandler):
                 _report_reviewed_card_failure(error)
                 raise
             return
-        if request in (_ACCOUNT,_REVIEWED_CARD,_REVIEWED_RETURN,_REVIEWED_GROUP,_SHARED_MEMBER,_SHARED_RETURN,_GROUP_CAPABILITY):
+        if request in (_ACCOUNT,_REVIEWED_CARD,_REVIEWED_RETURN,_REVIEWED_CLOSING_ACK,_REVIEWED_SURRENDER,_REVIEWED_RELEASE,_REVIEWED_GROUP,_SHARED_MEMBER,_SHARED_RETURN,_GROUP_CAPABILITY):
             from .haos_card_delivery_transport import (receive_first_account_frames, receive_reviewed_card_frames,
-                                                        receive_reviewed_return_frames,
+                                                        receive_reviewed_return_frames, receive_reviewed_closing_ack_frames,
+                                                        receive_reviewed_surrender_frames,receive_reviewed_release_frames,
                                                         receive_shared_group_reservation_frames,
                                                         receive_shared_member_frames,
                                                         receive_shared_group_return_frames)
@@ -674,6 +678,9 @@ class _CardCheck(socketserver.BaseRequestHandler):
                         return
                 receive = {_ACCOUNT:receive_first_account_frames,_REVIEWED_CARD:receive_reviewed_card_frames,
                            _REVIEWED_RETURN:receive_reviewed_return_frames,
+                           _REVIEWED_CLOSING_ACK:receive_reviewed_closing_ack_frames,
+                           _REVIEWED_SURRENDER:receive_reviewed_surrender_frames,
+                           _REVIEWED_RELEASE:receive_reviewed_release_frames,
                            _REVIEWED_GROUP:receive_shared_group_reservation_frames,
                            _SHARED_MEMBER:receive_shared_member_frames,
                            _SHARED_RETURN:receive_shared_group_return_frames}[request]

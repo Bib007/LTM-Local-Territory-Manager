@@ -69,8 +69,10 @@ def capture_synthetic_snapshot(store, peer_store, connection, credential_id, *, 
 
 def _capture_snapshot(store, peer_store, connection, credential_id, *, targeted=None, shared_group=None,
                       owned_card_profile=False, pending_owned_card=False, terminal_return=False, shared_member=False,
-                      next_targeted_span=False):
+                      next_targeted_span=False, addressed_release=False):
     require(type(terminal_return) is bool and (not terminal_return or (owned_card_profile and not pending_owned_card)))
+    require(type(addressed_release) is bool and (not addressed_release or
+            (terminal_return and type(targeted) is bytes and shared_group is None and not next_targeted_span)))
     require(type(shared_member) is bool and (not shared_member or
             (shared_group is not None and terminal_return and not pending_owned_card)))
     require(shared_group is None or (type(shared_group) is bytes and targeted is None
@@ -117,7 +119,7 @@ def _capture_snapshot(store, peer_store, connection, credential_id, *, targeted=
             # targeted grant. Legacy callers retain the first-event-only rule.
             recipient,batch = decode_targeted_offer(targeted)
             require((batch["from_sequence"],batch["to_sequence"],current["stream_sequence"],delivery_high(outbox.db))
-                    == (2,4,4,1 if pending_owned_card else 4))
+                    == (2,4,5 if addressed_release else 4,1 if pending_owned_card else 4))
             delivery_batch(outbox.db,current,2,4,targeted)
             require_shared_range(outbox.db,1,1)
         elif next_targeted_span:
@@ -159,11 +161,24 @@ def _capture_snapshot(store, peer_store, connection, credential_id, *, targeted=
                 for index,(seq,raw,_) in enumerate(inbound,1):
                     saved = json.loads(raw)
                     kind = saved["event_type"]
-                    valid = (kind == "digital.claim" if seq == 1 else kind == "digital.retain"
-                             or (seq == len(inbound) and kind == "digital.return"))
+                    terminal = len(inbound)-int(addressed_release)
+                    valid = (kind == "digital.claim" if seq == 1 else
+                             kind == "digital.retain" if seq<terminal else
+                             kind == "digital.return" if seq==terminal else
+                             addressed_release and seq==len(inbound) and kind=="reservation.surrender")
                     require(seq == index and valid
                             and (saved["payload"]["card_id"],saved["payload"]["generation"])
                                 == ((group_scope or recipient).card_id,(group_scope or recipient).generation))
+                if addressed_release:
+                    require(len(inbound)>=3 and len(events)==5 and events[-1]["event_type"]=="reservation.release")
+                    seq,raw,commit=inbound[-1]
+                    surrender=json.loads(raw)
+                    release=events[-1]["payload"]
+                    require((release["card_id"],release["generation"],release["handover_id"])
+                            ==(recipient.card_id,recipient.generation,recipient.handover_id)
+                            and release["target"]=="in_box" and release["proof_kind"]=="surrender"
+                            and (release["proof_event_id"],release["closing_stream_id"],release["closing_watermark"],
+                                 release["closing_commit_id"])==(surrender["event_id"],surrender["stream_id"],seq,commit))
                 # This exchange proves only the outbound prefix. Never send
                 # imported Portal loan or completion records back to Portal.
                 inbound = []

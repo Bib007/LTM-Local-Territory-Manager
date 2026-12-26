@@ -346,9 +346,31 @@ def guarded_group_intent(journal, store, accounts, token, request, *, lock):
             if request.get("stage_joined_drain") is True or request.get("stage_retire_old") is True:
                 from distrikt.app.haos_reviewed_card_sender import prepare_or_retire_reviewed_group
 
-                return prepare_or_retire_reviewed_group(store,accounts,token,owner=journal,local_id=saved.local_id,
-                    wake=wake,desktop=journal.pointer(),portal=portal,revalidate=revalidate,gate=gate,
-                    deadline=fields["deadline"],retire=request.get("stage_retire_old") is True)
+                desktop=journal.pointer()
+                retire=request.get("stage_retire_old") is True
+                def drain(deadline):
+                    return prepare_or_retire_reviewed_group(store,accounts,token,owner=journal,local_id=saved.local_id,
+                        wake=wake,desktop=desktop,portal=portal,revalidate=revalidate,gate=gate,
+                        deadline=deadline,retire=retire)
+
+                result=drain(fields["deadline"])
+                if retire or result!={"status":"old_group_obligations_pending","cards_pending":True,"ib_pending":False}:
+                    return result
+                from distrikt.app.haos_reviewed_card_return import reconcile_return_for_group
+
+                # The live V1 scope broker must be free while the stock V2
+                # closure validates the old publisher on the paired link.
+                probe.close()
+                end=time.monotonic()+12
+                def check_owner():
+                    if not revalidate(desktop,portal,end):
+                        raise PermissionError()
+
+                if not reconcile_return_for_group(wake=wake,root=journal.root,recheck=check_owner,deadline=end):
+                    return result
+                with _available_portal_lock(lock):
+                    check_owner()
+                    return drain(time.monotonic()+6)
             if request.get("stage_prepare_first_card_account") is True:
                 from distrikt.app.haos_reviewed_card_sender import prepare_first_reviewed_card_account
 
