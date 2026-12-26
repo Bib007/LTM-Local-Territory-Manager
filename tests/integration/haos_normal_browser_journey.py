@@ -171,6 +171,10 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
         page.get_by_text("No approved IB addresses.",exact=True).wait_for()
         page.get_by_role("button",name="Refresh my case status",exact=True).click()
         page.locator("[data-map-ib-cases]").get_by_text("Approved: 2",exact=True).wait_for()
+        from playwright.sync_api import expect
+        updated=page.locator("[data-map-ib]")
+        approved_rows=updated.locator("ul > li")
+        cases=page.locator("[data-map-ib-cases]")
         phase = "card-report-fixture-ib-address"
         address_form=page.locator("[data-map-address]")
         address_form.get_by_role("searchbox").fill("Testvej 2")
@@ -178,6 +182,10 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
         address_form.locator("input[type=date]").fill("2026-12-02")
         address_form.get_by_role("button",name="Report selected address",exact=True).click()
         address_form.get_by_text("Received by Portal.",exact=True).wait_for()
+        phase = "card-ib-unverified-address-not-approved"
+        page.get_by_role("button",name="Reload approved addresses",exact=True).click()
+        expect(updated.get_by_text("No approved IB addresses.",exact=True)).to_be_visible(timeout=16000)
+        expect(approved_rows).to_have_count(0,timeout=16000)
         registration=review_ib()["case"]
         if registration is None or registration.get("kind")!="address" or registration["status"]!="approved":
             raise ValueError("Desktop did not verify and register the exact fictional address")
@@ -192,14 +200,29 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
         note_case=review_ib()["case"]
         if note_case is None or note_case.get("kind")!="note" or note_case["status"]!="pending_admin":
             raise ValueError("Desktop did not retrieve the exact fictional IB note")
+        phase = "card-ib-pending-note-not-approved"
+        page.get_by_role("button",name="Reload approved addresses",exact=True).click()
+        expect(updated.get_by_text("Fiktiv Testvej 2",exact=False)).to_be_visible(timeout=16000)
+        expect(approved_rows).to_have_count(1,timeout=16000)
+        expect(updated.get_by_text("Fiktiv note til test",exact=False)).to_have_count(0,timeout=16000)
+        page.get_by_role("button",name="Refresh my case status",exact=True).click()
+        expect(cases.get_by_text("Awaiting administrator: 1",exact=True)).to_be_visible(timeout=16000)
         note_result=review_ib(decision={"case_id":note_case["case_id"],"digest":note_case["digest"],"status":"approved"})["case"]
         if note_result is None or (note_result["case_id"],note_result["status"])!=(note_case["case_id"],"approved"):
             raise ValueError("Desktop did not verify Portal's fictional IB note receipt")
         phase = "card-read-witnessed-ib-additions"
         page.get_by_role("button",name="Reload approved addresses",exact=True).click()
-        updated=page.locator("[data-map-ib]")
-        updated.get_by_text("Fiktiv Testvej 2",exact=False).wait_for()
-        updated.get_by_text("Fiktiv note til test",exact=False).wait_for()
+        expect(updated.get_by_text("Fiktiv Testvej 2",exact=False)).to_have_count(1,timeout=16000)
+        expect(updated.get_by_text("Fiktiv note til test",exact=False)).to_have_count(1,timeout=16000)
+        expect(approved_rows).to_have_count(2,timeout=16000)
+        phase = "card-ib-confirmed-unique-after-refresh"
+        page.get_by_role("button",name="Refresh my case status",exact=True).click()
+        expect(cases.get_by_text("Approved: 3",exact=True)).to_be_visible(timeout=16000)
+        expect(cases.get_by_text("Created in Desktop: 1",exact=True)).to_be_visible(timeout=16000)
+        expect(cases.locator("ul > li")).to_have_count(2,timeout=16000)
+        if review_ib()["case"] is not None:
+            raise ValueError("A settled fictional IB case reappeared in the Desktop inbox")
+        print("F71 installed browser: pending IB stayed hidden; four terminal cases and two unique approved rows.",flush=True)
         if updated.get_by_role("button",name="Request deletion",exact=True).count():
             raise ValueError("Witnessed read-only additions acquired unsupported editing controls")
         page.locator("[data-map-close]").click()
