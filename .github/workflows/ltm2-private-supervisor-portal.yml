@@ -54,7 +54,8 @@ jobs:
         run: |
           if [[ "$LTM_CI_JOURNEY" == shared-receipt ]] &&
              [[ $(git log -1 --format=%s) != '[supervisor-ci] active-beta4-upgrade '* &&
-                $(git log -1 --format=%s) != '[supervisor-ci] catalog-journey v3-three-card-and-f71 '* ]]; then
+                $(git log -1 --format=%s) != '[supervisor-ci] catalog-journey v3-three-card-and-f71 '* &&
+                $(git log -1 --format=%s) != '[supervisor-ci] catalog-journey v3-shared-owned-normal and-reviewed-f71 '* ]]; then
             exit 0
           fi
           if git log -1 --format=%B "${{ github.event.pull_request.head.sha }}" 2>/dev/null | grep -q '^\[supervisor-ci\]'; then
@@ -113,6 +114,14 @@ jobs:
                   args+=(--normal-journey)
                 else
                   export LTM_CI_CATALOG_V3=1
+                  args+=(--catalog-journey)
+                fi
+                ;;
+              '[supervisor-ci] catalog-journey v3-shared-owned-normal and-reviewed-f71 '*)
+                if [[ "$LTM_CI_JOURNEY" == shared-receipt ]]; then
+                  args+=(--normal-journey)
+                else
+                  export LTM_CI_CATALOG_V3_SHARED_OWNED=1
                   args+=(--catalog-journey)
                 fi
                 ;;

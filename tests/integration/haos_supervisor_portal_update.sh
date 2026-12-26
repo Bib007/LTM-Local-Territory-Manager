@@ -36,7 +36,8 @@ elif [[ $fresh_profile == --candidate-startup || $fresh_profile == --candidate-p
      ( $fresh_profile == --shared-group-journey && ${LTM_CI_JOURNEY:-} == shared-receipt &&
        $subject == '[supervisor-ci] active-beta4-upgrade '* ) ||
      ( $fresh_profile == --normal-journey && ${LTM_CI_JOURNEY:-} == shared-receipt &&
-       $subject == '[supervisor-ci] catalog-journey v3-three-card-and-f71 '* ) ]] || exit 64
+       ( $subject == '[supervisor-ci] catalog-journey v3-three-card-and-f71 '* ||
+         $subject == '[supervisor-ci] catalog-journey v3-shared-owned-normal and-reviewed-f71 '* ) ) ]] || exit 64
 else
   [[ ${GITHUB_HEAD_REF:-} == feature/ltm2-g41-fictional-pair-marker ]] || exit 64
 fi
@@ -51,7 +52,9 @@ elif [[ $fresh_profile == --normal-journey &&
   export LTM_F32_NO_NETWORK_MAIL=1 LTM_CI_LEGACY_MAIL_MIGRATION=1
 fi
 if [[ $fresh_profile == --normal-journey &&
-      $(git log -1 --format=%s) == '[supervisor-ci] normal-journey f71-reviewed-transfer '* ]]; then
+      ( $subject == '[supervisor-ci] normal-journey f71-reviewed-transfer '* ||
+        ( ${LTM_CI_JOURNEY:-} == shared-receipt &&
+          $subject == '[supervisor-ci] catalog-journey v3-shared-owned-normal and-reviewed-f71 '* ) ) ]]; then
   export LTM_CI_F71_REVIEWED_TRANSFER=1
 fi
 legacy_mail_options() {

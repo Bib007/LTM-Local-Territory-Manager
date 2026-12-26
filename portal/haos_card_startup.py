@@ -26,12 +26,12 @@ from .storage import DB_NAME, _private, _safe_ancestors, _slot_lock
 _CARD_PORT = 9247
 _REQUEST, _VERIFIED = b"LTM-CARD-BASELINE-1", b"LTM-CARD-COMPARED-1"
 _ACCOUNT = b"LTM-CARD-ACCOUNT--1"
-_TRANSFER_FINAL_STAGE = b"LTM-CARD-MOVEFIN-1"
-_TRANSFER_ACTIVE_STAGE = b"LTM-CARD-MOVEACT-1"
-_TRANSFER_DISABLED_STAGE = b"LTM-CARD-MOVEDIS-1"
-_TRANSFER_SIDE_STAGE = b"LTM-CARD-MOVESID-1"
-_TRANSFER_JOINED_DRAIN = b"LTM-CARD-MOVEDRN-1"
-_TRANSFER_CARD_FENCE = b"LTM-CARD-MOVEBLK-1"
+_TRANSFER_FINAL_STAGE = b"LTM-CARD-MOVEFIN--1"
+_TRANSFER_ACTIVE_STAGE = b"LTM-CARD-MOVEACT--1"
+_TRANSFER_DISABLED_STAGE = b"LTM-CARD-MOVEDIS--1"
+_TRANSFER_SIDE_STAGE = b"LTM-CARD-MOVESID--1"
+_TRANSFER_JOINED_DRAIN = b"LTM-CARD-MOVEDRN--1"
+_TRANSFER_CARD_FENCE = b"LTM-CARD-MOVEBLK--1"
 _REVIEWED_CARD = b"LTM-CARD-REVIEWED-1"
 _REVIEWED_GROUP = b"LTM-CARD-GROUP----1"
 _GROUP_CAPABILITY = b"LTM-CARD-GCHECK---1"
@@ -46,6 +46,9 @@ _DIRECTORY_DELIVER = b"LTM-D66--DELIVER--1"
 _DIRECTORY_PUBLISH = b"LTM-D66--PUBLISH--1"
 _DIRECTORY_PROPOSAL = b"LTM-D66--PROPOSAL-1"
 _DIRECTORY_IB = b"LTM-D66--IB-CASE--1"
+_TRANSFER_REQUESTS=(_TRANSFER_FINAL_STAGE,_TRANSFER_ACTIVE_STAGE,_TRANSFER_DISABLED_STAGE,
+    _TRANSFER_SIDE_STAGE,_TRANSFER_JOINED_DRAIN,_TRANSFER_CARD_FENCE)
+assert len(set(_TRANSFER_REQUESTS))==len(_TRANSFER_REQUESTS) and all(len(op)==len(_REQUEST) for op in _TRANSFER_REQUESTS)
 _ADMITTED = "verified_baseline"
 
 
@@ -400,11 +403,21 @@ class _CardCheck(socketserver.BaseRequestHandler):
             from .haos_directory_portal import initial_portal_directory_pointer
             from .haos_pair_setup import PORTAL
 
-            require(BetaDataVersion.from_haos_file(PORTAL,role="portal",channel="directory") is not None)
-            authorize()
-            pointer = initial_portal_directory_pointer(PORTAL/"directory-journal",binding).request_value()
-            authorize()
-            _frame(link,b"P",256,deadline,_pack(pointer))
+            phase="settings"
+            try:
+                require(BetaDataVersion.from_haos_file(PORTAL,role="portal",channel="directory") is not None)
+                phase="pair-before"
+                authorize()
+                phase="local-revision"
+                pointer = initial_portal_directory_pointer(PORTAL/"directory-journal",binding).request_value()
+                phase="pair-after"
+                authorize()
+                phase="send-frame"
+                _frame(link,b"P",256,deadline,_pack(pointer))
+            except (OSError,ValueError,TypeError,RuntimeError):
+                if os.environ.get("LTM_CI_F71_TRANSFER_OVERLAY")=="1":
+                    print("LTM-F71-DIRECTORY-BASELINE portal "+phase,flush=True)
+                raise
             return
         if request in (_DIRECTORY_DELIVER,_DIRECTORY_PUBLISH,_DIRECTORY_PROPOSAL,_DIRECTORY_IB):
             from .access_policy import uuid

@@ -831,8 +831,10 @@ def run_shared_browser_journey(first_context, second_context, *, private_respons
                 foreign.get_by_role("button",name="Available cards",exact=True).click()
                 with foreign.expect_response(lambda response: is_protected_post(response.request)):
                     foreign.locator("[data-available-load]").click()
-                foreign.get_by_text(re.compile(
-                    "Your territories could not be loaded securely|No digital territories are available")).wait_for()
+                phase = "catalog-member-v3-foreign-response"
+                foreign.locator("[data-available-status]").filter(has_text=re.compile(
+                    r"^(Available territories could not be loaded securely\.|No digital territories are available\.)$"
+                )).wait_for()
                 if foreign.locator("[data-claim-index]").count():
                     raise ValueError("The separate foreign group must not receive an offer")
             phase = "catalog-member-v3-original-two-unaffected"
