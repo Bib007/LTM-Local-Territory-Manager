@@ -271,7 +271,19 @@ def run_reset_browser(transport, desktop_context, old_context, new_context, *,
             desktop.once("dialog", lambda dialog: dialog.accept())
         with reply_for("/api/portal/invite-mail-settings") as response:
             button.click()
-        if response.value.status != 200 or response.value.json() != {"mode": mode}:
+        status = response.value.status
+        try:
+            packet = response.value.json()
+        except ValueError:
+            packet = None
+        actual = packet.get("mode") if type(packet) is dict else None
+        known_mode = actual if actual in ("legacy","reviewed","unconfigured","paused") else "unexpected"
+        shape = "mode-only" if type(packet) is dict and set(packet) == {"mode"} else "other"
+        error = packet.get("error") if type(packet) is dict else None
+        contention = error == "En forbindelsestest kører allerede."
+        print("F32 mail settings receipt: http-" + category(status) + " mode-" + known_mode
+              + " shape-" + shape + " probe-busy-" + ("yes" if contention else "no") + ".", flush=True)
+        if status != 200 or packet != {"mode": mode}:
             raise ValueError("Installed Desktop did not confirm the expected mail mode")
         button.wait_for(state="hidden" if action == "use_existing" else "visible")
 
@@ -284,11 +296,13 @@ def run_reset_browser(transport, desktop_context, old_context, new_context, *,
             desktop.locator("#portalBrevoKey").fill(KEY)
             mail_setting("configure", "reviewed")
         else:
+            steps = phase("legacy-mail-verify-mounted-options-before-adoption")
+            verify_mail_budget(expected=0, legacy=True)
             steps = phase("legacy-mail-status-before-adoption")
             mail_setting("status", "legacy")
-            verify_mail_budget(expected=0, legacy=True)
             steps = phase("legacy-mail-adopt-once")
             mail_setting("use_existing", "reviewed")
+            steps = phase("legacy-mail-no-send-after-adoption")
             verify_mail_budget(expected=0, legacy=True)
             steps = phase("legacy-mail-restart-desktop-only")
             migrate_options()

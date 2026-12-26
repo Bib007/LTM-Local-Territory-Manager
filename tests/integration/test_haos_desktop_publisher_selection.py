@@ -94,6 +94,69 @@ class DesktopPublisherSelectionTests(unittest.TestCase):
                 server.shutdown()
                 thread.join()
 
+    def test_legacy_mail_status_and_adoption_http_contract(self):
+        from f32_supervisor_mail import LEGACY_OPTIONS
+        from portal import haos_pair_setup
+        from portal.haos_invite_mail import BetaInviteMail
+        from portal.haos_invite_mail_settings import InviteMailSettings
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        deployment = root/"ltm-deployment"
+        deployment.mkdir(mode=0o700)
+        self.enterContext(patch.object(haos_pair_setup,"DESKTOP",deployment))
+        settings = HAOSDeployment(str(uuid4()),"desktop",BETA_ORIGIN,"https://version.example.test")
+        settings.write_new(deployment)
+        config = deployment/"beta-data-version.json"
+        config.write_text(json.dumps({"role":"desktop","origin":settings.data_version_origin,"token":"x"*43}))
+        config.chmod(0o600)
+        journal = DesktopPublisherApprovals(deployment)
+        journal.initialize()
+        store = Store(root/"ltm-2.0-beta-fictional"/"workspace")
+        self.addCleanup(store.close)
+        with store.transaction():
+            prefs = store.require("settings","config")
+            store.put("settings",dict(prefs,portal_opt_in=True,portal_browser_origin=BETA_ORIGIN))
+        with Server(("127.0.0.1",0),store) as server:
+            server.accounts.bootstrap("Example","Fictional-admin-12345")
+            mail_root = deployment/"invite-mail"
+            legacy = BetaInviteMail.from_options(mail_root,LEGACY_OPTIONS)
+            self.assertIsNotNone(legacy)
+            server.haos_beta_invitation_settings = InviteMailSettings(mail_root,legacy_mailer=legacy)
+            bind_haos_publisher_selection(server,deployment)
+            thread = threading.Thread(target=server.serve_forever,daemon=True)
+            thread.start()
+            try:
+                headers = {"Origin":server.origin,"Content-Type":"application/json"}
+
+                def post(path,body):
+                    with urlopen(Request(server.origin+path,data=json.dumps(body).encode(),
+                                         headers=headers),timeout=5) as response:
+                        if path=="/api/login":
+                            headers["Cookie"] = response.headers["Set-Cookie"].split(";",1)[0]
+                        return json.load(response)
+
+                path = "/api/portal/invite-mail-settings"
+                with self.assertRaises(HTTPError) as unauthorized:
+                    post(path,{"action":"status"})
+                self.assertIn(unauthorized.exception.code,{401,403})
+                post("/api/login",{"name":"Example","password":"Fictional-admin-12345"})
+                headers["X-Distrikt-Token"] = server.profiles.csrf(headers["Cookie"].split("=",1)[1])
+                with patch.object(BetaInviteMail,"send",side_effect=AssertionError("Settings must not send")):
+                    with server.portal_probe_lock:
+                        for action in ("status","use_existing"):
+                            with self.assertRaises(HTTPError) as busy:
+                                post(path,{"action":action})
+                            self.assertEqual(busy.exception.code,400)
+                            self.assertEqual(json.load(busy.exception).get("error"),
+                                             "En forbindelsestest kører allerede.")
+                    self.assertEqual(post(path,{"action":"status"}),{"mode":"legacy"})
+                    self.assertEqual(post(path,{"action":"use_existing"}),{"mode":"reviewed"})
+                    self.assertEqual(post(path,{"action":"status"}),{"mode":"reviewed"})
+                self.assertFalse((mail_root/"send-budget").exists())
+            finally:
+                server.shutdown()
+                thread.join()
+
     def test_pairing_status_does_not_depend_on_the_network_probe(self):
         from haos_peer_registry import HAOSDesktopPeerRegistry, desktop_pairing_status
 

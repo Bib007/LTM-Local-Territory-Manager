@@ -384,23 +384,43 @@ with os.fdopen(os.open(root/name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,
             options["beta_invitation_mail"] = False
         # Inspect in the disposable container. Do not export options, invite
         # codes, recipient addresses or send-budget fingerprints into CI logs.
-        self.run("docker","exec","-i","--user","0:0",self.app(DESK),"python3","-c", """
+        checked = self.run("docker","exec","-i","--user","0:0",self.app(DESK),"python3","-c", """
 import json, sys
 from pathlib import Path
 from re import fullmatch
+from portal.haos_invite_mail import BetaInviteMail
 expected = json.load(sys.stdin)
-options = json.loads(Path("/data/options.json").read_bytes())
-assert all(name in options and options[name] == value for name,value in expected["options"].items())
-assert not (options.keys() & set(expected["absent"]))
 try:
-    budget = Path("/data/ltm-deployment/invite-mail/send-budget").read_bytes().splitlines()
+    options = json.loads(Path("/data/options.json").read_bytes())
+except (OSError, ValueError):
+    print("options-unreadable"); raise SystemExit(1)
+legacy_fields = {"beta_invitation_mail", "beta_invitation_mailboxes", "beta_invitation_brevo_key"}
+if not all(name in options and options[name] == value for name,value in expected["options"].items()
+           if name in legacy_fields) or options.keys() & set(expected["absent"]):
+    print("legacy-options-differ"); raise SystemExit(1)
+if not all(name in options and options[name] == value for name,value in expected["options"].items()
+           if name not in legacy_fields):
+    print("pair-options-differ"); raise SystemExit(1)
+root = Path("/data/ltm-deployment/invite-mail")
+if (BetaInviteMail.from_options(root, options) is not None) != expected["legacy"]:
+    print("legacy-options-not-accepted"); raise SystemExit(1)
+try:
+    budget = (root/"send-budget").read_bytes().splitlines()
 except FileNotFoundError:
     budget = []
-assert len(budget) == expected["budget"] and all(fullmatch(rb"[0-9]+ [0-9a-f]{64}", row) for row in budget)
+if len(budget) != expected["budget"] or not all(fullmatch(rb"[0-9]+ [0-9a-f]{64}", row) for row in budget):
+    print("send-budget-differs"); raise SystemExit(1)
 """, data=json.dumps({
-            "options": options, "budget": expected,
+            "options": options, "budget": expected, "legacy": legacy,
             "absent": sorted(set(LEGACY_OPTIONS) - set(options)),
-        }).encode())
+        }).encode(), check=False)
+        if checked.returncode:
+            outcome = checked.stdout.strip()
+            allowed = {b"options-unreadable", b"legacy-options-differ", b"pair-options-differ",
+                       b"legacy-options-not-accepted", b"send-budget-differs"}
+            print("Legacy mounted fixture: " +
+                  (outcome.decode("ascii") if outcome in allowed else "unclassified") + ".", flush=True)
+            raise ValueError("Legacy mounted fixture verification stopped")
 
     def restart_without_legacy_mail(self):
         from f32_supervisor_mail import LEGACY_OPTIONS
