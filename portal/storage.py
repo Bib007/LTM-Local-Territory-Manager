@@ -87,6 +87,53 @@ def _schema(connection):
     ).fetchall()
 
 
+_SIDE_GROUP_REMAP = """CREATE TABLE transfer_group_side_stage (
+    account_id TEXT PRIMARY KEY NOT NULL, publisher_id TEXT NOT NULL, epoch_id TEXT NOT NULL,
+    old_group_id TEXT NOT NULL, target_group_id TEXT NOT NULL, target_label TEXT NOT NULL,
+    retirement_revision INTEGER NOT NULL CHECK(retirement_revision>1),
+    credential_digest TEXT NOT NULL CHECK(length(credential_digest)=64)
+) STRICT"""
+
+
+def side_group_remap_table(db):
+    from .access_policy import require
+    row=db.execute("SELECT sql FROM sqlite_schema WHERE name='transfer_group_side_stage'").fetchone()
+    require(row is None or row==(_SIDE_GROUP_REMAP,))
+    return row is not None
+
+
+_D21_TRANSFER_ADMISSION = """CREATE TABLE d21_transfer_admission_fence (
+    account_id TEXT NOT NULL, publisher_id TEXT NOT NULL, epoch_id TEXT NOT NULL,
+    old_group_id TEXT NOT NULL, source_access_revision INTEGER NOT NULL CHECK(source_access_revision>0),
+    card_auth_revision INTEGER NOT NULL CHECK(card_auth_revision>0), target_group TEXT NOT NULL,
+    intent_revision INTEGER NOT NULL CHECK(intent_revision>1),
+    PRIMARY KEY(account_id,epoch_id)
+) STRICT"""
+
+
+def d21_transfer_admission_table(db):
+    from .access_policy import require
+
+    row = db.execute("SELECT sql FROM sqlite_schema WHERE name='d21_transfer_admission_fence'").fetchone()
+    require(row is None or row == (_D21_TRANSFER_ADMISSION,))
+    return row is not None
+
+
+def require_open_d21_admission(db, session):
+    """After exact retry, before creating new work. Never restrict returns."""
+    from .access_policy import require
+
+    require_open_d21_recipient(db,session.account_id,session.epoch_id)
+
+
+def require_open_d21_recipient(db,account_id,epoch_id):
+    from .access_policy import require
+
+    if d21_transfer_admission_table(db):
+        require(db.execute("""SELECT 1 FROM d21_transfer_admission_fence
+            WHERE account_id=? AND epoch_id=?""",(account_id,epoch_id)).fetchone() is None)
+
+
 def _validate(connection, scripts, version, *, full=False):
     if (version not in range(1, SCHEMA_VERSION + 1)
             or connection.execute("PRAGMA application_id").fetchone()[0] != APPLICATION_ID
@@ -95,6 +142,15 @@ def _validate(connection, scripts, version, *, full=False):
     with closing(sqlite3.connect(":memory:")) as expected:
         for raw in scripts[:version]:
             _execute_script(expected, raw)
+        if d21_transfer_admission_table(connection):
+            if (version != SCHEMA_VERSION or fixture_contract(connection) != V2
+                    or connection.execute("SELECT count(*) FROM d21_state").fetchone() != (1,)):
+                raise ValueError("Unexpected D21 transfer fence")
+            expected.execute(_D21_TRANSFER_ADMISSION)
+        if side_group_remap_table(connection):
+            if version != SCHEMA_VERSION or fixture_contract(connection)!=V2 or not d21_transfer_admission_table(connection):
+                raise ValueError("Unexpected side-journal transfer stage")
+            expected.execute(_SIDE_GROUP_REMAP)
         if _schema(connection) != _schema(expected):
             raise ValueError("Unknown portal schema")
     if connection.execute("SELECT version,checksum FROM schema_migrations ORDER BY version").fetchall() != _journal(scripts, version):

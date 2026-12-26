@@ -242,3 +242,116 @@ class FictionalIBDeletionTest(unittest.TestCase):
         self.assertEqual(len(writes),3)
         self.assertEqual(db.execute("SELECT status,decided_by FROM ib_cases WHERE anchor=?",
                                     (ib_case_slot(anchor,"note"),)).fetchone(),("approved","fixture-admin"))
+
+
+class PilotIbAdmissionFenceTest(unittest.TestCase):
+    def test_fence_reopens_blocks_new_slot_but_preserves_exact_replay_and_resolution(self):
+        from dataclasses import replace
+        from hashlib import sha256
+        from time import monotonic
+        from uuid import uuid4
+        from portal import content_profile as p
+        from portal.beta_data_version import BetaDataVersion
+        from portal.haos_deployment import BETA_ORIGIN,HAOSDeployment
+        from portal.haos_directory_portal import (PortalDirectoryProjectionJournal,
+            initial_portal_directory_pointer,prepare_portal_directory)
+        from portal.haos_peer_transport import GroupIntentQuery,VerifiedDesktopScope,VerifiedGroupIntent
+        from portal.haos_version_gate import HAOSVersionGate,VersionPointer
+        from portal.peer_pairing import Binding
+
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        ident = lambda: str(uuid4())
+        v1 = Binding(ident(),ident(),ident(),"a"*64,"b"*64).checked()
+        binding = replace(v1,contract_version="2.0.0").checked()
+        self.enterContext(patch("portal.haos_pair_setup.PORTAL",root))
+        self.enterContext(patch.object(BetaDataVersion,"__call__",return_value=True))
+        prepare_portal_directory(root/"directory-journal",binding,approve_fictional=True)
+        initial = initial_portal_directory_pointer(root/"directory-journal",binding)
+        desktop = VersionPointer("desktop",3,"a"*64)
+        scope = VerifiedDesktopScope(ident(),ident(),ident(),2,True,v1.portal_id,v1.epoch_id,desktop,binding=v1)
+        intent = VerifiedGroupIntent(scope,GroupIntentQuery(scope.publisher_id,scope.group_id,2,"TEST-SYD"),
+                                     3,VersionPointer("portal",1,"b"*64))
+        settings = HAOSDeployment(binding.desktop_id,"portal",BETA_ORIGIN,"https://version.example.test")
+        gate = HAOSVersionGate(settings,BetaDataVersion(settings.data_version_origin,"portal","a"*43,channel="directory"))
+        def owner():
+            return PortalDirectoryProjectionJournal(gate=gate,binding=binding,read_desktop=lambda:desktop,
+                authorize=lambda:binding,deadline=monotonic()+5)
+
+        account = dict(account_id=scope.account_id,publisher_id=scope.publisher_id,epoch_id=scope.epoch_id,
+                       auth_revision=scope.revision,card_number="TEST-71")
+        def specimen(**extra):
+            request_id = ident()
+            return p.canonical(dict(anchor=account,case_id=request_id,request_id=request_id,
+                operation_id=ident(),payload_sha256="e"*64,**extra))
+
+        def preflight(journal, raw):
+            return journal.preflight_fictional_ib_admission(account,guard=lambda:account,submission=raw)
+        def store(journal,raw):
+            return journal.fictional_ib_case(account,guard=lambda:account,submission=raw,prove_commit=lambda data:data==raw)
+
+        journal = owner()
+        self.assertEqual(journal.staged_group_ib_obligations(scope,recheck=lambda:scope),(initial,False))
+        earlier = specimen(new_date="2026-12-02")
+        preflight(journal,earlier)
+        pending = store(journal,earlier)
+        self.assertEqual(pending["status"],"pending_admin")
+        before = journal.staged_group_ib_obligations(scope,recheck=lambda:scope)
+        self.assertTrue(before[1])
+        with self.assertRaises(AccessDenied):
+            journal.fence_fictional_ib_admission(intent,recheck=lambda:replace(scope,revision=3))
+        fence = journal.fence_fictional_ib_admission(intent,recheck=lambda:scope)
+        self.assertEqual(fence["directory_pointer"].revision,before[0].revision+1)
+        reopened = owner()
+        self.assertEqual(reopened.fence_fictional_ib_admission(intent,recheck=lambda:scope),fence)
+        self.assertEqual(reopened.staged_group_ib_obligations(scope,recheck=lambda:scope,intent=intent),
+                         (fence["directory_pointer"],True))
+        with self.assertRaises(AccessDenied):
+            reopened.staged_group_ib_obligations(scope,recheck=lambda:scope,
+                intent=replace(intent,query=replace(intent.query,target_group="TEST-OTHER")))
+        with self.assertRaises(AccessDenied):
+            reopened.fence_fictional_ib_admission(replace(intent,query=replace(intent.query,target_group="TEST-VEST")),
+                                                  recheck=lambda:scope)
+        preflight(reopened,earlier)
+        self.assertEqual(store(reopened,earlier),pending)
+        new = specimen(kind="note",note="Fiktiv note til test",ib_date="2026-12-02")
+        for attempt in (preflight,store):
+            with self.assertRaises(AccessDenied):
+                attempt(reopened,new)
+        self.assertEqual(reopened.staged_group_ib_obligations(scope,recheck=lambda:scope),(fence["directory_pointer"],True))
+
+        # Seed the already reviewed group-view input; run the existing exact
+        # settlement entry point unchanged, then replay the original case.
+        with reopened._open() as (db,observed):
+            reopened._write(db,observed,lambda:db.execute("INSERT INTO views VALUES (?,?,?,?,?,?)",
+                ("group.status.project",scope.group_id,1,"{}",desktop.digest,desktop.revision)))
+        receipt = {"case_id":pending["case_id"],"digest":sha256(earlier).hexdigest(),"status":"rejected"}
+        self.assertEqual(reopened.adopt_fictional_ib_result(earlier,receipt,scope,
+             reviewed_group_sha256=sha256(b"{}").hexdigest(),verify_active_anchor=lambda value:value==account),
+             {"case_id":pending["case_id"],"status":"rejected"})
+        self.assertEqual(store(reopened,earlier)["status"],"rejected")
+        self.assertFalse(reopened.staged_group_ib_obligations(scope,recheck=lambda:scope)[1])
+        # A real Desktop directory witness and the real fenced Portal
+        # journal can now agree on exact empty IB for the old account.
+        from portal.haos_directory_receipts import DesktopDirectoryReceipts,prepare_desktop_directory_receipts
+        desktop_root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.enterContext(patch("portal.haos_pair_setup.DESKTOP",desktop_root))
+        prepare_desktop_directory_receipts(directory=desktop_root/"directory-journal",binding=binding,
+                                           approve_fictional=True)
+        desktop_settings = HAOSDeployment(binding.desktop_id,"desktop",BETA_ORIGIN,settings.data_version_origin)
+        desktop_gate = HAOSVersionGate(desktop_settings,BetaDataVersion(settings.data_version_origin,
+                                  "desktop","a"*43,channel="directory"))
+        portal_pointer, pending = reopened.staged_group_ib_obligations(scope,recheck=lambda:scope,intent=intent)
+        self.assertFalse(pending)
+        desktop_journal = DesktopDirectoryReceipts(gate=desktop_gate,binding=binding,read_pair=lambda:portal_pointer,
+                                                   recheck=lambda:binding,deadline=monotonic()+5)
+        _, compared, pending = desktop_journal.observe_old_group_ib_drain(intent)
+        self.assertEqual(compared,portal_pointer)
+        self.assertFalse(pending)
+        received = desktop_journal.receive_fictional_ib(earlier,verify_active_anchor=lambda value:value==account)
+        self.assertEqual(received["status"],"pending_admin")
+        self.assertTrue(desktop_journal.observe_old_group_ib_drain(intent)[2])
+        desktop_journal.receive_fictional_ib(earlier,verify_active_anchor=lambda value:value==account,
+            decision={**received,"status":"rejected","actor":"TEST admin"})
+        self.assertFalse(desktop_journal.observe_old_group_ib_drain(intent)[2])
+        with self.assertRaises(AccessDenied):
+            preflight(reopened,new)

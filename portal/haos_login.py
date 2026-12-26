@@ -27,6 +27,7 @@ _FICTIONAL_SESSION_CEILING = timedelta(hours=24)
 _HAOS_BROWSER_CONTEXT_CEILING = timedelta(minutes=10)
 _OWNED_CARD_READS = frozenset(("cards.available","cards.mine","cards.detail"))
 _OWNED_CARD_ACTIONS = frozenset(("cards.claim","loans.return"))
+_TRANSFER_PREAUTH = frozenset(("auth.transfer.redeem","auth.transfer.register"))
 
 
 class _PublisherAuthority(AccountAdministration):
@@ -72,6 +73,8 @@ class _VersionedLogin(_HAOSLoginTransport):
         self._scope_broker = scope_broker
         self._fictional_session = fictional_session
         self._live_scope = None
+        self._transfer_browser = False
+        self._transfer_pointer = None
         self._owned_card_lease = None
         self._owned_card_view = None
         self._reviewed_card_lease = None
@@ -202,7 +205,9 @@ class _VersionedLogin(_HAOSLoginTransport):
                     and getattr(self,"_paired_beta_intent",None) is not None)
 
     def _pair(self):
-        if self._scope_broker is not None:
+        if self._transfer_pointer is not None:
+            peer = self._transfer_pointer
+        elif self._scope_broker is not None:
             decision,_,_,_ = self._require_live_scope()
             peer = decision.desktop_pointer
         else:
@@ -303,7 +308,73 @@ class _VersionedLogin(_HAOSLoginTransport):
 
         final_checks.append(finish_scope)
 
+    def _dispatch_transfer(self,m,ctx,binding,request,evidence,final_checks):
+        """Verified pre-auth transfer only. Never create or rotate a B11 session."""
+        from .haos_account_store import group_quarantine_table, group_recovery_ticket_table, group_registration_table
+        from .haos_account_version import (_registration_context, transfer_recovery_invitation,
+                                           complete_staged_transfer_registration)
+        from .haos_deployment import isolated_owned_login_image
+        from .haos_peer_transport import GroupIntentQuery, GroupRetirementQuery, VerifiedGroupRetirement
+
+        require(self._transfer_browser and not self._fictional_session and not isolated_owned_login_image()
+                and self._scope_broker is not None and self._db.in_transaction and self._pending_write is None
+                and ctx.kind=="pre_auth" and binding.confirmed==1
+                and self._verify_client(replace(ctx,client_id=binding.client_id),evidence.operation,evidence.body,evidence)
+                and group_quarantine_table(self._db) and group_recovery_ticket_table(self._db))
+        self._b11._recheck(request,("pre_auth",),ctx)
+        redeem=m["operation"]=="auth.transfer.redeem"
+        if redeem:
+            key="SELECT account_id FROM c13_invitations WHERE token_hash=? AND redemption_hash IS NULL"
+            match=_token_digest(m["payload"])
+        else:
+            require(group_registration_table(self._db))
+            key="SELECT account_id FROM haos_group_registration WHERE client_context=? AND credential_id IS NULL"
+            match=_registration_context(evidence)
+        rows=self._db.execute("""SELECT q.account_id,q.publisher_id,q.old_group_id,q.access_revision,
+            q.target_group,r.expires FROM haos_group_quarantine q JOIN haos_group_recovery_ticket r USING(account_id)
+            WHERE q.account_id IN ("""+key+") AND r.state=?",(match,"issued" if redeem else "redeemed")).fetchall()
+        require(len(rows)==1)
+        account,publisher,old,revision,label,expiry=rows[0]
+        if not redeem:
+            expiry=min(expiry,self._db.execute("SELECT expiry FROM haos_group_registration WHERE account_id=?",
+                                               (account,)).fetchone()[0])
+        utc_until=datetime.fromtimestamp(min(expiry,evidence.expires_at),timezone.utc)
+        require(self._checked_utc()<utc_until)
+        query=GroupIntentQuery(publisher,old,revision-1,label).checked()
+        current=_pointer(self._db)
+        proof=self._scope_broker.request(account,timeout=min(3,self._deadline-monotonic()),portal_pointer=current,
+            retirement=GroupRetirementQuery(query,with_reviewed_target=True))
+        require(type(proof) is VerifiedGroupRetirement and proof.query==query and proof.scope.account_id==account
+                and proof.portal_pointer==current and proof.scope.enabled is False and _pointer(self._db)==current)
+        self._transfer_pointer=proof.scope.desktop_pointer
+        before=self._pair()
+        self._gate.verify_current(self._pair,deadline=self._deadline)
+        self._b11._recheck(request,("pre_auth",),ctx)
+        self._journal.reserve(m)
+        self._journal.bootstrap(m)
+        kwargs=dict(witnessed=proof,read_desktop=lambda:proof.scope.desktop_pointer,
+                    deadline=self._deadline,clock=self._checked_utc,_browser_db=self._db)
+        # Retype only after B62 verified the exact wire operation, binding,
+        # canonical body and original request IDs. The closed C13/B12 core
+        # uses its own existing operation labels internally.
+        semantic=replace(evidence,operation="auth.invitation.verify" if redeem else "auth.complete")
+        if redeem:
+            _,result=transfer_recovery_invitation(self._account_store,self._gate,redemption=(ctx,semantic),**kwargs)
+        else:
+            result=complete_staged_transfer_registration(self._account_store,self._gate,evidence=semantic,**kwargs)
+        require(_pointer(self._db)!=current)
+        self._blocked=True
+        ticket=self._gate.begin_write(before,deadline=self._deadline)
+        self._db.execute("UPDATE haos_account_version SET revision=revision+1 WHERE singleton=1")
+        after=self._pair()
+        require(after[0]==before[0] and after[1].revision==current.revision+1)
+        self._pending_write=ticket,after
+        final_checks.append(lambda:CommitBounds(utc_until=utc_until,monotonic_until=self._deadline))
+        return result,None
+
     def _dispatch(self, m, ctx, binding, request, evidence, now, final_checks):
+        if m["operation"] in _TRANSFER_PREAUTH:
+            return self._dispatch_transfer(m,ctx,binding,request,evidence,final_checks)
         args = (ctx,binding,request,evidence,now,final_checks)
         if m["operation"] == "bootstrap.confirm" or (m["operation"] == "session.logout"
                 and (self._scope_broker is None or ctx.kind != "authenticated")):
@@ -398,6 +469,7 @@ class _VersionedLogin(_HAOSLoginTransport):
                 return Reply(503, "UNAVAILABLE")
             finally:
                 self._live_scope = None
+                self._transfer_pointer = None
                 self._owned_card_view = None
                 self._reviewed_card_reader = None
                 self._request_lifetime = None
@@ -405,7 +477,7 @@ class _VersionedLogin(_HAOSLoginTransport):
 
 @contextmanager
 def open_haos_login(account_store, *, keys=None, verify_desktop_decision, freshness_for, clock=None,
-                    gate=None,read_desktop=None,scope_broker=None,fictional_session=False,_card_lease=None,_card_actions=False,reviewed_read_lease=None):
+                    gate=None,read_desktop=None,scope_broker=None,fictional_session=False,_card_lease=None,_card_actions=False,reviewed_read_lease=None,_reviewed_transfer_browser=False):
     """Use the beta RP and fixed account slot with trusted live authority.
 
     Dependencies are local service interfaces, never browser inputs. A
@@ -415,6 +487,8 @@ def open_haos_login(account_store, *, keys=None, verify_desktop_decision, freshn
     require(type(account_store) is HAOSAccountStore and callable(verify_desktop_decision)
             and callable(freshness_for))
     require(type(fictional_session) is bool and (not fictional_session or scope_broker is not None))
+    require(type(_reviewed_transfer_browser) is bool and (not _reviewed_transfer_browser
+            or (gate is not None and scope_broker is not None and not fictional_session)))
     require(_card_lease is None or (gate is not None and fictional_session))
     require(reviewed_read_lease is None or (not fictional_session and scope_broker is not None and gate is not None))
     require(type(_card_actions) is bool and (not _card_actions or _card_lease is not None))
@@ -440,6 +514,7 @@ def open_haos_login(account_store, *, keys=None, verify_desktop_decision, freshn
                             invitations=invitations, clock=clock, allow_reviewed_invitation_reset=allow_reviewed_reset)
         if gate is not None:
             transport.bind_version(gate,read_desktop,scope_broker,fictional_session=fictional_session)
+            transport._transfer_browser=_reviewed_transfer_browser
             if reviewed_read_lease is not None:
                 transport._bind_reviewed_card_reads(reviewed_read_lease)
             if _card_lease is not None:

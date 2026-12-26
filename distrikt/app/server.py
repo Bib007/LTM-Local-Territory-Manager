@@ -539,6 +539,11 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                 return self.send({'ok':True,'state':state})
             if self.path=='/api/portal/connection-test':
                 return self.prepare_portal_probe(data)
+            if self.path=='/api/portal/publisher-group-intent':
+                prepare=getattr(self.server,'haos_publisher_group_intent',None)
+                if not self.server.profiles.enabled or not self.profile_user or not callable(prepare):
+                    raise PermissionError()
+                return self.send(prepare(self.profile_token(),data))
             if self.path=='/api/portal/publisher-preview':
                 if not self.server.profiles.enabled or not self.profile_user or self.server.haos_publisher_preview is None:
                     raise PermissionError()

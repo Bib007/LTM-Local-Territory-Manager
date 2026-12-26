@@ -728,6 +728,8 @@ class ProtectedCardDelivery(Reservations):
             if receipt is not None:
                 return self._retain_result(policy,session,evidence,binding,data,receipt,
                                            physical=physical,final_checks=final_checks)
+            from .storage import require_open_d21_admission
+            require_open_d21_admission(self._db,session)
             before = self._snapshot(session,binding,material=False)
             row,projection,proofs,expiry = self._authorize(policy,session,binding,before)
             require(row["scope"] == (PHYSICAL if physical else DIGITAL)

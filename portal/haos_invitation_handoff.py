@@ -124,11 +124,12 @@ def _app_handoff():
 
 
 @contextmanager
-def open_congregation_login():
+def open_congregation_login(*,_reviewed_transfer_sink=None):
     """Supply normal paired startup and the private post-commit handoff."""
     from .haos_account_runtime import open_existing_haos_beta_login
     from .haos_browser_login import publisher_start_link
 
+    require(_reviewed_transfer_sink is None or callable(_reviewed_transfer_sink))
     handoff = _app_handoff()
     handoff.pending()  # Fail on unsafe files, remove expired copies after restart.
     runtime = None
@@ -137,7 +138,9 @@ def open_congregation_login():
         require(runtime is not None)
         handoff.put(invite, publisher_start_link(runtime, invite))
 
-    with open_existing_haos_beta_login(_normal_sink=publish) as runtime:
+    with open_existing_haos_beta_login(_normal_sink=publish,
+            _reviewed_transfer_browser=_reviewed_transfer_sink is not None,
+            _transfer_handoff_sink=_reviewed_transfer_sink) as runtime:
         runtime._invitation_handoff = handoff.read_for_new_enrollment
         yield runtime
 

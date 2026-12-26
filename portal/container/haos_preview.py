@@ -454,8 +454,10 @@ def _paired_slot_present(folder):
 
 
 def _login_launchers(root, *, paired_candidate, congregation_transport, rehearsal,
-                     device_login, public_beta, paired_state_present=False, local_beta=False):
+                     device_login, public_beta, paired_state_present=False, local_beta=False,_reviewed_transfer_sink=None):
     """One startup owner; disabling pairing must not reopen an old login."""
+    if _reviewed_transfer_sink is not None and (not local_beta or not callable(_reviewed_transfer_sink)):
+        raise ValueError("Reviewed transfer is available only to a trusted local paired composition")
     if local_beta:
         from portal.haos_deployment import isolated_owned_login_image
         if (not paired_candidate or not congregation_transport or rehearsal or device_login
@@ -464,6 +466,9 @@ def _login_launchers(root, *, paired_candidate, congregation_transport, rehearsa
         from portal.haos_invitation_handoff import open_congregation_login
         from portal.container.haos_public_beta_tunnel import serve_local_congregation_origin
 
+        if _reviewed_transfer_sink is not None:
+            from functools import partial
+            open_congregation_login=partial(open_congregation_login,_reviewed_transfer_sink=_reviewed_transfer_sink)
         return {"open_owned_accounts":open_congregation_login,
                 "open_owned_origin":serve_local_congregation_origin}, False
     isolated = _isolated_owned_login(root, paired_candidate=paired_candidate,

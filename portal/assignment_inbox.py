@@ -243,6 +243,9 @@ class SyntheticInbox(TargetedInboxMixin):
         self._witness_key = witness_key
         self._local_window = None
         self._active_writer = None
+        from contextvars import ContextVar
+        self._transfer_disabled_snapshot = ContextVar("ltm_private_transfer_disabled_snapshot",default=None)
+        self._target_activation = ContextVar("ltm_private_target_activation",default=None)
         self._writer_lifetime = Lock()
         self.guard = self.path.with_name(".d21-guard.json")
         self.pending = self.path.with_name(".d21-pending.json")
@@ -546,6 +549,14 @@ class SyntheticInbox(TargetedInboxMixin):
                             if outgoing is not None:
                                 result["batch"] = outgoing
                             result["more_available"] = more
+                        transfer=self._transfer_disabled_snapshot.get()
+                        if transfer is not None:
+                            plan,event,recheck=transfer
+                            payload=event["payload"]
+                            remapped=accounts.state(payload["account_id"])
+                            require(recheck()==plan and remapped is not None and remapped.enabled is payload["enabled"]
+                                    and (remapped.publisher_id,remapped.group_id,remapped.revision,remapped.role)
+                                    ==(payload["publisher_id"],payload["group_id"],payload["auth_revision"],"publisher"))
                         state = _state(db)
                         db.execute("UPDATE d21_state SET revision=revision+1,commit_id=? WHERE singleton=1",(commit_id,))
                         state = _state(db)
@@ -763,6 +774,318 @@ class SyntheticInbox(TargetedInboxMixin):
                 if owner is not None:
                     self._check_owned_writer(owner)
                 self._publish_check(db,mark,connection,source,window,deadline,domain=True)
+
+    def _fence_transfer_admission(self, *, connection, source, intent, recheck):
+        """One guarded change, only through an already authenticated live card writer."""
+        from dataclasses import replace
+        from .haos_peer_transport import GroupIntentQuery,VerifiedDesktopScope,VerifiedGroupIntent
+        from .storage import _D21_TRANSFER_ADMISSION,d21_transfer_admission_table
+
+        require(connection is not None and callable(recheck) and type(intent) is VerifiedGroupIntent)
+        scope,query = intent.scope,intent.query
+        require(type(scope) is VerifiedDesktopScope and type(query) is GroupIntentQuery
+                and query.checked() == query and scope.enabled is True and scope.role == "publisher"
+                and (scope.publisher_id,scope.group_id,scope.revision)
+                    == (query.publisher_id,query.old_group_id,query.access_revision)
+                and replace(scope.binding,contract_version=V2) == self.binding
+                and 1 < intent.committed_revision <= scope.desktop_pointer.revision)
+
+        def verified_value(db):
+            require(recheck() == scope and fixture_contract(db) == V2)
+            state = AccountAdministration(db).state(scope.account_id)
+            require(state is not None and state.enabled is True and state.local_deny is False
+                    and (state.account_id,state.publisher_id,state.group_id,state.role)
+                        == (scope.account_id,scope.publisher_id,scope.group_id,"publisher"))
+            return (scope.account_id,scope.publisher_id,scope.epoch_id,scope.group_id,
+                    scope.revision,state.revision,query.target_group,intent.committed_revision)
+
+        def existing(db,value):
+            return db.execute("""SELECT * FROM d21_transfer_admission_fence WHERE account_id=? AND epoch_id=?""",
+                              (value[0],value[2])).fetchone() if d21_transfer_admission_table(db) else None
+
+        def final():
+            require(recheck() == scope)
+            # This check adds no authority beyond the existing writer window.
+            return datetime.max.replace(tzinfo=timezone.utc)
+
+        with self._guarded_transaction(connection=connection,source=source,write=False) as (db,checks):
+            checks.append(final)
+            value = verified_value(db)
+            prior = existing(db,value)
+            if prior is not None:
+                require(prior == value)
+                return
+        with self._guarded_transaction(connection=connection,source=source,write=True) as (db,checks):
+            checks.append(final)
+            require(verified_value(db) == value)
+            prior = existing(db,value)
+            require(prior is None)
+            if not d21_transfer_admission_table(db):
+                db.execute(_D21_TRANSFER_ADMISSION)
+            db.execute("INSERT INTO d21_transfer_admission_fence VALUES (?,?,?,?,?,?,?,?)",value)
+            require(verified_value(db) == value)
+
+    def _read_fenced_transfer_cards(self, *, connection, source, intent, recheck):
+        """Read same-account obligations under the independent D21 marker."""
+        from dataclasses import replace
+        from .haos_card_journal import _old_member_card_rows
+        from .haos_peer_transport import VerifiedGroupIntent
+        from .storage import d21_transfer_admission_table
+
+        require(type(intent) is VerifiedGroupIntent and callable(recheck)
+                and callable(self._fixture_marker) and connection is not None)
+        scope,query = intent.scope,intent.query
+        require(scope == recheck() and scope.enabled is True and scope.role == "publisher"
+                and replace(scope.binding,contract_version=V2) == self.binding)
+        with self._guarded_transaction(connection=connection,source=source,write=False) as (db,checks):
+            require(d21_transfer_admission_table(db))
+            row = db.execute("""SELECT publisher_id,old_group_id,source_access_revision,
+                target_group,intent_revision,card_auth_revision FROM d21_transfer_admission_fence
+                WHERE account_id=? AND epoch_id=?""",(scope.account_id,scope.epoch_id)).fetchone()
+            state = AccountAdministration(db).state(scope.account_id)
+            require(state is not None and state.enabled is True and state.local_deny is False
+                    and (state.publisher_id,state.group_id,state.role) == (scope.publisher_id,scope.group_id,"publisher")
+                    and row == (scope.publisher_id,scope.group_id,scope.revision,
+                        query.target_group,intent.committed_revision,state.revision)
+                    and recheck() == scope)
+            mark = _mark(db)
+            result = _old_member_card_rows(db,scope,admission_fenced=True)
+            require(_mark(db) == mark and recheck() == scope)
+        return mark,result
+
+    def receive_disabled_target_snapshot(self, raw, *, connection, source, plan, event, recheck):
+        """One owner-worker lane; no generic exchange or enabled target event."""
+        from .haos_peer_transport import CommittedGroupRemap
+        require(type(plan) is CommittedGroupRemap and connection is not None and callable(recheck)
+                and type(event) is dict and event.get("event_type")=="authorization.snapshot"
+                and self._transfer_disabled_snapshot.get() is None)
+        value=plan.side_row(self.binding)
+        data=event["payload"]
+        require((data["account_id"],data["publisher_id"],data["group_id"],data["role"],data["enabled"])
+                ==(value[0],value[1],value[4],"publisher",False) and data["enabled"] is False)
+        token=self._transfer_disabled_snapshot.set((plan,event,recheck))
+        try:
+            require(recheck()==plan)
+            return self.receive(raw,endpoint="/v1/sync/exchange",connection=connection,source=source)
+        finally:
+            self._transfer_disabled_snapshot.reset(token)
+
+    def receive_reviewed_target_activation(self, raw, *, connection, source, plan, event,
+                                           desktop_ack, portal_ack, directory, read_directory, recheck, marker):
+        """Private D21 reactivation lane; V1 and B12 remain quarantined."""
+        from .haos_peer_transport import _disabled_target_agreement
+        from scripts.ltm2_fictional_pair_marker import PairMarker
+
+        require(type(marker) is PairMarker and marker.participant("portal") is self._fixture_marker
+                and connection is not None and self._transfer_disabled_snapshot.get() is None
+                and self._target_activation.get() is None)
+        _disabled_target_agreement(plan,desktop_ack,portal_ack,directory)
+        require(callable(read_directory) and callable(recheck))
+
+        def verify():
+            require(recheck()==plan and read_directory()==directory)
+            return plan
+        value=plan.side_row(self.binding)
+        payload=event["payload"]
+        require(event["event_type"]=="authorization.snapshot" and event["security_epoch_id"]==value[2]
+                and event["stream_sequence"]==portal_ack.sequence+1
+                and (payload["account_id"],payload["publisher_id"],payload["group_id"],payload["role"])
+                    ==(value[0],value[1],value[4],"publisher") and payload["enabled"] is True)
+        require(verify()==plan)
+        transfer=self._transfer_disabled_snapshot.set((plan,event,recheck))
+        activation=self._target_activation.set((portal_ack,marker))
+        try:
+            response=self.receive(raw,endpoint="/v1/sync/exchange",connection=connection,source=source)
+        finally:
+            self._target_activation.reset(activation)
+            self._transfer_disabled_snapshot.reset(transfer)
+        # The other authority owns a separate lock. If it advanced, do not
+        # export an ACK from this committed-but-not-published stage.
+        require(verify()==plan)
+        return response
+
+    def _check_incoming_context(self,db,message,source):
+        from .storage import side_group_remap_table,d21_transfer_admission_table
+
+        context=self._transfer_disabled_snapshot.get()
+        if context is None:
+            batch=message["body"].get("batch")
+            if type(batch) is dict and side_group_remap_table(db):
+                for event in batch["events"]:
+                    if event["event_type"]!="authorization.snapshot":
+                        continue
+                    # No generic snapshot can advance or replace a staged
+                    # transfer; emergency disable/revoke still use their stock
+                    # commands. A transfer-specific writer must prove lifecycle.
+                    require(db.execute("SELECT 1 FROM transfer_group_side_stage WHERE account_id=?",
+                                       (event["payload"]["account_id"],)).fetchone() is None)
+            return super()._check_incoming_context(db,message,source)
+        plan,event,recheck=context
+        value=plan.side_row(self.binding)
+        data=event["payload"]
+        batch=message["body"].get("batch")
+        require(message["endpoint"]=="/v1/sync/exchange" and type(batch) is dict
+                and batch["events"]==[event] and batch["from_sequence"]==batch["to_sequence"]==event["stream_sequence"]
+                and recheck()==plan and side_group_remap_table(db) and d21_transfer_admission_table(db))
+        require(db.execute("SELECT * FROM transfer_group_side_stage WHERE account_id=?",(value[0],)).fetchone()==value)
+        # This runs under the already authenticated, witnessed slot lock,
+        # before the guarded domain transaction exists; read only the bound row.
+        state=db.execute("""SELECT p.publisher_id,r.group_id,p.auth_revision,p.enabled,r.role,r.local_deny
+            FROM accounts p JOIN account_authorization r USING(account_id) WHERE p.account_id=?""",(value[0],)).fetchone()
+        require(state is not None and state[0]==value[1] and state[4:]==("publisher",0))
+        old_card_revision,=db.execute("""SELECT card_auth_revision FROM d21_transfer_admission_fence
+             WHERE account_id=? AND epoch_id=? AND old_group_id=? AND target_group=? AND source_access_revision=?""",
+             (value[0],value[2],value[3],value[5],value[6]-1)).fetchone() or (None,)
+        activation=self._target_activation.get()
+        active=activation is not None
+        require(type(old_card_revision) is int and data["auth_revision"]==old_card_revision+1+int(active)
+                and db.execute("SELECT label FROM groups WHERE group_id=?",(value[4],)).fetchone()==(value[5],))
+        watermark=db.execute("SELECT watermark FROM d21_state WHERE singleton=1").fetchone()[0]
+        if active:
+            from scripts.ltm2_fictional_pair_marker import _pointer
+            ack,marker=activation
+            require(self._desktop_receipt(db,ack.sequence)==(ack.event_id,ack.event_sha256,ack.commit_id))
+            if watermark==event["stream_sequence"]-1:
+                require(state[1:4]==(value[4],old_card_revision+1,0)
+                        and ack.side.portal.request_value()==_pointer("portal",_mark(db))
+                        and marker.participant("portal")("verify",None,_mark(db)) is True)
+        elif watermark==event["stream_sequence"]-1:
+            require(state[1:4]==(value[3],old_card_revision,1))
+        if watermark!=event["stream_sequence"]-1:
+            receipt=self._desktop_receipt(db,watermark)
+            require(watermark==event["stream_sequence"] and receipt is not None
+                    and receipt[:2]==(event["event_id"],_digest(event))
+                    and state[1:4]==(value[4],old_card_revision+1+int(active),int(active)))
+
+    def _read_acknowledged_disabled_target(self, *, connection, source, plan, event, recheck, marker):
+        return self._read_acknowledged_transfer_target(connection=connection,source=source,plan=plan,
+            event=event,recheck=recheck,marker=marker)
+
+    def _read_acknowledged_active_target(self, *, connection, source, plan, event, recheck, marker, predecessor):
+        from .haos_peer_transport import AcknowledgedDisabledTarget
+
+        require(type(predecessor) is AcknowledgedDisabledTarget)
+        return self._read_acknowledged_transfer_target(connection=connection,source=source,plan=plan,
+            event=event,recheck=recheck,marker=marker,predecessor=predecessor)
+
+    def _read_acknowledged_transfer_target(self, *, connection, source, plan, event, recheck, marker, predecessor=None):
+        """Observe exact target projection and original receipt under current D21 authority."""
+        from .haos_peer_transport import AcknowledgedActiveTarget, AcknowledgedDisabledTarget, CommittedGroupRemap, GroupSideReceipt
+        from .haos_version_gate import VersionPointer
+        from .storage import d21_transfer_admission_table, side_group_remap_table
+        from scripts.ltm2_fictional_pair_marker import PairMarker, _pointer
+
+        require(type(plan) is CommittedGroupRemap and callable(recheck) and type(marker) is PairMarker
+                and marker.participant("portal") is self._fixture_marker)
+        value=plan.side_row(self.binding)
+        data=event["payload"]
+        require(event["event_type"]=="authorization.snapshot" and event["security_epoch_id"]==value[2]
+                and (data["account_id"],data["publisher_id"],data["group_id"],data["role"])
+                    ==(value[0],value[1],value[4],"publisher") and data["enabled"] is (predecessor is not None))
+        sequence=event["stream_sequence"]
+        with self._guarded_transaction(connection=connection,source=source,write=False) as (db,checks):
+            require(recheck()==plan and side_group_remap_table(db) and d21_transfer_admission_table(db))
+            require(db.execute("SELECT * FROM transfer_group_side_stage WHERE account_id=?",(value[0],)).fetchone()==value)
+            old=db.execute("""SELECT card_auth_revision FROM d21_transfer_admission_fence WHERE
+                account_id=? AND epoch_id=? AND old_group_id=? AND target_group=? AND source_access_revision=?""",
+                (value[0],value[2],value[3],value[5],value[6]-1)).fetchone()
+            state=AccountAdministration(db).state(value[0])
+            require(old is not None and state is not None and state.enabled is (predecessor is not None) and state.local_deny is False
+                    and (state.publisher_id,state.group_id,state.role,state.revision)
+                        ==(value[1],value[4],"publisher",old[0]+1+int(predecessor is not None))
+                    and state.revision==data["auth_revision"]
+                    and db.execute("SELECT label FROM groups WHERE group_id=?",(value[4],)).fetchone()==(value[5],))
+            receipt=self._desktop_receipt(db,sequence)
+            mark=_mark(db)
+            require(receipt is not None and receipt[:2]==(event["event_id"],_digest(event))
+                    and marker.participant("portal")("verify",None,mark) is True
+                    and marker._pair["portal"]==_pointer("portal",mark) and recheck()==plan)
+            proof=GroupSideReceipt(plan,"cards","portal",VersionPointer("desktop",**marker._pair["desktop"]),
+                                   VersionPointer("portal",**marker._pair["portal"])).checked()
+            if predecessor is not None:
+                from .card_assignments import _time
+
+                require(predecessor.side.plan==plan and predecessor.side.role=="portal"
+                        and sequence==predecessor.sequence+1
+                        and db.execute("SELECT watermark FROM d21_state WHERE singleton=1").fetchone()==(sequence,)
+                        and self._desktop_receipt(db,predecessor.sequence)
+                            ==(predecessor.event_id,predecessor.event_sha256,predecessor.commit_id))
+                checks.append(lambda: _time(data["expires_at"]))
+                result=AcknowledgedActiveTarget(proof,sequence,*receipt,predecessor,data["auth_revision"])
+            else:
+                result=AcknowledgedDisabledTarget(proof,sequence,*receipt)
+        return result
+
+    def _read_reviewed_group_card_side_stage(self, *, connection,source,plan,recheck,marker):
+        """Prove exact D21 row through this worker's current independent pair."""
+        from .haos_peer_transport import CommittedGroupRemap,GroupSideReceipt
+        from .haos_version_gate import VersionPointer
+        from .storage import side_group_remap_table
+        from scripts.ltm2_fictional_pair_marker import PairMarker, _pointer
+
+        require(type(plan) is CommittedGroupRemap and callable(recheck) and type(marker) is PairMarker
+                and marker.participant("portal") is self._fixture_marker)
+        value=plan.side_row(self.binding)
+        with self._guarded_transaction(connection=connection,source=source,write=False) as (db,checks):
+            require(recheck()==plan and side_group_remap_table(db))
+            require(db.execute("SELECT * FROM transfer_group_side_stage WHERE account_id=?",
+                               (value[0],)).fetchone()==value)
+            mark=_mark(db)
+            require(marker.participant("portal")("verify",None,mark) is True
+                    and marker._pair["portal"]==_pointer("portal",mark) and recheck()==plan)
+            state = AccountAdministration(db).state(value[0])
+            require(state is not None and state.enabled is True and state.local_deny is False
+                    and (state.publisher_id,state.group_id,state.role)==(value[1],value[3],"publisher"))
+            result=GroupSideReceipt(plan,"cards","portal",VersionPointer("desktop",**marker._pair["desktop"]),
+                                    VersionPointer("portal",**marker._pair["portal"]),state.revision).checked()
+        return result
+
+    def _stage_pending_group_remap(self, *, connection, source, plan, recheck):
+        """Record the prospective D21 scope, keeping old account and fence unchanged."""
+        from .haos_card_journal import _old_member_card_rows
+        from .haos_peer_transport import CommittedGroupRemap
+        from .storage import _SIDE_GROUP_REMAP,d21_transfer_admission_table,side_group_remap_table
+
+        require(type(plan) is CommittedGroupRemap and callable(recheck) and connection is not None
+                and callable(self._fixture_marker))
+        value=plan.side_row(self.binding)
+        scope=plan.retired.scope
+
+        def check(db):
+            require(recheck()==plan and d21_transfer_admission_table(db))
+            current=AccountAdministration(db).state(scope.account_id)
+            fence=db.execute("""SELECT publisher_id,old_group_id,target_group,source_access_revision,card_auth_revision
+                FROM d21_transfer_admission_fence WHERE account_id=? AND epoch_id=?""",(value[0],value[2])).fetchone()
+            require(current is not None and (current.publisher_id,current.group_id,current.role)
+                ==(value[1],value[3],"publisher") and fence==(value[1],value[3],value[5],value[6]-1,current.revision)
+                and not any(_old_member_card_rows(db,scope,admission_fenced=True).values()))
+            return db.execute("SELECT * FROM transfer_group_side_stage WHERE account_id=?",(value[0],)).fetchone()                     if side_group_remap_table(db) else None
+
+        def final():
+            require(recheck()==plan)
+            return datetime.max.replace(tzinfo=timezone.utc)
+
+        with self._guarded_transaction(connection=connection,source=source,write=False) as (db,checks):
+            checks.append(final)
+            prior=check(db)
+            if prior is not None:
+                require(prior==value)
+                return
+        with self._guarded_transaction(connection=connection,source=source,write=True) as (db,checks):
+            checks.append(final)
+            require(check(db) is None)
+            if not side_group_remap_table(db):
+                db.execute(_SIDE_GROUP_REMAP)
+            # A normal first card journal may only know the old group.
+            # Provision solely the empty reviewed target from the separately
+            # witnessed V1 plan. No publisher, member, account or data moves.
+            target=db.execute("SELECT label FROM groups WHERE group_id=?",(value[4],)).fetchone()
+            require(target is None or target==(value[5],))
+            require(not db.execute("SELECT 1 FROM groups WHERE label=? AND group_id<>?",
+                                   (value[5],value[4])).fetchall())
+            if target is None:
+                db.execute("INSERT INTO groups(group_id,label) VALUES (?,?)",(value[4],value[5]))
+            db.execute("INSERT INTO transfer_group_side_stage VALUES (?,?,?,?,?,?,?,?)",value)
 
     def _domain_account_freshness(self, db, source, operation):
         return sync_directory.account_freshness(db,source,self.clock)
@@ -1166,13 +1489,15 @@ class SyntheticInbox(TargetedInboxMixin):
                                    (operation,)).fetchone() is None)
             db.execute("UPDATE d21_operations SET last_sequence=? WHERE operation_id=?",(seq,operation))
 
-    @staticmethod
-    def _apply_event(db,api,event,checks):
+    def _apply_event(self,db,api,event,checks):
         payload,kind = event["payload"],event["event_type"]
         raw = _pack(event)
         if kind in sync_directory.EVENTS:
             require(db.execute("PRAGMA user_version").fetchone()[0] >= 22)
-            sync_directory.apply_event(db,api,event,checks)
+            transfer=self._transfer_disabled_snapshot.get()
+            reactivation=self._target_activation.get() is not None
+            require(not reactivation or (transfer is not None and transfer[1]==event))
+            sync_directory.apply_event(db,api,event,checks,reviewed_transfer=event if reactivation else None)
             return
         if kind == "ib.case.result":
             require(api.ingest_desktop(raw,final_checks=checks) is True)

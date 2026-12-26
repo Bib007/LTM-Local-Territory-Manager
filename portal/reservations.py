@@ -328,6 +328,8 @@ class Reservations(CardAssignments):
             existing = self._receipt(actor,evidence,request)
             if existing is not None:
                 return self._retry_locked(policy,session,evidence,request,actor,existing,final_checks=final_checks)
+            from .storage import require_open_d21_admission
+            require_open_d21_admission(self._db,session)
             card = request["card_id"]
             proof, data = self._ready(policy,instance,card)
             require(all(request[k] == data[k] for k in

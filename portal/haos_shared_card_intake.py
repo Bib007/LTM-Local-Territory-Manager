@@ -800,6 +800,11 @@ class SharedCardIntake(_CongregationIntake):
         from .access_policy import emergency_stopped
         require(not emergency_stopped(db))
         require(self._stored_group(db,group) == ((group.group_id,) if watermark == 4 else None))
+        if watermark == 1:
+            # This witness is the specific sponsoring member, not the entire
+            # group. Other members' still-current witnesses remain eligible.
+            from .storage import require_open_d21_recipient
+            require_open_d21_recipient(db,event["account_id"],self.binding.epoch_id)
         check()
 
     def _assert_fixture_catalog_history(self, db, source, watermark):

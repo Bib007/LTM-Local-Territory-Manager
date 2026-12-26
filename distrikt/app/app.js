@@ -990,6 +990,28 @@ function portalPublisherPreview(setup){
     </select>
     <button type="submit">${ui('Kontrollér valget')}</button>
     <button type="submit" data-publisher-reset hidden>${ui('Nulstil Portal-adgang')}</button>
+    <fieldset data-group-intent hidden>
+     <legend>${ui('Gruppeflytning i Beta')}</legend>
+     <p class="hint" data-group-intent-hint>${ui('Gem et flytteønske. Det ændrer ikke gruppen eller Portal-adgangen.')}</p>
+     <label for="portalTransferTarget">${ui('Ny testgruppe')}</label>
+     <select id="portalTransferTarget" data-group-intent-target></select>
+     <button type="button" data-group-intent-review>${ui('Kontrollér flytteønsket')}</button>
+     <button type="button" data-group-intent-save hidden>${ui('Gem flytteønsket')}</button>
+     <button type="button" data-group-intent-wake hidden>${ui('Bed Portal kontrollere det gemte flytteønske')}</button>
+     <button type="button" data-group-intent-ib-fence hidden>${ui('Sæt nye IB-testanmodninger på pause')}</button>
+     <button type="button" data-group-intent-card-fence hidden>${ui('Sæt nye kortanmodninger på pause')}</button>
+     <button type="button" data-group-intent-drain hidden>${ui('Kontrollér alle åbne sager')}</button>
+     <button type="button" data-group-intent-retire hidden>${ui('Spær den gamle Portal-adgang')}</button>
+     <button type="button" data-group-intent-adopt hidden>${ui('Bekræft spærringen i Portal')}</button>
+     <button type="button" data-group-intent-prepare hidden>${ui('Klargør den godkendte målgruppe')}</button>
+     <button type="button" data-group-intent-handoff hidden>${ui('Udsted engangskode via separat overdragelse')}</button>
+     <button type="button" data-group-intent-key-offer hidden>${ui('Kontrollér ny adgangsnøgle efter registrering')}</button>
+     <button type="button" data-group-intent-key-ack hidden>${ui('Bekræft nøglen i begge systemer')}</button>
+     <button type="button" data-group-intent-prospective hidden>${ui('Klargør kort- og grupperegistre')}</button>
+     <button type="button" data-group-intent-disabled-target hidden>${ui('Klargør målgruppen uden at åbne adgang')}</button>
+     <button type="button" data-group-intent-active-target-cards hidden>${ui('Åbn Portal-adgang i den godkendte målgruppe')}</button>
+     <p role="status" data-group-intent-status></p>
+    </fieldset>
    </div>
   </div>
   <div class="portalInviteStep">
@@ -1098,6 +1120,7 @@ document.addEventListener('click',async event=>{
   if(!enabled){
    clearPortalMail(form);
    hidePortalPublisherAccess(form);
+ hidePortalGroupIntent(form);
    const invite=form.querySelector('[data-publisher-confirm]:not([data-send-invite-mail])');
    invite.hidden=true;
    delete invite.dataset.permit;
@@ -1277,6 +1300,193 @@ function clearPortalMail(form){
  form.querySelector('[data-publisher-invite-code]').hidden=true;
  hidePortalInviteCode(form);
 }
+const portalGroupIntentReview=new WeakMap();
+function hidePortalGroupIntent(form){
+ const panel=form.querySelector('[data-group-intent]');
+ if(!panel)return;
+ portalGroupIntentReview.delete(panel);
+ panel.hidden=true;
+ delete panel.dataset.phase;
+ panel.disabled=false;
+ panel.querySelector('[data-group-intent-save]').hidden=true;
+ panel.querySelector('[data-group-intent-wake]').hidden=true;
+ panel.querySelector('[data-group-intent-ib-fence]').hidden=true;
+ panel.querySelector('[data-group-intent-card-fence]').hidden=true;
+ panel.querySelector('[data-group-intent-drain]').hidden=true;
+ panel.querySelector('[data-group-intent-retire]').hidden=true;
+ for(const key of ['adopt','prepare','handoff','key-offer','key-ack','prospective','disabled-target','active-target-cards'])panel.querySelector('[data-group-intent-'+key+']').hidden=true;
+ panel.querySelector('[data-group-intent-status]').textContent='';
+}
+function showPortalGroupIntent(form,result){
+ const panel=form.querySelector('[data-group-intent]');
+ const storedTarget=result.group_transfer_target_review;
+ const confirmedTarget=typeof storedTarget==='string';
+ const targets=confirmedTarget?[storedTarget]:result.group_transfer_intent_targets;
+ if(!panel||!Array.isArray(targets)||!targets.length)return;
+ panel.dataset.phase=confirmedTarget?'target':'intent';
+ panel.querySelector('[data-group-intent-hint]').textContent=confirmedTarget
+   ?I18n.text('Godkend målgruppen for den spærrede konto. Det åbner ikke adgangen.')
+   :I18n.text('Gem et flytteønske. Det ændrer ikke gruppen eller Portal-adgangen.');
+ panel.querySelector('[data-group-intent-review]').textContent=confirmedTarget
+   ?I18n.text('Kontrollér den spærrede kontos målgruppe'):I18n.text('Kontrollér flytteønsket');
+ panel.querySelector('[data-group-intent-save]').textContent=confirmedTarget
+   ?I18n.text('Godkend målgruppen'):I18n.text('Gem flytteønsket');
+ const select=panel.querySelector('[data-group-intent-target]');
+ select.replaceChildren(...targets.map(group=>{
+  const option=document.createElement('option');
+  option.value=option.textContent=group;
+  return option;
+ }));
+ panel.hidden=false;
+}
+document.addEventListener('change',event=>{
+ if(!event.target.matches?.('[data-group-intent-target]'))return;
+ const panel=event.target.closest('[data-group-intent]');
+ portalGroupIntentReview.delete(panel);
+ panel.querySelector('[data-group-intent-save]').hidden=true;
+ panel.querySelector('[data-group-intent-status]').textContent='';
+});
+document.addEventListener('click',async event=>{
+ const button=event.target.closest('[data-group-intent-review],[data-group-intent-save],[data-group-intent-wake],[data-group-intent-ib-fence],[data-group-intent-card-fence],[data-group-intent-drain],[data-group-intent-retire],[data-group-intent-adopt],[data-group-intent-prepare],[data-group-intent-handoff],[data-group-intent-key-offer],[data-group-intent-key-ack],[data-group-intent-prospective],[data-group-intent-disabled-target],[data-group-intent-active-target-cards]');
+ const panel=button?.closest('[data-group-intent]');
+ if(!panel||panel.hidden||panel.disabled||button.hidden)return;
+ const form=button.form, publisher=form.elements.publisher_id.value;
+ const target=panel.querySelector('[data-group-intent-target]').value;
+ const output=panel.querySelector('[data-group-intent-status]');
+ const save=panel.querySelector('[data-group-intent-save]');
+ const wake=panel.querySelector('[data-group-intent-wake]');
+ const fence=panel.querySelector('[data-group-intent-ib-fence]');
+ const cardFence=panel.querySelector('[data-group-intent-card-fence]');
+ const drain=panel.querySelector('[data-group-intent-drain]');
+ const retire=panel.querySelector('[data-group-intent-retire]');
+ const adopt=panel.querySelector('[data-group-intent-adopt]');
+ const prepare=panel.querySelector('[data-group-intent-prepare]');
+ const handoff=panel.querySelector('[data-group-intent-handoff]');
+ const keyOffer=panel.querySelector('[data-group-intent-key-offer]');
+ const keyAck=panel.querySelector('[data-group-intent-key-ack]');
+ const prospective=panel.querySelector('[data-group-intent-prospective]');
+ const disabledTarget=panel.querySelector('[data-group-intent-disabled-target]');
+ const activeCards=panel.querySelector('[data-group-intent-active-target-cards]');
+ const post=[adopt,prepare,handoff,keyOffer,keyAck,prospective,disabledTarget,activeCards].indexOf(button);
+ if(post>=0){
+  if(button.dataset.publisher!==publisher)return;
+  const attempt={};
+  portalGroupIntentReview.set(panel,attempt);
+  button.hidden=true;
+  try{
+   const key=['stage_adopt_retirement','stage_prepare_target','stage_issue_handoff','stage_key_offer','stage_key_ack','stage_prospective_sides','stage_disabled_target','stage_publish_target'][post];
+   const response=await(await api('/api/portal/publisher-group-intent',{publisher_id:publisher,[key]:true})).json();
+   if(!form.isConnected||panel.hidden||portalGroupIntentReview.get(panel)!==attempt
+     ||form.elements.publisher_id.value!==publisher)return;
+   const status=['old_scope_quarantined','target_recovery_prepared','reviewed_transfer_handoff_issued','reviewed_staged_key_transferred','pending_remap_confirmed','side_stages_agree_not_active','disabled_target_delivered','reviewed_target_credential_published'][post];
+   if(response.status!==status)throw new Error();
+   output.textContent=I18n.text([
+    'Spærringen er bekræftet i Portal. Kontrollér personen igen for at gennemgå målgruppen.',
+    'Målgruppen er klargjort. Portal-adgangen er stadig spærret.',
+    'Engangskoden er afleveret via separat overdragelse. Portal-adgangen er stadig spærret.',
+    'Desktop har bekræftet den registrerede nøgle. Portal-adgangen er stadig spærret.',
+    'Begge systemer har bekræftet nøglen. Portal-adgangen er endnu ikke åbnet.',
+    'Kort- og grupperegistrene er klargjort. Portal-adgangen er stadig ikke åbnet.',
+    'Målgruppen er bekræftet i begge systemer. Portal-adgangen er stadig spærret.',
+    'Adgangen er åbnet i den godkendte målgruppe. Brug den nye adgangsnøgle til at logge ind.'
+   ][post]);
+   const next={1:handoff,2:keyOffer,3:keyAck,4:prospective,5:disabledTarget,6:activeCards}[post];
+   if(next){next.dataset.publisher=publisher;next.hidden=false;}
+  }catch{
+   if(form.isConnected&&!panel.hidden&&portalGroupIntentReview.get(panel)===attempt)
+    output.textContent=I18n.text('Portal bekræftede ikke handlingen. Kontrollér status før et nyt forsøg.');
+  }
+  return;
+ }
+ if([wake,fence,cardFence,drain,retire].includes(button)){
+  if(button.dataset.publisher!==publisher)return;
+  const fencing=button===fence, stage={};
+  portalGroupIntentReview.set(panel,stage);
+  button.hidden=true;
+  try{
+   const operation=button===retire?{stage_retire_old:true}:button===drain?{stage_joined_drain:true}
+     :button===cardFence?{stage_card_fence:true}:fencing?{stage_ib_fence:true}:{stage_wake:true};
+   const response=await(await api('/api/portal/publisher-group-intent',{publisher_id:publisher,...operation})).json();
+   if(!form.isConnected||panel.hidden||portalGroupIntentReview.get(panel)!==stage
+      ||form.elements.publisher_id.value!==publisher)return;
+   if(button===retire||button===drain){
+    const message={
+     portal_readiness_recorded:'Ingen åbne sager i Desktop eller Portal. Du kan nu spærre den gamle adgang.',
+     old_group_scope_retired:'Den gamle Portal-adgang er spærret. Den nye adgang er endnu ikke åbnet.',
+     old_group_obligations_pending:'Der er stadig åbne kort eller IB-sager. Den gamle adgang er ikke spærret.'
+    }[response.status];
+    output.textContent=I18n.text(message||'Kunne ikke bekræfte den samlede status.');
+    if(response.status==='portal_readiness_recorded'&&retire){
+     retire.dataset.publisher=publisher;retire.hidden=false;
+    }else if(response.status==='old_group_scope_retired'&&adopt){
+     adopt.dataset.publisher=publisher;adopt.hidden=false;
+    }else if(response.status==='old_group_obligations_pending'&&drain){
+     drain.dataset.publisher=publisher;drain.hidden=false;
+    }
+   }else if(button===cardFence){
+    output.textContent=response.status==='old_card_admissions_fenced'
+      ?I18n.text(response.obligations_pending
+         ?'Nye kortanmodninger er sat på pause. Der er stadig åbne sager.'
+         :'Nye kortanmodninger er sat på pause. Portal fandt ingen åbne kortsager for denne konto.')
+      :I18n.text('Portal bekræftede ikke kortpausen. Kontrollér status før et nyt forsøg.');
+    if(response.status==='old_card_admissions_fenced'&&drain){
+     drain.dataset.publisher=publisher;drain.hidden=false;
+    }
+   }else if(fencing){
+    output.textContent=response.status==='pilot_ib_admission_fenced'
+     ?I18n.text('Nye IB-testanmodninger er sat på pause. Eksisterende sager kan stadig afsluttes.')
+     :I18n.text('Portal bekræftede ikke pausen. Kontrollér status før et nyt forsøg.');
+    if(response.status==='pilot_ib_admission_fenced'&&cardFence){
+     cardFence.dataset.publisher=publisher;cardFence.hidden=false;
+    }
+   }else{
+    output.textContent=response.status==='intent_scope_exchanged'
+     ?I18n.text('Portal har kontrolleret flytteønsket. Ingen adgang er ændret.')
+     :I18n.text('Portal bekræftede ikke kontrollen. Flytteønsket er stadig gemt.');
+    if(response.status==='intent_scope_exchanged'&&fence){
+     fence.dataset.publisher=publisher;fence.hidden=false;
+    }
+   }
+  }catch{
+   if(form.isConnected&&!panel.hidden&&portalGroupIntentReview.get(panel)===stage)
+    output.textContent=I18n.text('Portal kunne ikke bekræfte handlingen. Kontrollér status før et nyt forsøg.');
+  }
+  return;
+ }
+ const committing=button===save, prior=portalGroupIntentReview.get(panel);
+ const reviewingTarget=panel.dataset.phase==='target';
+ if(!publisher||!target||(committing&&(prior?.publisher_id!==publisher||prior.target_group!==target)))return;
+ const attempt={};
+ portalGroupIntentReview.set(panel,attempt);
+ save.hidden=true;
+ panel.disabled=true;
+ try{
+  const body=reviewingTarget?{publisher_id:publisher,target_review:true}:{publisher_id:publisher,target_group:target};
+  if(committing)body.review=prior;
+  const result=await(await api('/api/portal/publisher-group-intent',body)).json();
+  if(!form.isConnected||panel.hidden||portalGroupIntentReview.get(panel)!==attempt
+     ||form.elements.publisher_id.value!==publisher)return;
+  const {status,...review}=result;
+  if(review.publisher_id!==publisher||review.target_group!==target
+     ||status!==(reviewingTarget?(committing?'target_review_recorded':'target_review_only')
+                                 :(committing?'intent_recorded':'review_only')))throw new Error();
+  if(committing){
+   if(!reviewingTarget&&wake){wake.dataset.publisher=publisher;wake.hidden=false;}
+   if(reviewingTarget&&prepare){prepare.dataset.publisher=publisher;prepare.hidden=false;}
+   output.textContent=reviewingTarget?I18n.text('Målgruppen er godkendt. Portal-adgangen er stadig spærret.')
+     :I18n.text('Flytteønsket er gemt. Gruppe og Portal-adgang er uændret.');
+  }else{
+   portalGroupIntentReview.set(panel,review);
+   output.textContent=reviewingTarget?review.target_group:review.source_group+' → '+review.target_group;
+   save.hidden=false;
+  }
+ }catch{
+  if(form.isConnected&&!panel.hidden&&portalGroupIntentReview.get(panel)===attempt)
+   output.textContent=I18n.text('Kunne ikke bekræfte flytteønsket. Kontrollér den aktuelle status.');
+ }finally{
+  if(portalGroupIntentReview.get(panel)===attempt||!save.hidden)panel.disabled=false;
+ }
+});
 function portalInviteStatus(output,message,kind='info'){
  output.dataset.kind=kind;
  output.textContent=message;
@@ -1294,6 +1504,7 @@ document.addEventListener('submit',async event=>{
  portalInviteStatus(output,I18n.text('Kontrollerer valget…'));
  clearPortalMail(form);
  hidePortalPublisherAccess(form);
+ hidePortalGroupIntent(form);
  confirm.hidden=true;
  delete confirm.dataset.permit;
  button.disabled=true;
@@ -1327,6 +1538,7 @@ document.addEventListener('submit',async event=>{
        (result.access_stage==='enabled'&&action.dataset.publisherAccess==='disabled'));
     if(!action.hidden)action.dataset.publisherId=chosen;
    }
+   showPortalGroupIntent(form,result);
    if(result.directory_action===true){
     const cutoff=form.querySelector('[data-portal-group-cutoff]');
     if(cutoff){
@@ -1393,6 +1605,7 @@ document.addEventListener('change',event=>{
  form.querySelector('[data-publisher-reset]').hidden=true;
  clearPortalMail(form);
  hidePortalPublisherAccess(form);
+ hidePortalGroupIntent(form);
  confirm.hidden=true;
  delete confirm.dataset.permit;
 });

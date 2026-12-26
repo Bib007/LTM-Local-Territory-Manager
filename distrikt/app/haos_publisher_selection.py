@@ -277,6 +277,95 @@ def guarded_publisher_access(journal, store, accounts, token, request, *, lock):
             enable=request["enabled"],gate=gate,read_portal=lambda:pointer,deadline=time.monotonic()+6)
     return {"status":"enabled" if changed.enabled else "disabled"}
 
+def guarded_group_intent(journal, store, accounts, token, request, *, lock):
+    from portal.haos_peer_transport import (GroupIntentQuery,ReviewedGroupWake,
+        read_verified_portal_pointer,wake_reviewed_group_intent,request_reviewed_group_ib_fence,_request_reviewed_retired_stage)
+    from portal.haos_version_gate import HAOSVersionGate, VersionPointer
+
+    intent_shape=({"publisher_id","target_group"},{"publisher_id","target_group","review"})
+    target_shape=({"publisher_id","target_review"},{"publisher_id","target_review","review"})
+    post_fields={"stage_adopt_retirement":"adopt_retirement","stage_prepare_target":"prepare_target",
+                 "stage_issue_handoff":"issue_handoff","stage_key_offer":"key_offer","stage_key_ack":"key_ack"}
+    phases=frozenset(("stage_wake","stage_ib_fence","stage_card_fence","stage_joined_drain","stage_retire_old","stage_prospective_sides","stage_disabled_target","stage_active_target_cards","stage_publish_target",*post_fields))
+    phase_shapes=tuple({"publisher_id",phase} for phase in phases)
+    if (type(request) is not dict or set(request) not in (*intent_shape,*target_shape,*phase_shapes)
+            or ("review" in request and type(request["review"]) is not dict)
+            or any(request[key] is not True for key in request.keys() & (phases|{"target_review"}))):
+        raise PermissionError()
+    with verified_selection(store,accounts,token,journal.settings,{"publisher_id":request["publisher_id"]},
+                            extra_rights=frozenset(("publishers.manage",))) as actual:
+        if not actual.fictional_workspace or actual.portal_role != "publisher":
+            raise PermissionError()
+    with _available_portal_lock(lock):
+        gate = HAOSVersionGate.load(journal.root,role="desktop")
+        portal = read_verified_portal_pointer()
+        if type(portal) is not VersionPointer or portal.role != "portal":
+            raise PermissionError()
+        fields=dict(local_id=request["publisher_id"],review=request.get("review"),
+                    gate=gate,read_portal=lambda:portal,deadline=time.monotonic()+6)
+        if request.keys() & phases:
+            saved=journal.read_publisher_group_intent(local_id=fields["local_id"],gate=gate,
+                                                      read_portal=fields["read_portal"],deadline=fields["deadline"])
+            if saved is None:
+                raise PermissionError()
+            query=GroupIntentQuery(saved.publisher_id,saved.old_group_id,saved.access_revision,saved.target_group).checked()
+            wake=ReviewedGroupWake(saved.account_id,query,saved.desktop_revision+1)
+            post=next((stage for field,stage in post_fields.items() if request.get(field) is True),None)
+            prospective=bool(request.keys() & {"stage_prospective_sides","stage_disabled_target","stage_active_target_cards","stage_publish_target"})
+
+            def revalidate(current,remote,deadline):
+                with verified_selection(store,accounts,token,journal.settings,{"publisher_id":saved.local_id},
+                                        extra_rights=frozenset(("publishers.manage",))) as owner:
+                    if owner!=actual or journal.pointer()!=current:
+                        raise PermissionError()
+                    member=journal.read_portal_access(store,account_id=saved.account_id,gate=gate,
+                                                    read_portal=lambda:remote,deadline=deadline)
+                    if post is None and not prospective:
+                        return journal.verified_group_intent_revision(store,account=saved.account_id,query=query,
+                            member=member,current=current)==wake.intent_revision
+                    retired=journal.verified_group_retirement(account=saved.account_id,query=query,member=member,current=current)
+                    if post!="adopt_retirement":
+                        target=journal.verified_reviewed_group_target(store,account=saved.account_id,query=query,
+                                                                    member=member,current=current)
+                        if post=="key_ack" or prospective:
+                            journal.verified_pending_group_remap(account=saved.account_id,target=target,
+                                                                revision=member.revision,current=current)
+                    return retired>=wake.intent_revision
+            if prospective:
+                from distrikt.app.haos_reviewed_card_sender import stage_reviewed_transfer_sides
+
+                return stage_reviewed_transfer_sides(store,owner=journal,wake=wake,desktop=journal.pointer(),
+                    portal=portal,gate=gate,revalidate=revalidate,deadline=fields["deadline"],
+                    disabled_owner=(accounts,token,saved.local_id) if request.get("stage_disabled_target") is True else None,
+                    active_owner=(accounts,token,saved.local_id) if request.keys() & {"stage_active_target_cards","stage_publish_target"} else None,
+                    terminal=request.get("stage_publish_target") is True)
+            if post is not None:
+                receipt=_request_reviewed_retired_stage(store,wake,stage=post,revalidate=revalidate)
+                return {"status":receipt["status"] if receipt is not None else "retired_stage_unconfirmed"}
+            if request.get("stage_joined_drain") is True or request.get("stage_retire_old") is True:
+                from distrikt.app.haos_reviewed_card_sender import prepare_or_retire_reviewed_group
+
+                return prepare_or_retire_reviewed_group(store,accounts,token,owner=journal,local_id=saved.local_id,
+                    wake=wake,desktop=journal.pointer(),portal=portal,revalidate=revalidate,gate=gate,
+                    deadline=fields["deadline"],retire=request.get("stage_retire_old") is True)
+            if request.get("stage_card_fence") is True:
+                from distrikt.app.haos_reviewed_card_sender import fence_reviewed_group_cards
+
+                receipt=fence_reviewed_group_cards(store,wake=wake,desktop=journal.pointer(),portal=portal,
+                                                   revalidate=revalidate,deadline=fields["deadline"])
+                return {"status":"old_card_admissions_fenced","obligations_pending":
+                    receipt["cards_pending"] or receipt["card_ib_pending"]}
+            if request.get("stage_ib_fence") is True:
+                receipt=request_reviewed_group_ib_fence(store,wake,revalidate=revalidate)
+                return {"status":"pilot_ib_admission_fenced" if receipt is not None else "pilot_ib_fence_unconfirmed"}
+            ready=wake_reviewed_group_intent(store,wake,revalidate=revalidate)
+            return {"status":"intent_scope_exchanged" if ready else "intent_scope_unconfirmed"}
+
+        if request.get("target_review") is True:
+            return journal.review_quarantined_group_target(store,accounts,token,**fields)
+        return journal.publisher_group_intent(store,accounts,token,target_group=request["target_group"],**fields)
+
+
 def guarded_last_sign_in(journal, store, accounts, token, expected, *, lock):
     """Fetch exact current Portal metadata only for the existing admin preview."""
     from portal.haos_peer_transport import read_portal_last_sign_in
@@ -315,6 +404,7 @@ def bind_haos_publisher_selection(server, deployment_root):
     confirm = SelectionConfirmation()
     mail_settings = getattr(server,"haos_beta_invitation_settings",None)
     mail_admin = None
+    group_intent = None
     access = None
     path = deployment_root / "desktop-approvals" / "approvals.sqlite3"
     if path.is_file():
@@ -372,6 +462,8 @@ def bind_haos_publisher_selection(server, deployment_root):
 
                 if mail_settings is not None:
                     mail_admin = manage_mail
+                group_intent = lambda token, request: guarded_group_intent(
+                    journal,store,accounts,token,request,lock=server.portal_probe_lock)
                 access = lambda token, request: guarded_publisher_access(
                     journal,store,accounts,token,request,lock=server.portal_probe_lock)
         else:
@@ -399,6 +491,18 @@ def bind_haos_publisher_selection(server, deployment_root):
             if last_approval is not None:
                 result["last_desktop_approval_at"] = last_approval
         if stage == "enabled" and not reset and selected.fictional_workspace is True:
+            if callable(group_intent) and selected.portal_role == "publisher":
+                import re
+                try:
+                    with verified_selection(store,accounts,token,settings,{"publisher_id":selected.publisher_id},
+                                            extra_rights=frozenset(("publishers.manage",))) as owner:
+                        if owner==selected:
+                            result["group_transfer_intent_targets"]=sorted({row["group"] for row in store.all("publishers")
+                                if type(row.get("group")) is str and row["group"]!=owner.group
+                                and re.fullmatch(r"TEST-[A-Z0-9-]{1,32}",row["group"])
+                                and row.get("name","").startswith("TEST-")})[:64]
+                except PermissionError:
+                    pass
             try:
                 stamp = guarded_last_sign_in(journal,store,accounts,token,selected,
                                              lock=server.portal_probe_lock)
@@ -407,6 +511,13 @@ def bind_haos_publisher_selection(server, deployment_root):
             if stamp is not None:
                 result["last_portal_sign_in_at"] = stamp
         if stage == "disabled":
+            if callable(group_intent) and not reset:
+                try:
+                    target=journal.quarantined_target_review_label(store,accounts,token,local_id=selected.publisher_id)
+                    if target is not None:
+                        result["group_transfer_target_review"]=target
+                except PermissionError:
+                    pass
             return result
         ready = getattr(server,"haos_directory_available",None)
         if callable(ready) and ready():
@@ -435,6 +546,7 @@ def bind_haos_publisher_selection(server, deployment_root):
         with _available_portal_lock(server.portal_probe_lock):
             return confirm.commit(token,request)
 
+    server.haos_publisher_group_intent = group_intent
     server.haos_publisher_preview = preview
     server.haos_publisher_confirm = commit
     server.haos_publisher_access = access

@@ -111,6 +111,8 @@ def create_haos_browser_login(login, *, bundle):
     attrs = "data-reviewed-card-reads" if reviewed else ("data-owned-card-reads" if routes else "")
     if _OWNED_CARD_ACTIONS <= routes.keys():
         attrs += " data-reviewed-card-actions" if reviewed else " data-owned-card-actions"
+    if getattr(_internal(login),"_transfer_browser",False) is True:
+        attrs += " data-reviewed-transfer-recovery"
     extra_assets = ()
     directory_group = reviewed and (_internal(login)._directory_views is not None
                                     or _internal(login)._directory_statistics is not None)
@@ -171,6 +173,7 @@ def create_haos_browser_login(login, *, bundle):
 <p id="login-message" role="status">Kontakt din gruppetilsynsmand eller en distriktstjener for at få adgang.</p>
 </section>
 <section id="portal-login" class="panel" __CARD_READS__ hidden></section>
+<section id="portal-transfer-recovery" class="panel" hidden></section>
 <p id="login-entry-hint" class="haos-shortcut" hidden></p>
 <button type="button" class="haos-shortcut" id="login-forget" hidden>Glem denne browser</button>
 <p id="login-shortcut" class="haos-shortcut" hidden></p>

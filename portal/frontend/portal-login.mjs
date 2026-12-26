@@ -1322,3 +1322,87 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     root.replaceChildren(); root.hidden = true;
   };
 }
+
+// Only the owned HAOS composition advertises this independently gated lane.
+export function mountReviewedTransferRecovery(root,{createReadyClient,onBusy=()=>{}}={}) {
+  if(!root||typeof createReadyClient!=='function')throw new TypeError('Invalid transfer panel');
+  const doc=root.ownerDocument;
+  const text=(da,en)=>doc.documentElement.lang==='en'?en:da;
+  const node=(tag,label='')=>{
+    const result=doc.createElement(tag);
+    result.textContent=label;
+    return result;
+  };
+  const form=node('form');
+  const label=node('label',text('Engangskode til gruppeflytning','One-time group transfer code'));
+  const input=node('input');
+  input.type='password';input.autocomplete='off';input.spellcheck=false;input.maxLength=64;
+  label.append(input);
+  const prepare=node('button',text('Kontrollér koden','Check the code'));
+  prepare.type='submit';
+  const create=node('button',text('Opret ny adgangsnøgle','Create new passkey'));
+  create.type='button';create.hidden=true;
+  const status=node('p');
+  status.setAttribute('role','status');
+  form.append(label,prepare,create,status);
+  root.replaceChildren(form);
+  root.hidden=false;
+  let stage='idle', client, options, expires=0, timer;
+  function clear() {
+    clearTimeout(timer);options=null;
+    try{client?.discard();}catch{}
+    client=null;input.value='';create.hidden=true;onBusy(false);
+  }
+  function finish(message) {
+    if(stage==='closed')return;
+    stage='finished';
+    clear();
+    input.disabled=true;prepare.disabled=true;
+    status.textContent=message;
+  }
+  function uncertain() {
+    finish(text('Kunne ikke bekræfte handlingen. Bed ejeren kontrollere status før et nyt forsøg.',
+      'The action could not be confirmed. Ask the owner to check its status before trying again.'));
+  }
+  form.addEventListener('submit', async event=>{
+    event.preventDefault();
+    if(stage!=='idle')return;
+    const token=input.value.trim();
+    input.value='';
+    if(!/^[a-f0-9]{64}$/.test(token)){status.textContent=text('Ugyldig kode.','Invalid code.');return;}
+    stage='redeeming';input.disabled=true;prepare.disabled=true;onBusy(true);
+    try {
+      const transport=await createReadyClient();
+      if(stage==='closed'){transport.discard();return;}
+      client=transport;
+      const started=performance.now();
+      const reply=await transport.send('auth.transfer.redeem',{invitation_token:token});
+      if(stage==='closed')return;
+      if(reply?.kind!=='registration'||!Number.isSafeInteger(reply.publicKey?.timeout)||reply.publicKey.timeout<=0){
+        uncertain();return;
+      }
+      expires=started+Math.min(60000,reply.publicKey.timeout);
+      if(performance.now()>=expires){uncertain();return;}
+      stage='ready';options=reply;create.hidden=false;
+      timer=setTimeout(uncertain,expires-performance.now());
+      status.textContent=text('Bekræft på din enhed for at oprette nøglen.','Confirm on your device to create the passkey.');
+      create.focus();
+    } catch {uncertain();}
+  });
+  create.addEventListener('click',async()=>{
+    if(stage!=='ready'||performance.now()>=expires)return;
+    const requested=options,transport=client;
+    stage='registering';options=null;create.hidden=true;
+    try {
+      const credential=await collectPasskey(requested);
+      if(stage!=='registering'||performance.now()>=expires)return;
+      const result=await transport.send('auth.transfer.register',{credential});
+      if(result?.status!=='credential_staged'){uncertain();return;}
+      finish(text('Adgangsnøglen er registreret. Afvent ejerens godkendelse, før du logger ind.',
+        'The passkey is registered. Wait for the owner’s approval before signing in.'));
+    } catch {uncertain();}
+  });
+  return ()=>{
+    stage='closed';clear();root.hidden=true;root.replaceChildren();
+  };
+}

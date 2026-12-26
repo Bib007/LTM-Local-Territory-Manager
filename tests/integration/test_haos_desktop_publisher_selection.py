@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 import tempfile
 import threading
+from dataclasses import replace
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
@@ -322,6 +323,127 @@ class DesktopPublisherSelectionTests(unittest.TestCase):
             denied = recovered.read_portal_access(store,account_id=approval.account_id,**opts)
             self.assertEqual((denied.enabled,denied.group_id),(False,approval.group_id))
             self.assertEqual(recovered.pointer(),durable)
+
+    def test_reviewed_group_intent_reopens_without_changing_membership(self):
+        from time import monotonic
+        from profile_accounts import ProfileAccounts
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        deployment = root/"ltm-deployment"
+        deployment.mkdir(mode=0o700)
+        settings = HAOSDeployment(str(uuid4()),"desktop",BETA_ORIGIN,"https://version.example.test")
+        settings.write_new(deployment)
+        journal = DesktopPublisherApprovals(deployment)
+        journal.initialize()
+        store = Store(root/"ltm-2.0-beta-fictional"/"workspace")
+        self.addCleanup(store.close)
+        admins = ProfileAccounts(store.root)
+        admins.bootstrap("Example","Fictional-admin-12345")
+        token = admins.login("Example","Fictional-admin-12345","test")
+        with store.transaction():
+            prefs = store.require("settings","config")
+            store.put("settings",dict(prefs,portal_opt_in=True,portal_browser_origin=BETA_ORIGIN))
+        local = store.mutate("publisher.save",{"name":"TEST-HAOS Helene","group":"TEST-NORD"})["id"]
+        select = lambda:select_publisher(store,admins,token,settings,{"publisher_id":local})
+        gate = HAOSVersionGate(settings,BetaDataVersion(settings.data_version_origin,"desktop","a"*43))
+        with (patch("portal.haos_pair_setup.DESKTOP",deployment),
+              patch.object(BetaDataVersion,"__call__",return_value=True)):
+            opts = dict(gate=gate,read_portal=lambda:VersionPointer("portal",1,"b"*64),deadline=monotonic()+5)
+            approval = journal.approve_guarded(store,admins,token,expected=select(),**opts)
+            journal.record_portal_access(store,admins,token,expected=select(),enable=True,**opts)
+            self.assertTrue(journal.read_portal_access(store,account_id=approval.account_id,**opts).enabled)
+            store.mutate("publisher.save",{"name":"TEST-HAOS Target","group":"TEST-SYD"})
+            gate_params = dict(gate=gate,read_portal=opts["read_portal"],deadline=opts["deadline"])
+            fields = dict(local_id=local,target_group="TEST-SYD",**gate_params)
+            before = journal.pointer()
+            preview = journal.publisher_group_intent(store,admins,token,**fields)
+            self.assertEqual(preview,{"status":"review_only","publisher_id":local,
+                "source_group":"TEST-NORD","target_group":"TEST-SYD","role":"publisher",
+                "desktop_revision":before.revision,"workspace_revision":store.revision})
+            self.assertEqual(journal.pointer(),before)
+            self.assertIsNone(journal.read_publisher_group_intent(local_id=local,**gate_params))
+            review = {k:v for k,v in preview.items() if k!="status"}
+            for wrong in (dict(review,desktop_revision=before.revision-1),
+                          dict(review,target_group="TEST-VEST"),
+                          dict(review,role="group_overseer"),dict(review,workspace_revision="stale")):
+                with self.assertRaises(AccessDenied):
+                    journal.publisher_group_intent(store,admins,token,review=wrong,**fields)
+            self.assertEqual(journal.pointer(),before)
+            result = journal.publisher_group_intent(store,admins,token,review=review,**fields)
+            self.assertEqual(result,{"status":"intent_recorded",**review})
+            reopened = DesktopPublisherApprovals(deployment)
+            after = reopened.pointer()
+            self.assertEqual(after.revision,before.revision+1)
+            evidence = reopened.read_publisher_group_intent(local_id=local,**gate_params)
+            self.assertEqual(evidence.owner_receipt(),review)
+            self.assertEqual((evidence.account_id,evidence.old_group_id,evidence.access_revision),
+                             (approval.account_id,approval.group_id,1))
+            self.assertTrue(reopened.read_portal_access(store,account_id=approval.account_id,**opts).enabled)
+            self.assertEqual(select().group,"TEST-NORD")
+            with self.assertRaises(AccessDenied):
+                reopened.publisher_group_intent(store,admins,token,review=review,**fields)
+            self.assertEqual(reopened.pointer(),after)
+
+            from concurrent.futures import ThreadPoolExecutor
+            from socket import socketpair
+            from portal.haos_peer_transport import (GroupIntentQuery, VerifiedGroupIntent, WitnessedGroupDrain,
+                _answer_desktop_scope, _query_desktop_scope)
+            from portal.peer_pairing import Binding
+
+            binding = Binding(settings.installation,str(uuid4()),str(uuid4()),"a"*64,"b"*64).checked()
+            query = GroupIntentQuery(approval.publisher_id,approval.group_id,1,"TEST-SYD")
+            portal = opts["read_portal"]()
+
+            def exchange(inquiry,snapshot,*,read_drain=False):
+                accepted = []
+                deadline = monotonic()+3
+                client, desktop = socketpair()
+                def answer():
+                    with desktop:
+                        return _answer_desktop_scope(desktop,authorize=lambda:binding,journal=reopened,
+                            store=store,binding=binding,gate=gate,current=snapshot,portal=portal,deadline=deadline)
+                with ThreadPoolExecutor(max_workers=1) as pool, client:
+                    task=pool.submit(answer)
+                    try:
+                        _query_desktop_scope(client,(approval.account_id,accepted.append,inquiry),
+                            authorize=lambda:binding,portal_pointer=lambda:portal,current=portal,
+                            peer=snapshot,identity=(binding.portal_id,binding.epoch_id),deadline=deadline)
+                    finally:
+                        client.close()
+                        result = task.result(timeout=3)
+                return result if read_drain else accepted
+
+            delivered, = exchange(query,after)
+            self.assertIs(type(delivered),VerifiedGroupIntent)
+            self.assertEqual((delivered.scope.account_id,delivered.scope.group_id,delivered.query.target_group),
+                             (approval.account_id,approval.group_id,"TEST-SYD"))
+            self.assertEqual(delivered.committed_revision,after.revision)
+            for invalid, snapshot in ((GroupIntentQuery(query.publisher_id,query.old_group_id,1,"TEST-VEST"),after),
+                    (GroupIntentQuery(query.publisher_id,query.old_group_id,2,"TEST-SYD"),after),
+                    (query,before)):
+                with self.assertRaises(AccessDenied):
+                    exchange(invalid,snapshot)
+            self.assertTrue(reopened.read_portal_access(store,account_id=approval.account_id,**opts).enabled)
+            self.assertEqual(reopened.pointer(),after)
+
+            wire = WitnessedGroupDrain(delivered,VersionPointer("portal",6,"c"*64),
+                                      VersionPointer("portal",7,"d"*64),False,False)
+            for blocked in (replace(wire,ib_pending=True),replace(wire,cards_pending=True)):
+                self.assertEqual(exchange(blocked,after,read_drain=True),blocked)
+                with self.assertRaises(AccessDenied):
+                    reopened.record_portal_group_drain_observation(store,observation=blocked,
+                                                                  authorize=lambda:binding,**gate_params)
+            self.assertEqual(reopened.pointer(),after)
+            checked = exchange(wire,after,read_drain=True)
+            self.assertEqual(checked,wire)
+            self.assertEqual(reopened.record_portal_group_drain_observation(store,observation=checked,
+                authorize=lambda:binding,**gate_params),{"status":"portal_readiness_recorded"})
+            self.assertEqual(reopened.pointer().revision,after.revision+1)
+            with self.assertRaises(AccessDenied):
+                reopened.record_portal_group_drain_observation(store,observation=checked,
+                                                              authorize=lambda:binding,**gate_params)
+            self.assertTrue(reopened.read_portal_access(store,account_id=approval.account_id,**opts).enabled)
+            self.assertEqual(select().group,"TEST-NORD")
 
     def test_only_a_current_local_admin_can_preview_exact_active_publisher(self):
         def stop():

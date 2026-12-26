@@ -17,7 +17,7 @@ from .contract_version import V2
 from .haos_deployment import isolated_owned_login_image
 from .haos_version_gate import HAOSVersionGate, VersionPointer
 from .peer_pairing import Binding
-from .storage import _check_files, _private, _safe_ancestors, _slot_lock
+from .storage import _SIDE_GROUP_REMAP, side_group_remap_table, _check_files, _private, _safe_ancestors, _slot_lock
 
 _APP = 0x4C544452
 _SCHEMA = 1
@@ -271,6 +271,70 @@ class DesktopDirectoryReceipts:
             return {"proposal_id":key[1], "payload_sha256":data["payload_sha256"], "status":status}
 
 
+    def read_reviewed_group_side_stage(self, plan, *, recheck):
+        from .haos_peer_transport import CommittedGroupRemap,GroupSideReceipt
+
+        require(type(plan) is CommittedGroupRemap and callable(recheck))
+        value=plan.side_row(self._binding)
+        with self._open() as (db,observed):
+            require(recheck()==plan and side_group_remap_table(db))
+            require(db.execute("SELECT * FROM transfer_group_side_stage WHERE account_id=?",
+                               (value[0],)).fetchone()==value)
+            require(self._pair(db)==observed and recheck()==plan)
+            return GroupSideReceipt(plan,"directory","desktop",*observed).checked()
+
+    def stage_reviewed_group_remap(self, plan, *, recheck):
+        """Stage prospectively in this actual directory journal; do not import views."""
+        from .haos_peer_transport import CommittedGroupRemap
+
+        require(type(plan) is CommittedGroupRemap and callable(recheck))
+        value=plan.side_row(self._binding)
+        with self._open() as (db,observed):
+            require(recheck()==plan)
+
+            # History and existing pending rows are never edited by this step.
+            pending=db.execute("""SELECT 1 FROM ib_cases WHERE status='pending_admin'
+                AND json_extract(envelope,'$.anchor.account_id')=? LIMIT 1""",(value[0],)).fetchone()
+            require(pending is None)
+            seen=db.execute("SELECT * FROM transfer_group_side_stage WHERE account_id=?",(value[0],)).fetchone()                  if side_group_remap_table(db) else None
+            if seen is not None:
+                require(seen==value and self._pair(db)==observed)
+            else:
+                def record():
+                    require(recheck()==plan)
+                    if not side_group_remap_table(db):
+                        db.execute(_SIDE_GROUP_REMAP)
+                    db.execute("INSERT INTO transfer_group_side_stage VALUES (?,?,?,?,?,?,?,?)",value)
+                self._append(db,observed,record)
+            return self._pair(db)[0]
+
+    def observe_old_group_ib_drain(self, intent):
+        """Exact witnessed Desktop counterpart to the Portal pilot IB queue."""
+        from dataclasses import replace
+        from .haos_ib_anchor import ib_case_slot,validate_ib_case
+        from .haos_peer_transport import VerifiedGroupIntent
+
+        require(type(intent) is VerifiedGroupIntent and intent.scope.enabled is True
+                and intent.scope.role == "publisher"
+                and replace(intent.scope.binding,contract_version=V2) == self._binding)
+        scope = intent.scope
+        with self._open() as (db,observed):
+            found = False
+            rows = db.execute("SELECT anchor,envelope FROM ib_cases WHERE status='pending_admin' LIMIT 129").fetchall()
+            require(len(rows)<=128)
+            for slot,envelope in rows:
+                raw = envelope.encode("utf-8")
+                parsed = p.loads(raw)
+                require(type(parsed) is dict and type(parsed.get("anchor")) is dict)
+                anchor = parsed["anchor"]
+                case = validate_ib_case(raw,anchor)
+                require(slot == ib_case_slot(anchor,case.get("kind","date")))
+                if anchor["account_id"] == scope.account_id:
+                    require((anchor["epoch_id"],anchor["publisher_id"]) == (scope.epoch_id,scope.publisher_id))
+                    found = True
+            require(self._pair(db)==observed)
+            return (*observed,found)
+
     def receive_fictional_ib(self, raw, *, verify_active_anchor, decision=None):
         """Persist the exact normal fictional IB proposal, with an optional admin decision."""
         from .haos_ib_anchor import confirmed_ib_projection, ib_case_slot, validate_ib_case
@@ -384,8 +448,10 @@ def _desktop_directory_pointer(db, binding):
     # Only the resulting digest/revision pair crosses the witness connection.
     ib = [list(row) for row in db.execute(
         "SELECT anchor,envelope,status,decided_by FROM ib_cases ORDER BY anchor")]
-    raw = rfc8785.dumps(["haos-beta-directory-receipts/1", list(binding.fields()),
-                         rev, schema, contents, views, ib])
+    parts = ["haos-beta-directory-receipts/1", list(binding.fields()),rev,schema,contents,views,ib]
+    if side_group_remap_table(db):
+        parts.append([list(row) for row in db.execute("SELECT * FROM transfer_group_side_stage ORDER BY account_id")])
+    raw = rfc8785.dumps(parts)
     return VersionPointer("desktop", rev, sha256(raw).hexdigest())
 
 

@@ -34,6 +34,24 @@ HOUR_LIMIT = 1800
 TOKEN_LIMIT = 20
 
 
+def verify_registration_material(raw, *, challenge, origin, rp_id):
+    """Shared real WebAuthn registration verifier; no account or session effects."""
+    p.require(type(raw) is dict and raw.get("type")=="public-key" and raw.get("id")==raw.get("rawId")
+              and type(raw.get("response")) is dict)
+    identity=p.unb64(raw.get("rawId"))
+    p.require(1<=len(identity)<=1023)
+    client=p.loads(p.unb64(raw["response"].get("clientDataJSON")))
+    p.require(type(client) is dict and client.get("crossOrigin",False) is False and "topOrigin" not in client)
+    try:
+        result=verify_registration_response(credential=parse_registration_credential_json(p.canonical(raw).decode()),
+            expected_challenge=challenge,expected_rp_id=rp_id,expected_origin=origin,
+            require_user_verification=True,supported_pub_key_algs=[COSEAlgorithmIdentifier.ECDSA_SHA_256])
+    except (WebAuthnException,ValueError,TypeError,KeyError):
+        raise p.Denied() from None
+    p.require(result.credential_id==identity)
+    return result
+
+
 class PasskeyAuth:
     """Trusted callbacks; no connection creation, transaction control or wire API."""
 
@@ -292,12 +310,7 @@ class PasskeyAuth:
                   and purpose==("registration" if ctx.kind=="recovery_only" else "authentication"))
         try:
             if purpose=="registration":
-                verified = verify_registration_response(
-                    credential=parse_registration_credential_json(p.canonical(raw).decode()),
-                    expected_challenge=challenge,expected_rp_id=self.rp_id,
-                    expected_origin=self.origin,require_user_verification=True,
-                    supported_pub_key_algs=[COSEAlgorithmIdentifier.ECDSA_SHA_256])
-                p.require(verified.credential_id==credential_id)
+                verified = verify_registration_material(raw,challenge=challenge,origin=self.origin,rp_id=self.rp_id)
                 self._live(mono_until,utc_until)
                 p.require(self.db.execute("SELECT count(*) FROM b12_credentials WHERE account_id=?",
                     (account,)).fetchone()[0]<MAX_CREDENTIALS and self.db.execute(

@@ -248,6 +248,20 @@ TARGETED_SCHEMA = """CREATE TABLE main.d20_targeted_recipients (
 ) STRICT;"""
 
 
+_TARGET_SIDE_STAGE = """CREATE TABLE d20_transfer_side_stage (
+    account_id TEXT PRIMARY KEY NOT NULL, publisher_id TEXT NOT NULL, epoch_id TEXT NOT NULL,
+    old_group_id TEXT NOT NULL, target_group_id TEXT NOT NULL, target_label TEXT NOT NULL,
+    retirement_revision INTEGER NOT NULL CHECK(retirement_revision>1),
+    credential_digest TEXT NOT NULL CHECK(length(credential_digest)=64)
+) STRICT"""
+
+
+def target_side_stage_table(db):
+    schema=db.execute("SELECT sql FROM main.sqlite_master WHERE name='d20_transfer_side_stage'").fetchone()
+    require(schema is None or tuple(schema)==(_TARGET_SIDE_STAGE,))
+    return schema is not None
+
+
 def targeted_enabled(db):
     return db.execute("SELECT 1 FROM main.sqlite_master WHERE type='table' AND name='d20_targeted_recipients'").fetchone() is not None
 
@@ -411,6 +425,9 @@ def verify_schema(db):
         if module == "main":
             expected.update(("d20_state","d20_events","d20_cards","d20_objects",
                              "d20_accounts","d20_commits"))
+            if target_side_stage_table(db):
+                require(state(db)["contract_version"]=="2.0.0" and has_inbox(db))
+                expected.add("d20_transfer_side_stage")
             if targeted_enabled(db):
                 expected.add("d20_targeted_recipients")
                 sql = db.execute("SELECT sql FROM main.sqlite_master WHERE name='d20_targeted_recipients'").fetchone()
@@ -511,6 +528,8 @@ def registry_hash(db, *, exclude_last_receipt_commit=None):
         from desktop_directory import enabled
         if enabled(db):
             values.append(["D66-directory",rows(db,"main.d66_directory_groups"),rows(db,"main.d66_directory_admin")])
+    if target_side_stage_table(db):
+        values.append(["transfer-side-stage-1",rows(db,"main.d20_transfer_side_stage")])
     return digest(values)
 
 
@@ -662,6 +681,7 @@ class DesktopOutbox:
         self.active = None
         self.poisoned = False
         self.internal = False
+        self._creating_target_side_stage = False
         self.last_verified = None
         self.external = None
         verify_schema(self.db)
@@ -718,6 +738,14 @@ class DesktopOutbox:
             if ticket is not None:
                 ticket.denied = True
             return deny
+        if (self._creating_target_side_stage and self.internal and database=="main"
+                and self.active is not None and self.active.phase=="persisting" and self.db.in_transaction):
+            # Only SQLite's schema callbacks for the single static DDL below.
+            if ((action == sqlite3.SQLITE_CREATE_TABLE and arg1=="d20_transfer_side_stage")
+                    or (action == sqlite3.SQLITE_CREATE_INDEX and arg1=="sqlite_autoindex_d20_transfer_side_stage_1"
+                        and arg2=="d20_transfer_side_stage")
+                    or (action in (sqlite3.SQLITE_INSERT,sqlite3.SQLITE_UPDATE) and arg1=="sqlite_master")):
+                return ok
         if action in (sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE):
             if self.active is not None and self.active.thread_id == threading.get_ident():
                 ticket = self.active
@@ -726,6 +754,10 @@ class DesktopOutbox:
                             and arg1 in ("d20_state", "d20_events", "d20_objects", "d20_cards", "d20_commits",
                                          "d21_delivery", "d23_inbox", "d66_ib_cases", "d66_directory_admin",
                                          "d66_ib_entries", "d66_ib_scopes", "d66_ib_updates", "d20_targeted_recipients")):
+                        return ok
+                    if (ticket.phase=="persisting" and self.internal and database=="main"
+                            and action==sqlite3.SQLITE_INSERT and arg1=="d20_transfer_side_stage"
+                            and ticket.target_side_stage is not None):
                         return ok
                     if (ticket.phase == "persisting" and self.internal and database == "main"
                             and action == sqlite3.SQLITE_INSERT and ticket.first_card_account is not None
@@ -1239,6 +1271,7 @@ class _Ticket:
         self.isolated_v3_adopt = None
         self.isolated_v3_progress = None
         self.catalog_readonly_migration = None
+        self.target_side_stage = None
         self.external_ids = {}
         self.global_change = False
         self.denied = self.attempted = self.finished = False
@@ -1527,8 +1560,29 @@ class _Ticket:
                     and self.delivery is self.inbound is self.ib_decision is None)
             from desktop_directory import persist
             persist(self,current)
+        if self.target_side_stage is not None:
+            require(not changed and not self.retained and self.assignment is self.reservation is None
+                    and self.delivery is self.inbound is self.directory is self.ib_decision is catalog_migration is None
+                    and self.first_card_account is self.isolated_v3 is self.isolated_v3_progress is None)
+            plan,binding,recheck = self.target_side_stage
+            value = plan.side_row(binding)
+            require(recheck()==plan and current["contract_version"]=="2.0.0"
+                    and (current["installation_id"],current["peer_id"],current["security_epoch_id"])==binding.identity()[:3])
+            qualified=self.db.execute("SELECT publisher_id FROM main.d20_accounts WHERE account_id=?",
+                                      (value[0],)).fetchone()
+            require(qualified is not None and tuple(qualified)==(value[1],))
+            from distrikt.app.haos_card_workspace import _old_group_card_rows
+            require(not any(_old_group_card_rows(self.db,account=value[0],publisher=value[1]).values()))
+            if not target_side_stage_table(self.db):
+                self.owner._creating_target_side_stage = True
+                try:
+                    self.db.execute(_TARGET_SIDE_STAGE)
+                finally:
+                    self.owner._creating_target_side_stage = False
+            self.db.execute("INSERT INTO main.d20_transfer_side_stage VALUES (?,?,?,?,?,?,?,?)",value)
+            require(recheck()==plan)
         if (not changed and self.assignment is None and not delivery_changed and not command_changed
-                and self.inbound is self.ib_decision is self.directory is catalog_migration is None):
+                and self.inbound is self.ib_decision is self.directory is catalog_migration is self.target_side_stage is None):
             return
         watermark = current["commit_watermark"] + 1
         self.db.execute("INSERT INTO main.d20_commits VALUES(?,?,?,?)",

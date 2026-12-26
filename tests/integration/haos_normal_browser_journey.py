@@ -29,7 +29,8 @@ def _open_available_card_list(page, *, beta4):
 
 def run_normal_browser_journey(context, *, private_response, invitation, card_number,
                                 issue_card_in_desktop, restart_apps, read_desktop_receipt, review_ib,
-                                check_other_account, beta4_before_upgrade=False, revoke_access=None, group_action=None):
+                                check_other_account, beta4_before_upgrade=False, revoke_access=None, group_action=None,
+                                reviewed_transfer=None,replacement_context=None,take_reviewed_handoff=None):
     """Normal private login, claim, restart and return; exact Desktop receipt is required."""
     if not all(map(callable, (private_response, issue_card_in_desktop, restart_apps, read_desktop_receipt,review_ib,check_other_account))):
         raise ValueError("The isolated installed app transport and operator are required")
@@ -37,6 +38,10 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
         raise ValueError("Revocation requires the mounted normal Desktop browser")
     if group_action is not None and (revoke_access is None or not callable(group_action)):
         raise ValueError("Group change requires its separately enabled mounted Desktop fixture")
+    if reviewed_transfer is not None and (not callable(reviewed_transfer) or replacement_context is None
+            or not callable(take_reviewed_handoff) or revoke_access is not None or group_action is not None
+            or beta4_before_upgrade or replacement_context is context):
+        raise ValueError("Exact isolated reviewed transfer browser inputs required")
     if type(invitation) is not dict or set(invitation) != {"link", "code", "expires_at"}:
         raise ValueError("Expected the protected Portal operator handoff")
     start = invitation["link"]
@@ -326,10 +331,109 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
             else:
                 print("F71 installed browser: Desktop blocked the fictional borrower, kept the record, and denied old access.",flush=True)
 
+        transfer_result=None
+        if reviewed_transfer is not None:
+            def deny_in(page_to_check):
+                page_to_check.get_by_role("button",name="Sign in with a passkey",exact=True).click()
+                prompt=page_to_check.get_by_role("button",name="Continue on this device",exact=True)
+                denied=page_to_check.get_by_text(re.compile(r"^(Access could not be verified\.|The connection could not be confirmed\.)"))
+                prompt.filter(visible=True).or_(denied.filter(visible=True)).first.wait_for(state="visible")
+                if prompt.is_visible():
+                    prompt.click()
+                expect(denied).to_be_visible(timeout=16000)
+                expect(page_to_check.locator("#portal-login[data-auth-state=confirmed]")).to_have_count(0)
+
+            phase="f71-reviewed-owner-drain-retire-and-handoff"
+            reviewed_transfer("prepare")
+            phase="f71-reviewed-existing-session-cut-off"
+            retry=page.locator("[data-mine-retry]")
+            expect(retry).to_be_enabled(timeout=16000)
+            retry.click()
+            expect(page.locator("[data-mine-status]")).to_have_text(
+                "Your territories could not be loaded securely.",timeout=16000)
+            phase="f71-reviewed-old-key-denied-before-registration"
+            context.clear_cookies()
+            visit()
+            deny_in(page)
+            if keys()!=credential:
+                raise ValueError("The old browser key was changed")
+            replacement=replacement_context.new_page()
+            try:
+                replacement.set_default_timeout(16000)
+                replacement.route("**/*",private_only)
+                cdp_new=replacement_context.new_cdp_session(replacement)
+                cdp_new.send("WebAuthn.enable")
+                newslot=cdp_new.send("WebAuthn.addVirtualAuthenticator",{"options":{
+                    "protocol":"ctap2","transport":"internal","hasResidentKey":True,"hasUserVerification":True,
+                    "isUserVerified":True,"automaticPresenceSimulation":True}})["authenticatorId"]
+
+                def replacement_visit():
+                    replacement.goto(start)
+                    replacement.locator("#language").select_option("en")
+                    expect(replacement.locator("#portal-transfer-recovery")).to_be_visible(timeout=16000)
+
+                def submit_transfer(code):
+                    panel=replacement.locator("#portal-transfer-recovery")
+                    panel.get_by_label("One-time group transfer code",exact=True).fill(code)
+                    panel.get_by_role("button",name="Check the code",exact=True).click()
+                    return panel
+
+                phase="f71-reviewed-redeem-in-new-browser"
+                replacement_visit()
+                code=take_reviewed_handoff(fields["account"][0])
+                panel=submit_transfer(code)
+                phase="f71-reviewed-register-new-passkey-while-quarantined"
+                panel.get_by_role("button",name="Create new passkey",exact=True).click()
+                expect(panel.get_by_text("The passkey is registered. Wait for the owner’s approval before signing in.",
+                                         exact=True)).to_be_visible(timeout=16000)
+                new_keys=lambda:[entry["credentialId"] for entry in cdp_new.send("WebAuthn.getCredentials",
+                    {"authenticatorId":newslot})["credentials"]]
+                fresh=new_keys()
+                if len(fresh)!=1 or fresh==credential:
+                    raise ValueError("The staged key must be distinct")
+                phase="f71-reviewed-invitation-is-one-use"
+                replacement_visit()
+                panel=submit_transfer(code)
+                code=None
+                expect(panel.get_by_text("The action could not be confirmed. Ask the owner to check its status before trying again.",
+                                         exact=True)).to_be_visible(timeout=16000)
+                phase="f71-reviewed-new-key-denied-before-final-publication"
+                replacement_visit()
+                deny_in(replacement)
+                phase="f71-reviewed-owner-terminal-publication"
+                reviewed_transfer("publish")
+                phase="f71-reviewed-restart-both-apps"
+                restart_apps()
+                reviewed_transfer("restart-read")
+                phase="f71-reviewed-old-key-denied-after-restart"
+                context.clear_cookies()
+                visit()
+                deny_in(page)
+                if keys()!=credential:
+                    raise ValueError("The denied browser did not retain the original key")
+                phase="f71-reviewed-new-key-authenticated-after-restart"
+                replacement_context.clear_cookies()
+                replacement_visit()
+                replacement.get_by_role("button",name="Sign in with a passkey",exact=True).click()
+                replacement.get_by_role("button",name="Continue on this device",exact=True).click()
+                expect(replacement.locator("#portal-login[data-auth-state=confirmed]")).to_be_visible(timeout=16000)
+                if new_keys()!=fresh:
+                    raise ValueError("Restart changed the staged replacement key")
+                phase="f71-reviewed-return-history-after-restart"
+                if read_desktop_receipt(card_number)!=receipt:
+                    raise ValueError("The witnessed return or completion history did not survive the transfer")
+                transfer_result={"old_key_denied":True,"old_session_denied":True,"handoff_one_use":True,"no_early_login":True,
+                    "new_key_after_both_restarts":True,"same_desktop_publisher_target_group":True,
+                    "return_history_preserved":True}
+            finally:
+                replacement.close()
+
         result = {"same_passkey":True,"claim":True,"reviewed_return":True,"desktop_receipts":1,"fictional_ib":True,
                   "other_account_denied":True,"repeat_claim_unavailable":True}
         if group_action is not None:
             result["f71_group_change_denied_after_restart"] = True
+        if transfer_result is not None:
+            result["f71_reviewed_transfer"]=transfer_result
         return result
     except Exception as error:
         # Never log Playwright's URLs, rendered data, or invocation arguments.

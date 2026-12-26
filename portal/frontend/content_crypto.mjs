@@ -65,7 +65,8 @@ function now() { return Math.floor(Date.now()/1000); }
 function nonce() { return jose.base64url.encode(crypto.getRandomValues(new Uint8Array(32))); }
 export function newIds() { return {request_id:crypto.randomUUID(),operation_id:crypto.randomUUID()}; }
 
-export async function createContentClient(descriptor, trustedFingerprint) {
+export async function createContentClient(descriptor, trustedFingerprint, {reviewedTransfer=false}={}) {
+  require(typeof reviewedTransfer==='boolean');
   return createPinnedClient(descriptor, trustedFingerprint, V1);
 }
 
@@ -196,9 +197,12 @@ async function createPinnedClient(descriptor, trustedFingerprint, spec) {
       require(operation==='session.logout'
         || (kind==='authenticated' && (domain.has(operation)||operation==='session.rotate'))
         || (kind!=='authenticated' && (operation==='auth.options'||operation==='auth.complete'))
-        || (kind==='pre_auth' && ['auth.recover','auth.invitation.verify'].includes(operation)));
+        || (kind==='pre_auth' && ['auth.recover','auth.invitation.verify'].includes(operation))
+        || (kind==='pre_auth' && reviewedTransfer && descriptor.contract_version===V1[1]
+          && ['auth.transfer.redeem','auth.transfer.register'].includes(operation)));
       busy=true;
-      const transition=['auth.complete','auth.recover','auth.invitation.verify','session.rotate','session.logout'].includes(operation);
+      const transition=['auth.complete','auth.recover','auth.invitation.verify','session.rotate','session.logout',
+        'auth.transfer.redeem','auth.transfer.register'].includes(operation);
       try {
         const out=await exchange(operation,payload,ids,signal);
         if(out.status==='rejected')return out;

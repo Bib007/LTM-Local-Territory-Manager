@@ -37,11 +37,13 @@ def account_freshness(db, source, clock):
     return checked
 
 
-def apply_event(db, api, event, checks):
+def apply_event(db, api, event, checks, *, reviewed_transfer=None):
     require_sync_domain(db)
     kind, data = event["event_type"], event["payload"]
     raw = _pack(event)
     require(api._contract_version == "2.0.0")
+    require(reviewed_transfer is None or (reviewed_transfer is event and kind=="authorization.snapshot"
+                                          and data["enabled"] is True and data["role"]=="publisher"))
     evidence = api._source.verify_desktop(raw)
     require(type(evidence) is DesktopEvidence)
     fresh = api._fresh(evidence.freshness)
@@ -78,7 +80,12 @@ def apply_event(db, api, event, checks):
                 # The pre-R2 fixture has no durable lease table.
                 original_deadline = expiry
                 require(api._clock() < expiry)
-            command = AccountCommand("snapshot",account_id,publisher_id,previous,revision,
+            action="snapshot"
+            if reviewed_transfer is not None:
+                require(revision==previous+1 and api._clock()<expiry)
+                action="reactivate"
+                original_deadline=expiry
+            command = AccountCommand(action,account_id,publisher_id,previous,revision,
                 role=data["role"],group_id=data["group_id"],enabled=data["enabled"])
         else:
             action = "disable" if kind == "account.disable" else "revoke"

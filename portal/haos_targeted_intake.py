@@ -52,7 +52,7 @@ class _CongregationIntake(SyntheticInbox):
     def receive(self, raw, *, endpoint, connection, source):
         require(endpoint == "/v1/sync/exchange" and
                 (self._incoming_offer.get() is not None or self._return_check.get() is not None
-                 or self._first_account.get() is not None))
+                 or self._first_account.get() is not None or self._transfer_disabled_snapshot.get() is not None))
         return super().receive(raw, endpoint=endpoint, connection=connection, source=source)
 
     def _proof(self, source, window):
@@ -74,6 +74,10 @@ class _CongregationIntake(SyntheticInbox):
                          "receive_after":{"stream_id":self.portal_stream,"sequence":0}}
                     and db.execute("SELECT watermark FROM d21_state WHERE singleton=1").fetchone()
                         in ((start-1,),(start,)))
+            if db.execute("SELECT watermark FROM d21_state WHERE singleton=1").fetchone() == (start-1,):
+                from .storage import require_open_d21_recipient
+                event, = batch["events"]
+                require_open_d21_recipient(db,event["payload"]["account_id"],self.binding.epoch_id)
             if start == 5:
                 source.check_portal_history(db,self)
 

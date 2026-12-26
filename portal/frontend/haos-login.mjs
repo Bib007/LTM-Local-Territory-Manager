@@ -1,5 +1,5 @@
 import {createContentClient} from '/device-content.mjs';
-import {mountPortalLogin} from '/portal-login.mjs';
+import {mountPortalLogin,mountReviewedTransferRecovery} from '/portal-login.mjs';
 import {renderS12Front} from '/s12-front.mjs';
 
 const root = document.querySelector('#portal-login');
@@ -125,6 +125,17 @@ if (globalThis.isSecureContext && valid(accountId,fingerprint)) {
       await client.bootstrap();
       return client;
     }});
+    if (root.hasAttribute('data-reviewed-transfer-recovery')) {
+      const transfer = document.querySelector('#portal-transfer-recovery');
+      const closeTransfer = mountReviewedTransferRecovery(transfer,{onBusy:busy=>{root.inert=busy;},createReadyClient:async()=>{
+        const client=await createContentClient(descriptor,fingerprint,{reviewedTransfer:true});
+        await client.bootstrap();
+        return client;
+      }});
+      new MutationObserver(()=>{
+        if(root.dataset.authState==='confirmed')closeTransfer();
+      }).observe(root,{attributes:true,attributeFilter:['data-auth-state']});
+    }
     mounted = true;
     help.hidden = true;
     const showShortcut = () => {

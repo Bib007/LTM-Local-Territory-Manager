@@ -30,6 +30,39 @@ class _ReviewedBrowserRead:
         self._source.check()
         self._inbox._live_transport(self._connection)
 
+    def fence_staged_group_card_admission(self, intent):
+        """Private owner worker seam; never exposed as a browser operation."""
+        from .haos_peer_transport import VerifiedGroupIntent
+
+        require(type(intent) is VerifiedGroupIntent and intent.scope == self._initial)
+
+        def recheck():
+            current = self._read_scope()
+            require(monotonic() < self._deadline and current == intent.scope)
+            self._source.check()
+            return current
+
+        recheck()
+        self._inbox._fence_transfer_admission(connection=self._connection,source=self._source,
+                                             intent=intent,recheck=recheck)
+        recheck()
+
+    def read_fenced_group_card_obligations(self, intent):
+        from .haos_peer_transport import VerifiedGroupIntent
+
+        require(type(intent) is VerifiedGroupIntent and intent.scope == self._initial)
+
+        def current():
+            require(monotonic() < self._deadline and self._read_scope() == intent.scope)
+            self._source.check()
+            return intent.scope
+
+        current()
+        result = self._inbox._read_fenced_transfer_cards(connection=self._connection,source=self._source,
+                                                         intent=intent,recheck=current)
+        current()
+        return result
+
     def _authorize_browser(self, session, evidence, *, operations):
         initial,target = self._initial,self._target
         require(type(session) is Session and session.kind == "authenticated" and

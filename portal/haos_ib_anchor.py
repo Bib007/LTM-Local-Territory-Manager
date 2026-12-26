@@ -200,38 +200,42 @@ class HAOSFictionalIBRoutes:
         self.owner,self._entry_key = owner,token_bytes(32)
 
         def preflight(session,evidence):
-            anchor,fields,guard,_,until = self._context(session,evidence)
+            anchor,fields,guard,journal,until = self._context(session,evidence)
             if "entry_ref" in fields:
                 self._verify_reference(anchor,evidence,fields["entry_ref"])
             for field in ("new_date","ib_date"):
                 if field in fields:
                     require(day(fields[field]) <= owner._checked_utc().date())
-            guard()
+            journal.preflight_fictional_ib_admission(anchor,guard=guard,submission=encode_case(anchor,fields,evidence))
             return until
 
-        def apply(session,evidence,check_committed):
-            anchor,fields,guard,journal,until = self._context(session,evidence)
-            if "entry_ref" in fields:
-                self._verify_reference(anchor,evidence,fields["entry_ref"])
+        def encode_case(anchor,fields,evidence):
             kind = _MUTATION_KINDS[evidence.operation]
             case = {"anchor":anchor,"case_id":evidence.request_id,"request_id":evidence.request_id,
                     "operation_id":evidence.operation_id,"payload_sha256":evidence.payload_sha256}
             if kind != "date":
                 case["kind"] = kind
             case.update({k:fields[k] for k in _FIELDS[kind]-{"entry_ref"}})
-            raw = p.canonical(case)
+            return p.canonical(case)
+
+        def apply(session,evidence,check_committed):
+            anchor,fields,guard,journal,until = self._context(session,evidence)
+            if "entry_ref" in fields:
+                self._verify_reference(anchor,evidence,fields["entry_ref"])
+            raw = encode_case(anchor,fields,evidence)
+            case_id = evidence.request_id
 
             def committed(value):
                 return value == raw and check_committed(session,evidence) is True
 
             receipt = journal.fictional_ib_case(anchor,guard=guard,submission=raw,prove_commit=committed)
-            require(receipt["case_id"] == case["case_id"])
+            require(receipt["case_id"] == case_id)
 
             def final():
                 require(committed(raw) and guard() == anchor)
                 return until
 
-            return ProtectedResult({"accepted":True,"case_id":case["case_id"],"case_revision":1},final)
+            return ProtectedResult({"accepted":True,"case_id":case_id,"case_revision":1},final)
 
         self.admissions = {op:_proposal_admission(owner,preflight=preflight,apply_committed=apply,
             operation=op,decode=lambda raw, op=op:exact_ib_request(raw,op)) for op in IB_MUTATIONS}

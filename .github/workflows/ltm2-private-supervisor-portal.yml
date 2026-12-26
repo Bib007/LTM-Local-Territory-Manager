@@ -150,3 +150,13 @@ jobs:
             )
           fi
           bash tests/integration/haos_supervisor_portal_update.sh "${args[@]}"
+
+
+      - name: Upload reviewed F71 proof
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: f71-reviewed-transfer-proof-${{ github.run_id }}-${{ matrix.journey }}
+          path: ${{ runner.temp }}/f71-reviewed-transfer-result.json
+          if-no-files-found: ignore
+          retention-days: 3

@@ -63,6 +63,44 @@ def _open_portal_card_snapshot(registry, binding):
                 db.rollback()
 
 
+def _old_member_card_rows(db, scope, *, admission_fenced=False):
+    """Read conservative D21 custody blockers, including returns awaiting release."""
+    account,publisher,group = scope.account_id,scope.publisher_id,scope.group_id
+    matching = db.execute("SELECT publisher_id FROM accounts WHERE account_id=?",(account,)).fetchone()
+    require(matching == (publisher,))
+    physical = db.execute("""SELECT EXISTS(SELECT 1 FROM assignments
+        WHERE account_id=? AND publisher_id=? AND closed_at IS NULL)""",(account,publisher)).fetchone()[0]
+    digital = db.execute("""SELECT EXISTS(SELECT 1 FROM c64_loans l JOIN c64_reservations r
+        ON (l.card_id,l.generation)=(r.card_id,r.generation)
+        WHERE l.account_id=? AND l.publisher_id=? AND (l.active=1 OR r.state<>'in_box'))""",
+        (account,publisher)).fetchone()[0]
+    addressed = db.execute("""SELECT EXISTS(SELECT 1 FROM c64_reservation_recipients t JOIN c64_reservations r
+        ON (t.card_id,t.generation)=(r.card_id,r.generation) WHERE t.account_id=? AND t.publisher_id=?
+        AND r.state<>'in_box')""",(account,publisher)).fetchone()[0]
+    shared = db.execute("""SELECT EXISTS(SELECT 1 FROM c64_shared_groups t JOIN c64_reservations r
+        ON (t.card_id,t.generation)=(r.card_id,r.generation) WHERE t.group_id=?
+        AND r.state<>'in_box')""",(group,)).fetchone()[0]
+    ib = db.execute("""SELECT EXISTS(SELECT 1 FROM c65_cases WHERE account_id=?
+        AND status IN ('pending_desktop','pending_admin'))""",(account,)).fetchone()[0]
+    return {"cards_pending":bool(physical or digital or addressed or (shared and not admission_fenced)),"card_ib_pending":bool(ib)}
+
+
+def staged_group_card_obligations(registry, *, binding, scope, recheck):
+    """A guarded local observation, not a delivery acceptance or clearance."""
+    from dataclasses import replace
+    from .haos_peer_transport import VerifiedDesktopScope
+
+    require(type(scope) is VerifiedDesktopScope and scope.enabled is True and scope.role == "publisher"
+            and type(scope.binding) is Binding and replace(scope.binding,contract_version=V2) == binding
+            and callable(recheck))
+    with _open_portal_card_snapshot(registry,binding) as (db,current):
+        require(recheck() == scope)
+        mark = current()
+        result = _old_member_card_rows(db,scope)
+        require(current() == mark and recheck() == scope)
+        return mark,result
+
+
 def _negotiate_portal_card_journal(connection, *, registry, binding, credential_id, tls, deadline):
     """Normal private receiver admission before applying any card request.
 

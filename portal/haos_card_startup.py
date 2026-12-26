@@ -26,6 +26,12 @@ from .storage import DB_NAME, _private, _safe_ancestors, _slot_lock
 _CARD_PORT = 9247
 _REQUEST, _VERIFIED = b"LTM-CARD-BASELINE-1", b"LTM-CARD-COMPARED-1"
 _ACCOUNT = b"LTM-CARD-ACCOUNT--1"
+_TRANSFER_FINAL_STAGE = b"LTM-CARD-MOVEFIN-1"
+_TRANSFER_ACTIVE_STAGE = b"LTM-CARD-MOVEACT-1"
+_TRANSFER_DISABLED_STAGE = b"LTM-CARD-MOVEDIS-1"
+_TRANSFER_SIDE_STAGE = b"LTM-CARD-MOVESID-1"
+_TRANSFER_JOINED_DRAIN = b"LTM-CARD-MOVEDRN-1"
+_TRANSFER_CARD_FENCE = b"LTM-CARD-MOVEBLK-1"
 _REVIEWED_CARD = b"LTM-CARD-REVIEWED-1"
 _REVIEWED_GROUP = b"LTM-CARD-GROUP----1"
 _GROUP_CAPABILITY = b"LTM-CARD-GCHECK---1"
@@ -558,6 +564,30 @@ class _CardCheck(socketserver.BaseRequestHandler):
                         _frame(link,b"U",37,deadline,account+bytes([cycle]))
                 else:
                     link.sendall(b"2" if reader._return_ready else b"1")
+            return
+        if request in (_TRANSFER_SIDE_STAGE,_TRANSFER_DISABLED_STAGE,_TRANSFER_ACTIVE_STAGE,_TRANSFER_FINAL_STAGE):
+            from .haos_card_delivery_transport import receive_reviewed_transfer_side_stage
+
+            require(server.runtime is not None and authorize()==binding)
+            keyfile=private_key_path(server.registry.path.parent.parent/"card-startup-receipt.key")
+            with open(keyfile,"rb") as file:
+                key=file.read(33)
+            require(len(key)==32)
+            receive_reviewed_transfer_side_stage(link,runtime=server.runtime,witness_key=key,
+                authorize=authorize,deadline=deadline,_disabled_append=request==_TRANSFER_DISABLED_STAGE,
+                _active_append=request in (_TRANSFER_ACTIVE_STAGE,_TRANSFER_FINAL_STAGE),_terminal=request==_TRANSFER_FINAL_STAGE,**inputs)
+            return
+        if request in (_TRANSFER_CARD_FENCE,_TRANSFER_JOINED_DRAIN):
+            from .haos_card_delivery_transport import receive_reviewed_transfer_card_fence
+
+            require(server.runtime is not None and authorize()==binding)
+            keyfile=private_key_path(server.registry.path.parent.parent/"card-startup-receipt.key")
+            with open(keyfile,"rb") as file:
+                key=file.read(33)
+            require(len(key)==32)
+            receive_reviewed_transfer_card_fence(link,runtime=server.runtime,witness_key=key,
+                                                   authorize=authorize,deadline=deadline,
+                _joined_read_only=request==_TRANSFER_JOINED_DRAIN,**inputs)
             return
         if request in (_ACCOUNT,_REVIEWED_CARD,_REVIEWED_RETURN,_REVIEWED_GROUP,_SHARED_MEMBER,_SHARED_RETURN,_GROUP_CAPABILITY):
             from .haos_card_delivery_transport import (receive_first_account_frames, receive_reviewed_card_frames,

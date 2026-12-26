@@ -735,6 +735,13 @@ else:
                sum(bool(row.get("returned")) for row in paper)==1,"f32-desktop-paper-pair")
         print(json.dumps({"publisher":person[0],"paper":sorted(paper,key=lambda row:row["id"])}))
         raise SystemExit(0)
+    if action=="prepare-transfer-target":
+        expect(not any(p.get("group")=="TEST-SYD" for p in call("/api/state")["publishers"]),
+               "fresh-fictional-target-group")
+        target=change("publisher.save",{"name":"TEST-HAOS Transfer target","group":"TEST-SYD"})["id"]
+        invite(target)
+        print(json.dumps({"status":"fictional_target_membership_ready"}))
+        raise SystemExit(0)
     if action=="invite":
         invite(packet["publisher"])
         print(json.dumps({"status":"invited"}))
@@ -877,7 +884,7 @@ else:
 """
 
 
-def check_f71_in_installed_desktop(transport, context, *, administrator, staff, publisher, group_change=False):
+def check_f71_in_installed_desktop(transport, context, *, administrator, staff, publisher, group_change=False, reviewed_transfer=False):
     """Use the real private Desktop UI, not direct review calls or seeded browser state."""
     from urllib.parse import urlsplit
     from playwright.sync_api import expect
@@ -1137,11 +1144,58 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
             raise ValueError("Portal revocation must preserve the Desktop borrower and group")
         expect(page.locator("[data-portal-ib-review]")).to_be_hidden()
 
-    return review,revoke_access,page.close,(group_action if group_change else None)
+    def reviewed(action):
+        if not reviewed_transfer or action not in ("prepare","publish","restart-read"):
+            raise ValueError("The reviewed disposable transfer is not selected")
+
+        def step(selector,status):
+            phase("reviewed-"+status)
+            button=page.locator(selector)
+            expect(button).to_be_visible(timeout=16000)
+            with response("/api/portal/publisher-group-intent") as reply:
+                button.click()
+            if reply.value.status!=200 or reply.value.json().get("status")!=status:
+                raise ValueError("The installed transfer step did not return its exact status")
+
+        if action=="prepare":
+            page.reload(wait_until="domcontentloaded")
+            open_admin()
+            old=select(publisher)
+            if (old.get("name"),old.get("group"),old.get("access_stage"))!=("TEST-HAOS Helene","TEST-NORD","enabled"):
+                raise ValueError("The exact fictional publisher is not in the original enabled group")
+            page.locator("[data-group-intent-target]").select_option("TEST-SYD")
+            for selector,status in (
+                ("review","review_only"),("save","intent_recorded"),("wake","intent_scope_exchanged"),
+                ("ib-fence","pilot_ib_admission_fenced"),("card-fence","old_card_admissions_fenced"),
+                ("drain","portal_readiness_recorded"),("retire","old_group_scope_retired"),("adopt","old_scope_quarantined")):
+                step("[data-group-intent-"+selector+"]",status)
+            old=select(publisher)
+            if old.get("group_transfer_target_review")!="TEST-SYD" or old.get("access_stage")!="disabled":
+                raise ValueError("Retirement unexpectedly changed group or access")
+            for selector,status in (
+                ("review","target_review_only"),("save","target_review_recorded"),
+                ("prepare","target_recovery_prepared"),("handoff","reviewed_transfer_handoff_issued")):
+                step("[data-group-intent-"+selector+"]",status)
+        elif action=="publish":
+            for selector,status in (
+                ("key-offer","reviewed_staged_key_transferred"),("key-ack","pending_remap_confirmed"),
+                ("prospective","side_stages_agree_not_active"),("disabled-target","disabled_target_delivered"),
+                ("active-target-cards","reviewed_target_credential_published")):
+                step("[data-group-intent-"+selector+"]",status)
+        else:
+            page.reload(wait_until="domcontentloaded")
+            open_admin()
+            final=select(publisher)
+            if (final.get("publisher_id"),final.get("name"),final.get("group"),final.get("access_stage")) != (
+                    publisher,"TEST-HAOS Helene","TEST-SYD","enabled"):
+                raise ValueError("Restart did not preserve the same approved person and target group")
+
+    return review,revoke_access,page.close,(group_action if group_change else None),(reviewed if reviewed_transfer else None)
+
 
 
 def run_installed_journey(transport, context, staff_context, *, number="TEST-HAOS-01", shared=False, catalog=False,
-                          reset_context=None, legacy_mail=False, group_change=False):
+                          reset_context=None, legacy_mail=False, group_change=False, transfer_context=None):
     """Drive the normal APIs behind Desktop's operator controls; no fixture credentials."""
     from secrets import token_urlsafe
     from time import monotonic, sleep
@@ -1490,20 +1544,42 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
             raise ValueError("Desktop did not confirm the original normal return")
 
         review_ib = lambda **fields:operator("ib-review",chosen["publisher"],**fields)
-        revoke_access = group_action = None
+        revoke_access = group_action = reviewed = None
         if transport.active_upgrade is None:
-            review_ib, revoke_access, close_ib, group_action = check_f71_in_installed_desktop(transport,context,
-                administrator=administrator,staff=chosen["staff"],publisher=chosen["publisher"],group_change=group_change)
+            review_ib, revoke_access, close_ib, group_action, reviewed = check_f71_in_installed_desktop(transport,context,
+                administrator=administrator,staff=chosen["staff"],publisher=chosen["publisher"],group_change=group_change,
+                reviewed_transfer=transfer_context is not None)
             lifetime.callback(close_ib)
-        # The no-mail enrollment is valid for 60 seconds from approval.
-        # Finish the unrelated Desktop cutoff journey before issuing it.
+        # Finish the cutoff and unused target-anchor setup before the
+        # borrower's 60-second ordinary invitation is issued.
+        if transfer_context is not None:
+            if operator("prepare-transfer-target",chosen["publisher"])!={"status":"fictional_target_membership_ready"}:
+                raise ValueError("The distinct fictional target did not get its normal membership")
+            invitation()  # Consume only the unused fictional target anchor handoff.
         operator("invite",chosen["publisher"])
         handoff=invitation()
+
+        def take_reviewed_handoff(account):
+            if transfer_context is None or not re.fullmatch(r"[a-f0-9-]{36}",account):
+                raise ValueError("Unexpected reviewed transfer handoff request")
+            # Captured directly; no printed output, argument, artifact or page URL carries the code.
+            result=transport.command(PORT,"python3","-I","/opt/ltm/f71_supervisor_transfer_sink.py",
+                                      "--take",account,check=False,timeout=6)
+            if result.returncode:
+                raise RuntimeError("The private reviewed transfer handoff is unavailable")
+            value=json.loads(result.stdout)
+            if (type(value) is not dict or value.keys()!={"account","code"} or value["account"]!=account
+                    or type(value["code"]) is not str or not re.fullmatch(r"[a-f0-9]{64}",value["code"])):
+                raise ValueError("Invalid private reviewed fixture handoff")
+            return value["code"]
+
         result = run_normal_browser_journey(context, private_response=response, invitation=handoff,
             card_number=number, issue_card_in_desktop=issue, restart_apps=transport.restart_pair,
             read_desktop_receipt=last_receipt,review_ib=review_ib,
             check_other_account=check_other_account, beta4_before_upgrade=transport.active_upgrade is not None,
-            revoke_access=revoke_access, group_action=group_action)
+            revoke_access=revoke_access if reviewed is None else None, group_action=group_action,
+            reviewed_transfer=reviewed,replacement_context=transfer_context,
+            take_reviewed_handoff=take_reviewed_handoff if reviewed is not None else None)
 
 
     # Finish on the already upgraded disposable Desktop, with Portal stopped.
@@ -1541,6 +1617,12 @@ def _safe_journey_checkpoint(checkpoint):
              "normal-catalog-result-v2","normal-catalog-result-v3","paper-without-portal"}
     operator = {"invite","issue","issue-shared","issue-catalog","issue-expansion",
                 "prepare-catalog-card","check-catalog-fences","check-expansion-fences","paper-offline"}
+    exact.update("f71-desktop-reviewed-"+stage for stage in (
+        "review_only","intent_recorded","intent_scope_exchanged","pilot_ib_admission_fenced",
+        "old_card_admissions_fenced","portal_readiness_recorded","old_group_scope_retired","old_scope_quarantined",
+        "target_review_only","target_review_recorded","target_recovery_prepared","reviewed_transfer_handoff_issued",
+        "reviewed_staged_key_transferred","pending_remap_confirmed","side_stages_agree_not_active",
+        "disabled_target_delivered","reviewed_target_credential_published"))
     checkpoint = checkpoint if type(checkpoint) is str else ""
     return (checkpoint if checkpoint in exact or checkpoint in
             {"normal-operator-"+action for action in operator} or checkpoint in
@@ -1564,6 +1646,9 @@ def main():
     reset = os.environ.get("LTM_F32_NO_NETWORK_MAIL") == "1"
     legacy_mail = os.environ.get("LTM_CI_LEGACY_MAIL_MIGRATION") == "1"
     group_change = os.environ.get("LTM_CI_F71_GROUP_CHANGE") == "1"
+    reviewed_transfer=os.environ.get("LTM_CI_F71_REVIEWED_TRANSFER")=="1"
+    if reviewed_transfer and (mode!="--normal-journey" or reset or legacy_mail or group_change):
+        raise SystemExit("F71 reviewed transfer requires its dedicated private normal fixture")
     if group_change and (mode != "--normal-journey" or reset or legacy_mail):
         raise SystemExit("F71 group change is only permitted in its separate private normal rehearsal")
     if (reset and mode != "--normal-journey") or (legacy_mail and not reset):
@@ -1608,6 +1693,9 @@ def main():
                     with browser.new_context(service_workers="block") as replacement:
                         result = run_installed_journey(transport,context,staff_context,reset_context=replacement,
                                                        legacy_mail=legacy_mail)
+                elif reviewed_transfer:
+                    with browser.new_context(service_workers="block") as replacement:
+                        result=run_installed_journey(transport,context,staff_context,transfer_context=replacement)
                 else:
                     result = run_installed_journey(transport,context,staff_context,shared=shared,catalog=catalog,
                                                    group_change=group_change)
@@ -1651,8 +1739,22 @@ def main():
                 "other_account_denied":True,"repeat_claim_unavailable":True,"paper_without_portal":True}
     if group_change:
         expected["f71_group_change_denied_after_restart"] = True
+    if reviewed_transfer:
+        expected["f71_reviewed_transfer"]={"old_key_denied":True,"old_session_denied":True,"handoff_one_use":True,
+            "no_early_login":True,"new_key_after_both_restarts":True,"same_desktop_publisher_target_group":True,
+            "return_history_preserved":True}
     if result != expected:
         raise RuntimeError("The installed normal journey did not complete")
+    if reviewed_transfer:
+        if re.fullmatch(r"[a-f0-9]{40}",revision) is None:
+            raise RuntimeError("The installed transfer result has no exact candidate revision")
+        evidence={"schema":"ltm-f71-installed-reviewed-transfer-v1","fictional":True,"revision":revision,
+                  "verified":result["f71_reviewed_transfer"]}
+        path=folder/"f71-reviewed-transfer-result.json"
+        with os.fdopen(os.open(path,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600),"w") as output:
+            json.dump(evidence,output,sort_keys=True,separators=(",",":"))
+        print("Installed F71 reviewed transfer verified the new key after both restarts and retained return history.",
+              flush=True)
     if upgrade:
         print("Active fictional Beta 4 loan survived the verified candidate upgrade with the same passkey and one Desktop return.")
     else:
