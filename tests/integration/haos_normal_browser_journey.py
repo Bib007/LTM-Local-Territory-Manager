@@ -31,7 +31,7 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
                                 issue_card_in_desktop, restart_apps, read_desktop_receipt, review_ib,
                                 check_other_account, beta4_before_upgrade=False, revoke_access=None, group_action=None,
                                 reviewed_transfer=None,replacement_context=None,take_reviewed_handoff=None,
-                                review_probe=False):
+                                review_probe=False,read_closed_history=None):
     """Normal private login, claim, restart and return; exact Desktop receipt is required."""
     if not all(map(callable, (private_response, issue_card_in_desktop, restart_apps, read_desktop_receipt,review_ib,check_other_account))):
         raise ValueError("The isolated installed app transport and operator are required")
@@ -43,6 +43,8 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
             or not callable(take_reviewed_handoff) or revoke_access is not None or group_action is not None
             or beta4_before_upgrade or replacement_context is context):
         raise ValueError("Exact isolated reviewed transfer browser inputs required")
+    if read_closed_history is not None and (not callable(read_closed_history) or reviewed_transfer is None or review_probe):
+        raise ValueError("Closed-history testing requires the exact reviewed transfer")
     if review_probe and reviewed_transfer is None:
         raise ValueError("The diagnostic preview requires the normal reviewed Desktop browser")
     if type(invitation) is not dict or set(invitation) != {"link", "code", "expires_at"}:
@@ -146,207 +148,214 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
             phase = "f71-reviewed-preview-only"
             reviewed_transfer("probe")
             return {"f71_owner_preview_only":True}
-        phase = "card-desktop-issue"
-        if issue_card_in_desktop(card_number) != "received":
-            raise ValueError("Desktop did not confirm the original delivery")
-        began = monotonic()
-        phase = "card-deny-other-account"
-        check_other_account(card_number)
-        phase = "card-list-and-claim"
-        _open_available_card_list(page, beta4=beta4_before_upgrade).click()
-        name = f"Territory {card_number}"
-        page.get_by_role("button", name=f"Take territory · {name}", exact=True).click()
-        page.get_by_role("button", name="Confirm assignment", exact=True).click()
-        page.get_by_text("The territory is saved in Portal. Desktop syncs separately.", exact=True).wait_for()
+        if read_closed_history is not None:
+            phase="f71-reviewed-empty-before-transfer"
+            load=page.locator("[data-mine-retry]")
+            expect(load).to_be_visible(timeout=16000)
+            expect(page.locator("[data-mine-status]")).to_have_text("You have no active territories.",timeout=16000)
+            receipt=read_closed_history()
+        else:
+            phase = "card-desktop-issue"
+            if issue_card_in_desktop(card_number) != "received":
+                raise ValueError("Desktop did not confirm the original delivery")
+            began = monotonic()
+            phase = "card-deny-other-account"
+            check_other_account(card_number)
+            phase = "card-list-and-claim"
+            _open_available_card_list(page, beta4=beta4_before_upgrade).click()
+            name = f"Territory {card_number}"
+            page.get_by_role("button", name=f"Take territory · {name}", exact=True).click()
+            page.get_by_role("button", name="Confirm assignment", exact=True).click()
+            page.get_by_text("The territory is saved in Portal. Desktop syncs separately.", exact=True).wait_for()
 
-        phase = "card-claimed-not-available-again"
-        _open_available_card_list(page, beta4=beta4_before_upgrade).click()
-        page.get_by_text("No digital territories are available.", exact=True).wait_for()
-        if page.get_by_role("button", name=f"Take territory · {name}", exact=True).count():
-            raise ValueError("An already claimed territory became available again")
+            phase = "card-claimed-not-available-again"
+            _open_available_card_list(page, beta4=beta4_before_upgrade).click()
+            page.get_by_text("No digital territories are available.", exact=True).wait_for()
+            if page.get_by_role("button", name=f"Take territory · {name}", exact=True).count():
+                raise ValueError("An already claimed territory became available again")
 
-        page.goto("about:blank")
-        context.clear_cookies()
-        phase = "card-restart-both-apps"
-        restart_apps()
-        # One deliberate wait proves that the first, short receipt/authority
-        # window isn't being passed off as normal continued account access.
-        sleep(max(0, 65 - (monotonic()-began)))
-        phase = "card-reopen-after-restart"
-        visit()
-        phase = "card-relogin"
-        page.get_by_role("button", name="Sign in with a passkey", exact=True).click()
-        confirm()
-        if keys() != credential:
-            raise ValueError("The restarted app did not use the same passkey")
-        phase = "card-map-and-s12"
-        page.get_by_role("button", name=f"View map · {name}", exact=True).click()
-        page.locator("[data-map-body]").wait_for()
-        page.get_by_role("button", name="Show S-12 front", exact=True).click()
-        page.locator("#portal-s12-front canvas").wait_for()
-        page.get_by_role("button",name="Show S-12 back",exact=True).click()
-        page.locator("#portal-s12-back").get_by_text("Fiktiv Testvej 1",exact=True).wait_for()
-        phase = "card-s12-back-and-ib"
-        page.get_by_role("button",name="Show approved addresses",exact=True).click()
-        page.locator("[data-map-ib] input[type=date]").fill("2026-12-02")
-        page.get_by_role("button",name="Request date change",exact=True).click()
-        page.get_by_text("Request received. Awaiting decision.",exact=True).wait_for()
-        phase = "card-desktop-review-ib"
-        reviewed=review_ib()["case"]
-        if reviewed is None or reviewed["status"]!="pending_admin" or reviewed["card_number"]!=card_number:
-            raise ValueError("Desktop did not retrieve the exact fictional IB case")
-        resolved=review_ib(decision={"case_id":reviewed["case_id"],"digest":reviewed["digest"],"status":"approved"})["case"]
-        if resolved is None or (resolved["case_id"],resolved["status"])!=(reviewed["case_id"],"approved"):
-            raise ValueError("Desktop did not verify Portal's fictional IB decision receipt")
-        phase = "card-read-ib-decision"
-        page.get_by_role("button",name="Load my case status",exact=True).click()
-        page.locator("[data-map-ib-cases]").get_by_text("Approved",exact=False).wait_for()
-        phase = "card-desktop-review-ib-deletion"
-        page.get_by_role("button",name="Reload approved addresses",exact=True).click()
-        page.locator("[data-map-ib]").get_by_text("2026-12-02",exact=False).wait_for()
-        page.once("dialog",lambda dialog:dialog.accept())
-        page.get_by_role("button",name="Request deletion",exact=True).click()
-        page.get_by_text("Request received. Awaiting decision.",exact=True).wait_for()
-        removal=review_ib()["case"]
-        if removal is None or removal.get("kind")!="delete" or removal["status"]!="pending_admin" or removal["card_number"]!=card_number:
-            raise ValueError("Desktop did not retrieve the exact fictional IB deletion")
-        remove_result=review_ib(decision={"case_id":removal["case_id"],"digest":removal["digest"],"status":"approved"})["case"]
-        if remove_result is None or (remove_result["case_id"],remove_result["status"])!=(removal["case_id"],"approved"):
-            raise ValueError("Desktop did not verify Portal's fictional IB deletion receipt")
-        phase = "card-read-ib-deletion"
-        page.get_by_role("button",name="Reload approved addresses",exact=True).click()
-        page.get_by_text("No approved IB addresses.",exact=True).wait_for()
-        page.get_by_role("button",name="Refresh my case status",exact=True).click()
-        page.locator("[data-map-ib-cases]").get_by_text("Approved: 2",exact=True).wait_for()
-        from playwright.sync_api import expect
-        updated=page.locator("[data-map-ib]")
-        approved_rows=updated.locator("ul > li")
-        cases=page.locator("[data-map-ib-cases]")
-        phase = "card-report-fixture-ib-address"
-        address_form=page.locator("[data-map-address]")
-        address_form.get_by_role("searchbox").fill("Testvej 2")
-        address_form.get_by_role("button",name="Fiktiv Testvej 2",exact=True).click()
-        address_form.locator("input[type=date]").fill("2026-12-02")
-        address_form.get_by_role("button",name="Report selected address",exact=True).click()
-        address_form.get_by_text("Received by Portal.",exact=True).wait_for()
-        phase = "card-ib-unverified-address-not-approved"
-        page.get_by_role("button",name="Reload approved addresses",exact=True).click()
-        expect(updated.get_by_text("No approved IB addresses.",exact=True)).to_be_visible(timeout=16000)
-        expect(approved_rows).to_have_count(0,timeout=16000)
-        registration=review_ib()["case"]
-        if registration is None or registration.get("kind")!="address" or registration["status"]!="approved":
-            raise ValueError("Desktop did not verify and register the exact fictional address")
-        address_form.get_by_role("button",name="Refresh case status",exact=True).click()
-        address_form.get_by_text("Created in Desktop.",exact=True).wait_for()
-        phase = "card-report-fixture-ib-note"
-        note_form=page.locator("[data-map-note]")
-        note_form.get_by_role("combobox").select_option(label="Fiktiv note til test")
-        note_form.locator("input[type=date]").fill("2026-12-02")
-        note_form.get_by_role("button",name="Submit for approval",exact=True).click()
-        note_form.get_by_text("Received by Portal.",exact=True).wait_for()
-        note_case=review_ib()["case"]
-        if note_case is None or note_case.get("kind")!="note" or note_case["status"]!="pending_admin":
-            raise ValueError("Desktop did not retrieve the exact fictional IB note")
-        phase = "card-ib-pending-note-not-approved"
-        page.get_by_role("button",name="Reload approved addresses",exact=True).click()
-        expect(updated.get_by_text("Fiktiv Testvej 2",exact=False)).to_be_visible(timeout=16000)
-        expect(approved_rows).to_have_count(1,timeout=16000)
-        expect(updated.get_by_text("Fiktiv note til test",exact=False)).to_have_count(0,timeout=16000)
-        page.get_by_role("button",name="Refresh my case status",exact=True).click()
-        expect(cases.get_by_text("Awaiting administrator: 1",exact=True)).to_be_visible(timeout=16000)
-        note_result=review_ib(decision={"case_id":note_case["case_id"],"digest":note_case["digest"],"status":"approved"})["case"]
-        if note_result is None or (note_result["case_id"],note_result["status"])!=(note_case["case_id"],"approved"):
-            raise ValueError("Desktop did not verify Portal's fictional IB note receipt")
-        phase = "card-read-witnessed-ib-additions"
-        page.get_by_role("button",name="Reload approved addresses",exact=True).click()
-        expect(updated.get_by_text("Fiktiv Testvej 2",exact=False)).to_have_count(1,timeout=16000)
-        expect(updated.get_by_text("Fiktiv note til test",exact=False)).to_have_count(1,timeout=16000)
-        expect(approved_rows).to_have_count(2,timeout=16000)
-        phase = "card-ib-confirmed-unique-after-refresh"
-        page.get_by_role("button",name="Refresh my case status",exact=True).click()
-        expect(cases.get_by_text("Approved: 3",exact=True)).to_be_visible(timeout=16000)
-        expect(cases.get_by_text("Created in Desktop: 1",exact=True)).to_be_visible(timeout=16000)
-        expect(cases.locator("ul > li")).to_have_count(2,timeout=16000)
-        if review_ib()["case"] is not None:
-            raise ValueError("A settled fictional IB case reappeared in the Desktop inbox")
-        print("F71 installed browser: pending IB stayed hidden; four terminal cases and two unique approved rows.",flush=True)
-        if updated.get_by_role("button",name="Request deletion",exact=True).count():
-            raise ValueError("Witnessed read-only additions acquired unsupported editing controls")
-        page.locator("[data-map-close]").click()
-        phase = "card-return-and-desktop-receipt"
-        page.get_by_role("button", name=f"Return territory · {name}", exact=True).click()
-        page.get_by_label("Mark as completed", exact=True).check()
-        page.get_by_role("button", name="Confirm return", exact=True).click()
-        page.get_by_text("The return is saved in Portal. Desktop sync happens separately.", exact=True).wait_for()
-
-        if reviewed_transfer is not None:
-            # Exercise the normal post-return read before checking synchronization.
-            # Do not repeat the return itself or import a receipt from the fixture.
-            phase = "f71-reviewed-post-return-mine"
-            retry = page.locator("[data-mine-retry]")
-            expect(retry).to_be_enabled(timeout=16000)
-            retry.click()
-            expect(page.locator("[data-mine-status]")).to_have_text(
-                "You have no active territories.", timeout=16000)
-        phase = "card-return-and-desktop-receipt"
-        receipt = read_desktop_receipt(card_number)
-        if (type(receipt) is not dict or set(receipt) != {"card", "receipts", "completions"}
-                or receipt != {"card": card_number, "receipts": 1, "completions": 1}):
-            raise ValueError("Desktop has not confirmed exactly one durable return and completion")
-        if revoke_access is not None:
-            phase = "f71-revocation-baseline-same-passkey"
             page.goto("about:blank")
             context.clear_cookies()
+            phase = "card-restart-both-apps"
+            restart_apps()
+            # One deliberate wait proves that the first, short receipt/authority
+            # window isn't being passed off as normal continued account access.
+            sleep(max(0, 65 - (monotonic()-began)))
+            phase = "card-reopen-after-restart"
             visit()
-            page.get_by_role("button",name="Sign in with a passkey",exact=True).click()
+            phase = "card-relogin"
+            page.get_by_role("button", name="Sign in with a passkey", exact=True).click()
             confirm()
             if keys() != credential:
-                raise ValueError("The fictional passkey changed before revocation")
-            mine_status=page.locator("[data-mine-status]")
-            expect(mine_status).to_have_text("You have no active territories.",timeout=16000)
-            refresh=page.locator("[data-mine-retry]")
-            expect(refresh).to_be_enabled(timeout=16000)
-            if group_action is not None:
-                phase = "f71-desktop-move-fictional-borrower"
-                group_action("move")
-                phase = "f71-old-active-session-denied-before-explicit-revocation"
-                refresh.click()
-                expect(mine_status).to_have_text("Your territories could not be loaded securely.",timeout=16000)
+                raise ValueError("The restarted app did not use the same passkey")
+            phase = "card-map-and-s12"
+            page.get_by_role("button", name=f"View map · {name}", exact=True).click()
+            page.locator("[data-map-body]").wait_for()
+            page.get_by_role("button", name="Show S-12 front", exact=True).click()
+            page.locator("#portal-s12-front canvas").wait_for()
+            page.get_by_role("button",name="Show S-12 back",exact=True).click()
+            page.locator("#portal-s12-back").get_by_text("Fiktiv Testvej 1",exact=True).wait_for()
+            phase = "card-s12-back-and-ib"
+            page.get_by_role("button",name="Show approved addresses",exact=True).click()
+            page.locator("[data-map-ib] input[type=date]").fill("2026-12-02")
+            page.get_by_role("button",name="Request date change",exact=True).click()
+            page.get_by_text("Request received. Awaiting decision.",exact=True).wait_for()
+            phase = "card-desktop-review-ib"
+            reviewed=review_ib()["case"]
+            if reviewed is None or reviewed["status"]!="pending_admin" or reviewed["card_number"]!=card_number:
+                raise ValueError("Desktop did not retrieve the exact fictional IB case")
+            resolved=review_ib(decision={"case_id":reviewed["case_id"],"digest":reviewed["digest"],"status":"approved"})["case"]
+            if resolved is None or (resolved["case_id"],resolved["status"])!=(reviewed["case_id"],"approved"):
+                raise ValueError("Desktop did not verify Portal's fictional IB decision receipt")
+            phase = "card-read-ib-decision"
+            page.get_by_role("button",name="Load my case status",exact=True).click()
+            page.locator("[data-map-ib-cases]").get_by_text("Approved",exact=False).wait_for()
+            phase = "card-desktop-review-ib-deletion"
+            page.get_by_role("button",name="Reload approved addresses",exact=True).click()
+            page.locator("[data-map-ib]").get_by_text("2026-12-02",exact=False).wait_for()
+            page.once("dialog",lambda dialog:dialog.accept())
+            page.get_by_role("button",name="Request deletion",exact=True).click()
+            page.get_by_text("Request received. Awaiting decision.",exact=True).wait_for()
+            removal=review_ib()["case"]
+            if removal is None or removal.get("kind")!="delete" or removal["status"]!="pending_admin" or removal["card_number"]!=card_number:
+                raise ValueError("Desktop did not retrieve the exact fictional IB deletion")
+            remove_result=review_ib(decision={"case_id":removal["case_id"],"digest":removal["digest"],"status":"approved"})["case"]
+            if remove_result is None or (remove_result["case_id"],remove_result["status"])!=(removal["case_id"],"approved"):
+                raise ValueError("Desktop did not verify Portal's fictional IB deletion receipt")
+            phase = "card-read-ib-deletion"
+            page.get_by_role("button",name="Reload approved addresses",exact=True).click()
+            page.get_by_text("No approved IB addresses.",exact=True).wait_for()
+            page.get_by_role("button",name="Refresh my case status",exact=True).click()
+            page.locator("[data-map-ib-cases]").get_by_text("Approved: 2",exact=True).wait_for()
+            from playwright.sync_api import expect
+            updated=page.locator("[data-map-ib]")
+            approved_rows=updated.locator("ul > li")
+            cases=page.locator("[data-map-ib-cases]")
+            phase = "card-report-fixture-ib-address"
+            address_form=page.locator("[data-map-address]")
+            address_form.get_by_role("searchbox").fill("Testvej 2")
+            address_form.get_by_role("button",name="Fiktiv Testvej 2",exact=True).click()
+            address_form.locator("input[type=date]").fill("2026-12-02")
+            address_form.get_by_role("button",name="Report selected address",exact=True).click()
+            address_form.get_by_text("Received by Portal.",exact=True).wait_for()
+            phase = "card-ib-unverified-address-not-approved"
+            page.get_by_role("button",name="Reload approved addresses",exact=True).click()
+            expect(updated.get_by_text("No approved IB addresses.",exact=True)).to_be_visible(timeout=16000)
+            expect(approved_rows).to_have_count(0,timeout=16000)
+            registration=review_ib()["case"]
+            if registration is None or registration.get("kind")!="address" or registration["status"]!="approved":
+                raise ValueError("Desktop did not verify and register the exact fictional address")
+            address_form.get_by_role("button",name="Refresh case status",exact=True).click()
+            address_form.get_by_text("Created in Desktop.",exact=True).wait_for()
+            phase = "card-report-fixture-ib-note"
+            note_form=page.locator("[data-map-note]")
+            note_form.get_by_role("combobox").select_option(label="Fiktiv note til test")
+            note_form.locator("input[type=date]").fill("2026-12-02")
+            note_form.get_by_role("button",name="Submit for approval",exact=True).click()
+            note_form.get_by_text("Received by Portal.",exact=True).wait_for()
+            note_case=review_ib()["case"]
+            if note_case is None or note_case.get("kind")!="note" or note_case["status"]!="pending_admin":
+                raise ValueError("Desktop did not retrieve the exact fictional IB note")
+            phase = "card-ib-pending-note-not-approved"
+            page.get_by_role("button",name="Reload approved addresses",exact=True).click()
+            expect(updated.get_by_text("Fiktiv Testvej 2",exact=False)).to_be_visible(timeout=16000)
+            expect(approved_rows).to_have_count(1,timeout=16000)
+            expect(updated.get_by_text("Fiktiv note til test",exact=False)).to_have_count(0,timeout=16000)
+            page.get_by_role("button",name="Refresh my case status",exact=True).click()
+            expect(cases.get_by_text("Awaiting administrator: 1",exact=True)).to_be_visible(timeout=16000)
+            note_result=review_ib(decision={"case_id":note_case["case_id"],"digest":note_case["digest"],"status":"approved"})["case"]
+            if note_result is None or (note_result["case_id"],note_result["status"])!=(note_case["case_id"],"approved"):
+                raise ValueError("Desktop did not verify Portal's fictional IB note receipt")
+            phase = "card-read-witnessed-ib-additions"
+            page.get_by_role("button",name="Reload approved addresses",exact=True).click()
+            expect(updated.get_by_text("Fiktiv Testvej 2",exact=False)).to_have_count(1,timeout=16000)
+            expect(updated.get_by_text("Fiktiv note til test",exact=False)).to_have_count(1,timeout=16000)
+            expect(approved_rows).to_have_count(2,timeout=16000)
+            phase = "card-ib-confirmed-unique-after-refresh"
+            page.get_by_role("button",name="Refresh my case status",exact=True).click()
+            expect(cases.get_by_text("Approved: 3",exact=True)).to_be_visible(timeout=16000)
+            expect(cases.get_by_text("Created in Desktop: 1",exact=True)).to_be_visible(timeout=16000)
+            expect(cases.locator("ul > li")).to_have_count(2,timeout=16000)
+            if review_ib()["case"] is not None:
+                raise ValueError("A settled fictional IB case reappeared in the Desktop inbox")
+            print("F71 installed browser: pending IB stayed hidden; four terminal cases and two unique approved rows.",flush=True)
+            if updated.get_by_role("button",name="Request deletion",exact=True).count():
+                raise ValueError("Witnessed read-only additions acquired unsupported editing controls")
+            page.locator("[data-map-close]").click()
+            phase = "card-return-and-desktop-receipt"
+            page.get_by_role("button", name=f"Return territory · {name}", exact=True).click()
+            page.get_by_label("Mark as completed", exact=True).check()
+            page.get_by_role("button", name="Confirm return", exact=True).click()
+            page.get_by_text("The return is saved in Portal. Desktop sync happens separately.", exact=True).wait_for()
 
-            phase = "f71-desktop-revoke-existing-borrower"
-            revoke_access()
-            if group_action is None:
-                phase = "f71-revoked-active-session-cannot-read"
-                refresh.click()
-                expect(mine_status).to_have_text("Your territories could not be loaded securely.",timeout=16000)
-
-            def denied_old_passkey():
+            if reviewed_transfer is not None:
+                # Exercise the normal post-return read before checking synchronization.
+                # Do not repeat the return itself or import a receipt from the fixture.
+                phase = "f71-reviewed-post-return-mine"
+                retry = page.locator("[data-mine-retry]")
+                expect(retry).to_be_enabled(timeout=16000)
+                retry.click()
+                expect(page.locator("[data-mine-status]")).to_have_text(
+                    "You have no active territories.", timeout=16000)
+            phase = "card-return-and-desktop-receipt"
+            receipt = read_desktop_receipt(card_number)
+            if (type(receipt) is not dict or set(receipt) != {"card", "receipts", "completions"}
+                    or receipt != {"card": card_number, "receipts": 1, "completions": 1}):
+                raise ValueError("Desktop has not confirmed exactly one durable return and completion")
+            if revoke_access is not None:
+                phase = "f71-revocation-baseline-same-passkey"
                 page.goto("about:blank")
                 context.clear_cookies()
                 visit()
                 page.get_by_role("button",name="Sign in with a passkey",exact=True).click()
-                prompt=page.get_by_role("button",name="Continue on this device",exact=True)
-                denied=page.get_by_text(re.compile(r"^(Access could not be verified\.|The connection could not be confirmed\.)"))
-                # Exercise the same key if the app issues a challenge before looking up authority.
-                prompt.filter(visible=True).or_(denied.filter(visible=True)).first.wait_for(state="visible")
-                if prompt.is_visible():
-                    prompt.click()
-                expect(denied).to_be_visible(timeout=16000)
-                if page.locator("#portal-login[data-auth-state=confirmed]").count() or keys() != credential:
-                    raise ValueError("Revocation must deny the existing passkey, not replace it")
+                confirm()
+                if keys() != credential:
+                    raise ValueError("The fictional passkey changed before revocation")
+                mine_status=page.locator("[data-mine-status]")
+                expect(mine_status).to_have_text("You have no active territories.",timeout=16000)
+                refresh=page.locator("[data-mine-retry]")
+                expect(refresh).to_be_enabled(timeout=16000)
+                if group_action is not None:
+                    phase = "f71-desktop-move-fictional-borrower"
+                    group_action("move")
+                    phase = "f71-old-active-session-denied-before-explicit-revocation"
+                    refresh.click()
+                    expect(mine_status).to_have_text("Your territories could not be loaded securely.",timeout=16000)
 
-            phase = "f71-revoked-passkey-cannot-sign-in"
-            denied_old_passkey()
-            if group_action is not None:
-                phase = "f71-restart-both-apps-after-group-change"
-                restart_apps()
-                group_action("restarted")
-                phase = "f71-retry-old-passkey-after-group-change-restart"
+                phase = "f71-desktop-revoke-existing-borrower"
+                revoke_access()
+                if group_action is None:
+                    phase = "f71-revoked-active-session-cannot-read"
+                    refresh.click()
+                    expect(mine_status).to_have_text("Your territories could not be loaded securely.",timeout=16000)
+
+                def denied_old_passkey():
+                    page.goto("about:blank")
+                    context.clear_cookies()
+                    visit()
+                    page.get_by_role("button",name="Sign in with a passkey",exact=True).click()
+                    prompt=page.get_by_role("button",name="Continue on this device",exact=True)
+                    denied=page.get_by_text(re.compile(r"^(Access could not be verified\.|The connection could not be confirmed\.)"))
+                    # Exercise the same key if the app issues a challenge before looking up authority.
+                    prompt.filter(visible=True).or_(denied.filter(visible=True)).first.wait_for(state="visible")
+                    if prompt.is_visible():
+                        prompt.click()
+                    expect(denied).to_be_visible(timeout=16000)
+                    if page.locator("#portal-login[data-auth-state=confirmed]").count() or keys() != credential:
+                        raise ValueError("Revocation must deny the existing passkey, not replace it")
+
+                phase = "f71-revoked-passkey-cannot-sign-in"
                 denied_old_passkey()
-                print("F71 group-change negative: old session and unchanged key denied; Desktop edit/denial survived restart.",
-                      flush=True)
-            else:
-                print("F71 installed browser: Desktop blocked the fictional borrower, kept the record, and denied old access.",flush=True)
+                if group_action is not None:
+                    phase = "f71-restart-both-apps-after-group-change"
+                    restart_apps()
+                    group_action("restarted")
+                    phase = "f71-retry-old-passkey-after-group-change-restart"
+                    denied_old_passkey()
+                    print("F71 group-change negative: old session and unchanged key denied; Desktop edit/denial survived restart.",
+                          flush=True)
+                else:
+                    print("F71 installed browser: Desktop blocked the fictional borrower, kept the record, and denied old access.",flush=True)
 
         transfer_result=None
         if reviewed_transfer is not None:
@@ -437,14 +446,17 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
                 if new_keys()!=fresh:
                     raise ValueError("Restart changed the staged replacement key")
                 phase="f71-reviewed-return-history-after-restart"
-                if read_desktop_receipt(card_number)!=receipt:
-                    raise ValueError("The witnessed return or completion history did not survive the transfer")
+                after=read_closed_history() if read_closed_history is not None else read_desktop_receipt(card_number)
+                if after!=receipt:
+                    raise ValueError("The verified closed history did not survive the transfer")
                 transfer_result={"old_key_denied":True,"old_session_denied":True,"handoff_one_use":True,"no_early_login":True,
                     "new_key_after_both_restarts":True,"same_desktop_publisher_target_group":True,
                     "return_history_preserved":True}
             finally:
                 replacement.close()
 
+        if read_closed_history is not None:
+            return {"f71_reviewed_transfer":transfer_result,"closed_paper_history":True}
         result = {"same_passkey":True,"claim":True,"reviewed_return":True,"desktop_receipts":1,"fictional_ib":True,
                   "other_account_denied":True,"repeat_claim_unavailable":True}
         if group_action is not None:

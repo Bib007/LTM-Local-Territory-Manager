@@ -43,7 +43,7 @@ else
 fi
 # Only an explicitly labeled, private hosted normal journey can opt in.
 # The release archives above this test boundary are not edited.
-unset LTM_F32_NO_NETWORK_MAIL LTM_CI_LEGACY_MAIL_MIGRATION LTM_CI_F71_REVIEWED_TRANSFER LTM_CI_F71_REVIEW_PROBE
+unset LTM_F32_NO_NETWORK_MAIL LTM_CI_LEGACY_MAIL_MIGRATION LTM_CI_F71_REVIEWED_TRANSFER LTM_CI_F71_REVIEW_PROBE LTM_CI_F71_CLOSED_HISTORY
 if [[ $fresh_profile == --normal-journey &&
       $(git log -1 --format=%s) == '[supervisor-ci] normal-journey f32-reset '* ]]; then
   export LTM_F32_NO_NETWORK_MAIL=1
@@ -58,6 +58,8 @@ if [[ $fresh_profile == --normal-journey &&
   export LTM_CI_F71_REVIEWED_TRANSFER=1
   if [[ $subject == '[supervisor-ci] normal-journey f71-reviewed-transfer review-probe '* ]]; then
     export LTM_CI_F71_REVIEW_PROBE=1
+  elif [[ $subject == '[supervisor-ci] normal-journey f71-reviewed-transfer closed-history '* ]]; then
+    export LTM_CI_F71_CLOSED_HISTORY=1
   fi
 fi
 legacy_mail_options() {

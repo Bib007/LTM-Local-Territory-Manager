@@ -761,6 +761,23 @@ else:
                sum(bool(row.get("returned")) for row in paper)==1,"f32-desktop-paper-pair")
         print(json.dumps({"publisher":person[0],"paper":sorted(paper,key=lambda row:row["id"])}))
         raise SystemExit(0)
+    if action in ("seed-transfer-history","read-transfer-history"):
+        state=call("/api/state")
+        matching=[c for c in state["cards"] if c.get("number")=="TEST-F71-PAPER-HISTORY"]
+        if action=="seed-transfer-history":
+            expect(not matching,"transfer-history-fresh")
+            card=change("card.save",{"number":"TEST-F71-PAPER-HISTORY","name":"Fictional closed history"})["id"]
+            today=state["today"]
+            loan=change("loan.issue",{"card_id":card,"publisher_id":packet["publisher"],"date":today,"initial":True})
+            change("loan.finish",{"id":loan["id"],"date":today,"complete":True})
+            print(json.dumps({"f71_closed_history_seeded":True}))
+        else:
+            expect(len(matching)==1,"transfer-history-one-card")
+            loans=[row for row in state["loans"] if row["card_id"]==matching[0]["id"]
+                   and row["publisher_id"]==packet["publisher"]]
+            expect(len(loans)==1 and bool(loans[0].get("returned")),"transfer-history-exactly-one-closed-loan")
+            print(json.dumps({"f71_closed_loan":loans[0]},sort_keys=True))
+        raise SystemExit(0)
     if action=="preview-transfer-target":
         selection=call("/api/portal/publisher-preview",{"publisher_id":packet["publisher"]})
         expect(selection.get("group")=="TEST-NORD" and selection.get("access_stage")=="enabled",
@@ -1375,7 +1392,10 @@ def run_installed_journey(transport, context, staff_context, *, foreign_context=
     def operator(action,publisher,**fields):
         allowed = ("statistics-review","statistics","group","proposal-review","invite",
                    "invite-foreign-shared","ib-review","reset-paper-snapshot")
-        if action not in allowed and not (transfer_context is not None and action=="prepare-transfer-target"):
+        supplemental = (("seed-transfer-history","read-transfer-history")
+                        if os.environ.get("LTM_CI_F71_CLOSED_HISTORY")=="1" else ())
+        if action not in allowed and not (transfer_context is not None
+                and action in ("prepare-transfer-target",*supplemental)):
             raise ValueError("Unexpected normal Desktop browser operation")
         transport.checkpoint = "normal-operator-" + action
         packet=dict(action=action,administrator=administrator,publisher=publisher,**fields)
@@ -1657,6 +1677,9 @@ def run_installed_journey(transport, context, staff_context, *, foreign_context=
             if operator("prepare-transfer-target",chosen["publisher"])!={"status":"fictional_target_membership_ready"}:
                 raise ValueError("The distinct fictional target did not get its normal membership")
             invitation()  # Consume only the unused fictional target anchor handoff.
+        closed_history=transfer_context is not None and os.environ.get("LTM_CI_F71_CLOSED_HISTORY")=="1"
+        if closed_history and operator("seed-transfer-history",chosen["publisher"])!={"f71_closed_history_seeded":True}:
+            raise ValueError("The closed paper history was not created")
         operator("invite",chosen["publisher"])
         handoff=invitation()
 
@@ -1681,8 +1704,9 @@ def run_installed_journey(transport, context, staff_context, *, foreign_context=
             revoke_access=revoke_access if reviewed is None else None, group_action=group_action,
             reviewed_transfer=reviewed,replacement_context=transfer_context,
             take_reviewed_handoff=take_reviewed_handoff if reviewed is not None else None,
-            review_probe=transfer_context is not None and os.environ.get("LTM_CI_F71_REVIEW_PROBE")=="1")
-        if result == {"f71_owner_preview_only":True}:
+            review_probe=transfer_context is not None and os.environ.get("LTM_CI_F71_REVIEW_PROBE")=="1",
+            read_closed_history=(lambda:operator("read-transfer-history",chosen["publisher"])) if closed_history else None)
+        if closed_history or result == {"f71_owner_preview_only":True}:
             return result
 
 
@@ -1723,7 +1747,7 @@ def _safe_journey_checkpoint(checkpoint):
              "f71-desktop-reviewed-select-original","f71-desktop-reviewed-select-target"}
     operator = {"invite","issue","issue-shared","issue-catalog","issue-expansion",
                 "prepare-catalog-card","check-catalog-fences","check-expansion-fences","paper-offline",
-                "prepare-transfer-target"}
+                "prepare-transfer-target","seed-transfer-history","read-transfer-history"}
     exact.update("f71-desktop-reviewed-"+stage for stage in (
         "review_only","intent_recorded","intent_scope_exchanged","pilot_ib_admission_fenced",
         "old_card_admissions_fenced","portal_readiness_recorded","old_group_scope_retired","old_scope_quarantined",
@@ -1859,16 +1883,23 @@ def main():
         expected["f71_reviewed_transfer"]={"old_key_denied":True,"old_session_denied":True,"handoff_one_use":True,
             "no_early_login":True,"new_key_after_both_restarts":True,"same_desktop_publisher_target_group":True,
             "return_history_preserved":True}
+    closed_history=reviewed_transfer and os.environ.get("LTM_CI_F71_CLOSED_HISTORY")=="1"
+    if closed_history:
+        expected={"f71_reviewed_transfer":expected["f71_reviewed_transfer"],"closed_paper_history":True}
     if result != expected:
         raise RuntimeError("The installed normal journey did not complete")
     if reviewed_transfer:
         if re.fullmatch(r"[a-f0-9]{40}",revision) is None:
             raise RuntimeError("The installed transfer result has no exact candidate revision")
-        evidence={"schema":"ltm-f71-installed-reviewed-transfer-v1","fictional":True,"revision":revision,
-                  "verified":result["f71_reviewed_transfer"]}
+        schema=("ltm-f71-installed-reviewed-transfer-closed-paper-v1" if closed_history
+                else "ltm-f71-installed-reviewed-transfer-v1")
+        evidence={"schema":schema,"fictional":True,"revision":revision,"verified":result["f71_reviewed_transfer"]}
         path=folder/"f71-reviewed-transfer-result.json"
         with os.fdopen(os.open(path,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_NOFOLLOW,0o600),"w") as output:
             json.dump(evidence,output,sort_keys=True,separators=(",",":"))
+        if closed_history:
+            print("Installed F71 transfer verified the replacement after both restarts and preserved prior closed paper history.",flush=True)
+            return
         print("Installed F71 reviewed transfer verified the new key after both restarts and retained return history.",
               flush=True)
     if upgrade:
