@@ -29,6 +29,7 @@ class HAOSAccountRuntime:
         self._wake_scope=None
         self._wake_offer=None
         self._transfer_handoff_sink=None
+        self._transfer_mail_handoff=False
 
     def _invoke(self, operation, *args, **kwargs):
         require(self._slot.acquire(blocking=False))
@@ -289,16 +290,17 @@ class HAOSAccountRuntime:
 
     def _schedule_post_retirement(self,wake,current,desktop,deadline,*,stage):
         """One exact phase on the separately brokered, retired old generation."""
-        from .haos_account_version import (adopt_verified_group_retirement,stage_verified_group_target,
+        from .haos_account_version import (CommittedGroupRecoveryHandoff,adopt_verified_group_retirement,stage_verified_group_target,
                                            transfer_recovery_invitation,accept_pending_target_remap,read_committed_group_side_plan)
         from .haos_peer_transport import GroupRetirementQuery,ReviewedGroupWake,VerifiedGroupRetirement
         from .haos_version_gate import VersionPointer
 
-        require(type(wake) is ReviewedGroupWake and stage in ("adopt_retirement","prepare_target","issue_handoff","key_offer","key_ack","side_plan")
+        require(type(wake) is ReviewedGroupWake and stage in ("adopt_retirement","prepare_target","issue_handoff","issue_mail_handoff","key_offer","key_ack","side_plan")
                 and self._login._transfer_browser is True and self._scope_broker is not None
                 and not self._closed and self.pointer()==current and monotonic()<deadline
                 and type(desktop) is VersionPointer and desktop.role=="desktop"
-                and (stage!="issue_handoff" or callable(self._transfer_handoff_sink)))
+                and (stage!="issue_handoff" or callable(self._transfer_handoff_sink))
+                and (stage!="issue_mail_handoff" or self._transfer_mail_handoff is True))
         wake.body()
         query=GroupRetirementQuery(wake.query,with_reviewed_target=stage!="adopt_retirement",with_pending_remap=stage in ("key_ack","side_plan"))
 
@@ -322,9 +324,12 @@ class HAOSAccountRuntime:
                 return self._invoke(accept_pending_target_remap,self._login._account_store,self._login._gate,**kwargs)
             if stage=="side_plan":
                 return self._invoke(read_committed_group_side_plan,self._login._account_store,self._login._gate,**kwargs)
-            code=self._invoke(transfer_recovery_invitation,self._login._account_store,self._login._gate,**kwargs)
-            require(type(code) is str and monotonic()<deadline)
-            self._transfer_handoff_sink(wake.account,code)
+            handoff=self._invoke(transfer_recovery_invitation,self._login._account_store,self._login._gate,
+                                 _include_expiry=True,**kwargs)
+            require(type(handoff) is CommittedGroupRecoveryHandoff and monotonic()<deadline)
+            if stage=="issue_mail_handoff":
+                return handoff
+            self._transfer_handoff_sink(wake.account,handoff.code)
             return {"status":"reviewed_transfer_handoff_issued"}
 
         with self._wake_lock:
@@ -366,7 +371,10 @@ class HAOSAccountRuntime:
         return staged
 
     def _post_retirement_receipt(self,task,current,deadline):
-        from .haos_peer_transport import GroupRetirementQuery
+        from .haos_account_version import CommittedGroupRecoveryHandoff
+        from .haos_browser_login import _account_start_link
+        from .haos_peer_transport import GroupRetirementQuery, _GROUP_POST_STATUS, _reviewed_group_mail_handoff
+        from time import time
 
         with self._wake_lock:
             require(self._wake_scope is not None and self._wake_scope[1]==current
@@ -377,10 +385,11 @@ class HAOSAccountRuntime:
             work=self._wake_job
         require(monotonic()<deadline)
         receipt=work.result(timeout=max(0,deadline-monotonic()))
-        expected_status={"adopt_retirement":"old_scope_quarantined","prepare_target":"target_recovery_prepared",
-                          "issue_handoff":"reviewed_transfer_handoff_issued","key_offer":"reviewed_staged_key_transferred",
-                          "key_ack":"pending_remap_confirmed"}[stage]
-        require(type(receipt) is dict and receipt=={"status":expected_status})
+        expected_status=_GROUP_POST_STATUS[stage]
+        if stage=="issue_mail_handoff":
+            require(self._transfer_mail_handoff is True and type(receipt) is CommittedGroupRecoveryHandoff)
+        else:
+            require(type(receipt) is dict and receipt=={"status":expected_status})
         after=self.pointer()
         if stage=="key_offer":
             require(after==current)
@@ -388,7 +397,20 @@ class HAOSAccountRuntime:
             require(after==current or after.revision==current.revision+1)
         else:
             require(after.revision==current.revision+1)
-        return {"status":expected_status,"portal":after.request_value()}
+        result={"status":expected_status,"portal":after.request_value()}
+        if stage=="issue_mail_handoff":
+            # Claim the secret once before handing it to the authorized peer's
+            # original scope stream, even if the network subsequently fails.
+            with self._wake_lock:
+                require(self._wake_job is work and self._wake_scope==(wake,current,stage))
+                self._wake_job=None
+                self._wake_scope=None
+            require(monotonic()<deadline and self.pointer()==after)
+            frame={"move":wake.body(),"link":_account_start_link(self,wake.account),
+                   "code":receipt.code,"expires_at":receipt.expires_at}
+            _reviewed_group_mail_handoff(frame,wake=wake,now=time())
+            result["private_handoff"]=frame
+        return result
 
     def adopt_staged_group_retirement(self, account_id, *, query, deadline):
         """Private owner worker; does not create credentials or grant target access."""
@@ -558,7 +580,8 @@ class HAOSAccountRuntime:
 def open_haos_account_runtime(store, gate, *, read_desktop, verify_desktop_decision,
                               freshness_for,on_committed=None,clock=None,scope_broker=None,fictional_session=False,
                               issuance_scope_only=False,_card_lease=None,_card_actions=False,reviewed_read_lease=None,
-                              open_directory=None, reviewed_ib_providers=None, directory_statistics=False,_reviewed_transfer_browser=False,_transfer_handoff_sink=None):
+                              open_directory=None, reviewed_ib_providers=None, directory_statistics=False,_reviewed_transfer_browser=False,_transfer_handoff_sink=None,
+                              _transfer_mail_handoff=False):
     """Keep TEMP sessions and durable account writes on the same owned connection.
 
     Missing authority is not replaced with the enrollment message, the TLS
@@ -567,6 +590,8 @@ def open_haos_account_runtime(store, gate, *, read_desktop, verify_desktop_decis
     """
     require(callable(on_committed) or (on_committed is None and scope_broker is not None))
     require(_transfer_handoff_sink is None or (_reviewed_transfer_browser is True and callable(_transfer_handoff_sink)))
+    require(type(_transfer_mail_handoff) is bool and (not _transfer_mail_handoff
+            or (_reviewed_transfer_browser is True and _transfer_handoff_sink is None)))
     stack = ExitStack()
     with ThreadPoolExecutor(max_workers=1, thread_name_prefix="ltm-haos-accounts") as executor:
         def start():
@@ -589,6 +614,7 @@ def open_haos_account_runtime(store, gate, *, read_desktop, verify_desktop_decis
                 issuance_scope_only=issuance_scope_only, _allow_fictional_staff=reviewed_read_lease is not None)
             owner=HAOSAccountRuntime(executor,login,receiver,scope_broker)
             owner._transfer_handoff_sink=_transfer_handoff_sink
+            owner._transfer_mail_handoff=_transfer_mail_handoff
             return owner
 
         runtime = None

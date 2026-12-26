@@ -1,5 +1,6 @@
 """Role-owned Portal account commit coordination at the HAOS data boundary."""
 from contextlib import nullcontext
+from dataclasses import dataclass
 import hmac
 import json
 
@@ -274,9 +275,16 @@ def _registration_context(evidence):
         "contract_version")})
 
 
+@dataclass(frozen=True, repr=False)
+class CommittedGroupRecoveryHandoff:
+    """In-memory result for the trusted owner after an exact guarded commit."""
+    code: str
+    expires_at: int
+
+
 def transfer_recovery_invitation(store, gate, *, witnessed, read_desktop, deadline, redemption=None,
-                                 clock=None, _owned_db=None, _browser_db=None):
-    """Private, no-mail C13 issue or redemption. No browser session is created."""
+                                 clock=None, _owned_db=None, _browser_db=None, _include_expiry=False):
+    """Private C13 issuance or redemption; the browser never receives an issued code."""
     from datetime import datetime, timezone
     from . import content_profile as p
     from .account_administration import AccountAdministration
@@ -287,7 +295,8 @@ def transfer_recovery_invitation(store, gate, *, witnessed, read_desktop, deadli
     from .session_security import Context
 
     require(not isolated_owned_login_image() and type(witnessed) is VerifiedGroupRetirement and callable(read_desktop)
-            and (redemption is None or type(redemption) is tuple and len(redemption)==2))
+            and type(_include_expiry) is bool
+            and (redemption is None or (not _include_expiry and type(redemption) is tuple and len(redemption)==2)))
     scope,query,target=_check_transfer_recovery_scope(store,witnessed,read_desktop)
     clock=clock or (lambda:datetime.now(timezone.utc))
     issued=int(clock().timestamp())
@@ -351,6 +360,8 @@ def transfer_recovery_invitation(store, gate, *, witnessed, read_desktop, deadli
                 db.execute(_GROUP_RECOVERY_TICKET)
             db.execute("INSERT INTO haos_group_recovery_ticket VALUES (?,?,?,?,?,?,'issued')",
                 (scope.account_id,target,scope.revision,decision.sequence,decision.issued,decision.expires))
+            if _include_expiry:
+                return CommittedGroupRecoveryHandoff(token,decision.expires)
             return token
         ctx,evidence=redemption
         charge_invitation(db,p.loads(evidence.body),evidence.request_hash,issued)

@@ -45,13 +45,16 @@ GROUP_INTENT_WAKE_REQUEST = b"PUT /internal/move-intent-v1 HTTP/1.0\r\n\r\n"
 GROUP_RETIRE_ADOPT = b"PUT /internal/move-adopt--v1 HTTP/1.0\r\n\r\n"
 GROUP_TARGET_PREPARE = b"PUT /internal/move-ready--v1 HTTP/1.0\r\n\r\n"
 GROUP_TARGET_HANDOFF = b"PUT /internal/move-ticket-v1 HTTP/1.0\r\n\r\n"
+GROUP_TARGET_MAIL = b"PUT /internal/move-mail---v1 HTTP/1.0\r\n\r\n"
 GROUP_KEY_OFFER = b"PUT /internal/move-keyoff-v1 HTTP/1.0\r\n\r\n"
 GROUP_KEY_ACK = b"PUT /internal/move-keyack-v1 HTTP/1.0\r\n\r\n"
 GROUP_RETIRED_SCOPE = b"GET /internal/move-retsco-v1 HTTP/1.0\r\n\r\n"
 _GROUP_POST_RETIRE = {GROUP_RETIRE_ADOPT:"adopt_retirement",GROUP_TARGET_PREPARE:"prepare_target",
-                      GROUP_TARGET_HANDOFF:"issue_handoff",GROUP_KEY_OFFER:"key_offer",GROUP_KEY_ACK:"key_ack"}
+                      GROUP_TARGET_HANDOFF:"issue_handoff",GROUP_TARGET_MAIL:"issue_mail_handoff",
+                      GROUP_KEY_OFFER:"key_offer",GROUP_KEY_ACK:"key_ack"}
 _GROUP_POST_STATUS = {"adopt_retirement":"old_scope_quarantined","prepare_target":"target_recovery_prepared",
-                      "issue_handoff":"reviewed_transfer_handoff_issued","key_offer":"reviewed_staged_key_transferred",
+                      "issue_handoff":"reviewed_transfer_handoff_issued",
+                      "issue_mail_handoff":"reviewed_transfer_mail_handoff_issued","key_offer":"reviewed_staged_key_transferred",
                       "key_ack":"pending_remap_confirmed"}
 _GROUP_POST_OPCODE = {stage:opcode for opcode,stage in _GROUP_POST_RETIRE.items()}
 ACCOUNT_ACTIVITY_REQUEST = b"GET /internal/account-meta-1 HTTP/1.0\r\n\r\n"
@@ -446,6 +449,24 @@ class ReviewedGroupWake:
         value=cls(body["account"],GroupIntentQuery(**body["intent"]),body["intent_revision"])
         require(value.body()==body)
         return value
+
+
+def _reviewed_group_mail_handoff(frame, *, wake, now):
+    """Validate the bounded secret subframe from the original authenticated peer.
+
+    Do not log, persist, or return this frame to the HTTP caller. Pair / owner
+    checks and durable pointer validation are the caller's responsibility.
+    """
+    from .haos_invite_mail import HEX, invitation_link
+
+    require(type(wake) is ReviewedGroupWake and type(frame) is dict
+            and frame.keys()=={"move","link","code","expires_at"}
+            and ReviewedGroupWake.parse(frame["move"])==wake
+            and type(frame["code"]) is str and HEX.fullmatch(frame["code"]) is not None
+            and type(frame["expires_at"]) is int and now < frame["expires_at"] <= now+60)
+    invite = invitation_link(frame["link"],wake.account)
+    require(frame["code"] not in invite)
+    return {key:frame[key] for key in ("link","code","expires_at")}
 
 
 def _answer_desktop_scope(link, *, authorize, journal, store, binding, gate, current, portal, deadline, expected_wake=None, expected_retirement=None, expected_target=None):
@@ -1178,7 +1199,10 @@ def _desktop_exchange(*, verify_version=False, read_pointer=False, export=None, 
                         VersionPointer("portal",**fence_receipt["directory_pointer"]).request_value()
                     if kind == GROUP_RETIRED_SCOPE:
                         post_receipt=_read_scope_frame(link,deadline)
-                        require(post_receipt.keys()=={"status","portal"} and post_receipt["status"]==_GROUP_POST_STATUS[_post_retirement]
+                        expected_fields = {"status","portal"}
+                        if _post_retirement=="issue_mail_handoff":
+                            expected_fields.add("private_handoff")
+                        require(post_receipt.keys()==expected_fields and post_receipt["status"]==_GROUP_POST_STATUS[_post_retirement]
                                 and type(post_receipt["portal"]) is dict and post_receipt["portal"].keys()=={"revision","digest"})
                         after=VersionPointer("portal",**post_receipt["portal"])
                         if _post_retirement=="key_offer":
@@ -1188,6 +1212,11 @@ def _desktop_exchange(*, verify_version=False, read_pointer=False, export=None, 
                         else:
                             require(after.revision==peer_pointer.revision+1)
                         gate.verify_current(lambda:(journal.pointer(),after),deadline=deadline)
+                        if _post_retirement=="issue_mail_handoff":
+                            require(expected_wake is not None and journal.pointer()==current)
+                            registry.authorize_transport(link,credential)
+                            post_receipt["private_handoff"]=_reviewed_group_mail_handoff(
+                                post_receipt["private_handoff"],wake=expected_wake[0],now=time())
                     response = _read(link, len(expected_response), deadline)
                     if kind in _ENROLL:
                         check_frame = ENROLLMENT_CHECK + d.sequence.to_bytes(8, "big")

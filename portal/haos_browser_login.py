@@ -99,8 +99,12 @@ def publisher_start_link(login, invitation):
     """Private invitation handoff. The one-time code is never put in the URL."""
     if type(invitation) is not PublisherInvitation or invitation.origin != BETA_ORIGIN:
         raise ValueError("A local Beta invitation is required")
-    id_ = uuid(invitation.account_id)
-    return BETA_ORIGIN + "/#" + urlencode({"account": id_, "device-key": digest(_descriptor(login))})
+    return _account_start_link(login, invitation.account_id)
+
+
+def _account_start_link(login, account):
+    """The fragment carries the verified device fingerprint, never a recovery code."""
+    return BETA_ORIGIN + "/#" + urlencode({"account": uuid(account), "device-key": digest(_descriptor(login))})
 
 
 def create_haos_browser_login(login, *, bundle):

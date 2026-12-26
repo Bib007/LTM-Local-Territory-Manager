@@ -819,3 +819,18 @@ class ReviewedGroupMailConfirmationTests(unittest.TestCase):
             fields[position] = value
             with self.subTest(position=position),self.assertRaises(PermissionError):
                 self.permits.prepare(*fields)
+
+    def test_group_mail_handoff_is_bound_to_exact_move_time_and_descriptor_link(self):
+        from portal.haos_peer_transport import _reviewed_group_mail_handoff
+
+        link = f"{BETA_ORIGIN}/#account={self.wake.account}&device-key=" + "a"*64
+        frame = {"move":self.wake.body(),"link":link,"code":"b"*64,"expires_at":155}
+        checked = _reviewed_group_mail_handoff(frame,wake=self.wake,now=100)
+        self.assertEqual(checked,{"link":link,"code":"b"*64,"expires_at":155})
+        for altered in (
+            dict(frame,move=replace(self.wake,intent_revision=3).body()),
+            dict(frame,move=replace(self.wake,query=replace(self.wake.query,target_group="TEST-VEST")).body()),
+            dict(frame,code="a"*64),dict(frame,expires_at=100),dict(frame,expires_at=161),
+            dict(frame,link=link.replace(self.wake.account,str(uuid4()))),dict(frame,recipient=self.recipient)):
+            with self.assertRaises(PermissionError):
+                _reviewed_group_mail_handoff(altered,wake=self.wake,now=100)

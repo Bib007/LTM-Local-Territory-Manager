@@ -59,6 +59,10 @@ def digest(value):
     return hashlib.sha256(_pack(value)).hexdigest()
 
 
+_GROUP_DRAIN_TESTS = frozenset(("test_d66_targeted_desktop_joint_group_drain_current_role_journals",
+                                "test_d66_targeted_desktop_group_transfer_code_from_reviewed_capture_mail"))
+
+
 class DurableAssignmentTests(d19.DesktopBindingTests):
     def setUp(self):
         lifecycle = self._testMethodName.startswith(("test_d24_", "test_d66_"))
@@ -93,7 +97,7 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
             db.execute("BEGIN IMMEDIATE")
             admin = AccountAdministration(db,verify_desktop=lambda c,i,e: (
                 (i,e) == (self.binding.portal_id,self.binding.epoch_id) and (c.account_id,c.publisher_id) in self.accounts))
-            if self._testMethodName == "test_d66_targeted_desktop_joint_group_drain_current_role_journals":
+            if self._testMethodName in _GROUP_DRAIN_TESTS:
                 self.transfer_target_group_id=uid()
                 db.execute("INSERT INTO groups VALUES (?,?)",(self.transfer_target_group_id,"TEST-SYD"))
             for account,publisher in self.accounts:
@@ -126,7 +130,7 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
                     publisher_ids[person_id] = publisher["publisher_id"]
                     if "group_role" in values:
                         directory_accounts[person_id] = (publisher["publisher_id"],self.accounts[1][0])
-            if self._testMethodName == "test_d66_targeted_desktop_joint_group_drain_current_role_journals":
+            if self._testMethodName in _GROUP_DRAIN_TESTS:
                 with closing(sqlite3.connect(self.path)) as db:
                     old,=db.execute("SELECT group_id FROM publishers WHERE publisher_id=?",(self.accounts[0][1],)).fetchone()
                 directory_groups = [(old,"TEST-NORD",120),(self.transfer_target_group_id,"TEST-SYD",120)]
@@ -355,6 +359,13 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
 
     @unittest.skipUnless(os.environ.get("LTM_G41_WORKERD")=="1","requires independent workerd witness")
     def test_d66_targeted_desktop_joint_group_drain_current_role_journals(self):
+        self._d66_group_drain_case(mail=False)
+
+    @unittest.skipUnless(os.environ.get("LTM_G41_WORKERD")=="1","requires independent workerd witness")
+    def test_d66_targeted_desktop_group_transfer_code_from_reviewed_capture_mail(self):
+        self._d66_group_drain_case(mail=True)
+
+    def _d66_group_drain_case(self, *, mail):
         """Exact local integrated test; not a mounted Supervisor or release run."""
         from socket import socketpair
         from time import monotonic
@@ -695,14 +706,15 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         with self.assertRaises((AccessDenied, OSError)):
             paired(GroupRetirementQuery(wrong.query))
         portal_gate=gate("portal","account")
-        def run_post(stage, *, handoff_sink=None):
+        def run_post(stage, *, handoff_sink=None, mail_enabled=False):
             broker=HAOSAccessScopeBroker()
             current=portal_account_pointer(paccount)
             deadline=until()
             try:
                 with open_haos_account_runtime(paccount,portal_gate,read_desktop=journal.pointer,
                     verify_desktop_decision=lambda *_:False,freshness_for=lambda *_:None,scope_broker=broker,
-                    _reviewed_transfer_browser=True,_transfer_handoff_sink=handoff_sink) as owner:
+                    _reviewed_transfer_browser=True,_transfer_handoff_sink=handoff_sink,
+                    _transfer_mail_handoff=mail_enabled) as owner:
                     with socket() as listener:
                         listener.bind(("127.0.0.1",0));listener.listen(1)
                         with create_connection(listener.getsockname()) as client,listener.accept()[0] as receiver:
@@ -723,6 +735,9 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
                             if stage=="side_plan":
                                 return owner._wake_job.result(timeout=4)
                             result=owner._post_retirement_receipt(task,current,deadline)
+                            if mail_enabled:
+                                with self.assertRaises(AccessDenied):
+                                    owner._post_retirement_receipt(task,current,deadline)
                             _send_scope_frame(portal,result,deadline)
                             readback=_read_scope_frame(desktop,deadline)
                             if stage=="key_offer":
@@ -899,12 +914,45 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
             finally:
                 broker.close()
 
-        handoffs=[]
-        result=run_post("issue_handoff",handoff_sink=lambda account,code:handoffs.append((account,code)))
-        self.assertEqual(result["status"],"reviewed_transfer_handoff_issued")
-        (recipient,recovery),=handoffs
-        self.assertEqual(recipient,account)
-        self.assertEqual(result.keys(),{"status","portal"})
+        if mail:
+            from re import search
+            from time import time
+            from portal.haos_peer_transport import _reviewed_group_mail_handoff, REQUEST, GROUP_TARGET_MAIL
+            from portal.haos_invite_mail import BetaInviteMail
+            from haos_publisher_selection import ReviewedGroupMailConfirmation
+            from test_haos_invite_mail import Connection,KEY,RECIPIENT
+
+            self.assertEqual(len(GROUP_TARGET_MAIL),len(REQUEST))
+            with self.assertRaises(AccessDenied):
+                run_post("issue_mail_handoff")
+            conn=Connection()
+            with tempfile.TemporaryDirectory() as capture:
+                mailer=BetaInviteMail(Path(capture)/"group-mail",recipients=(RECIPIENT,),key=KEY,connect=lambda _:conn)
+                selection=select_publisher(ordinary,admins,token,journal.settings,{"publisher_id":local})
+                permits=ReviewedGroupMailConfirmation()
+                confirmation=permits.prepare(token,selection,wake,mailer,RECIPIENT)["confirmation"]
+                self.assertEqual(permits.consume(token,selection,wake,mailer,RECIPIENT,confirmation),RECIPIENT)
+                result=run_post("issue_mail_handoff",mail_enabled=True)
+                self.assertEqual(result["status"],"reviewed_transfer_mail_handoff_issued")
+                self.assertEqual(result.keys(),{"status","portal","private_handoff"})
+                handoff=_reviewed_group_mail_handoff(result["private_handoff"],wake=wake,now=time())
+                self.assertEqual(mailer.send(handoff,account,RECIPIENT,group_transfer=True),"mail_accepted")
+                self.assertEqual(mailer.send(handoff,account,RECIPIENT,group_transfer=True),"mail_not_sent")
+                message,=conn.posts
+                self.assertEqual(message["to"],[{"email":RECIPIENT}])
+                self.assertIn("Engangskode til gruppeflytning",message["textContent"])
+                match=search(r"Kopiér din engangskode: ([a-f0-9]{64})",message["textContent"])
+                self.assertIsNotNone(match)
+                recovery=match[1]
+                self.assertIn(handoff["link"],message["textContent"])
+                self.assertNotIn(recovery,handoff["link"])
+        else:
+            handoffs=[]
+            result=run_post("issue_handoff",handoff_sink=lambda account,code:handoffs.append((account,code)))
+            self.assertEqual(result["status"],"reviewed_transfer_handoff_issued")
+            (recipient,recovery),=handoffs
+            self.assertEqual(recipient,account)
+            self.assertEqual(result.keys(),{"status","portal"})
         fresh=transfer_proof()
         with self.assertRaises(AccessDenied):
             owner_recovery(fresh)
