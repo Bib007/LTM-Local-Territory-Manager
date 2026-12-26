@@ -1003,6 +1003,13 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
               + " forwarded-" + str(login_probe["forwarded"]).lower()
               + " state-" + login_probe["state"] + ".", flush=True)
 
+    # Reviewed owner steps can run two sequential paired exchanges, each
+    # already bounded by the application's own six-second deadline. Keep
+    # the test relay alive long enough to observe its real outcome once.
+    owner_fetch = FETCH.replace("8788, timeout=5", "8788, timeout=17", 1)
+    if owner_fetch == FETCH:
+        raise ValueError("Expected the bounded Desktop browser relay")
+
     def relay(route):
         request = route.request
         url = urlsplit(request.url)
@@ -1014,11 +1021,15 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
             path += "?" + url.query
         raw = base64.b64encode(request.post_data_buffer or b"").decode()
         packet = json.dumps([request.method,path,list(request.all_headers().items()),raw]).encode()
+        owner_step = request.method == "POST" and path == "/api/portal/publisher-group-intent"
         try:
-            result = transport.command(DESK,"python3","-c",FETCH,data=packet,timeout=12)
+            result = transport.command(DESK,"python3","-c",owner_fetch if owner_step else FETCH,
+                                       data=packet,timeout=22 if owner_step else 12)
             status, headers, body = json.loads(result.stdout)
             decoded = base64.b64decode(body,validate=True)
         except Exception:
+            if owner_step:
+                print("F71 Desktop owner relay could not read the app response.",flush=True)
             if login_probe is not None and path == "/api/login" and request.method == "POST":
                 login_probe["http"] = "relay-error"
             raise
@@ -1233,8 +1244,11 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
             button=page.locator(selector)
             for attempt in range(6):
                 expect(button).to_be_visible(timeout=16000)
-                with response("/api/portal/publisher-group-intent") as reply:
+                phase("reviewed-"+status+"-await-http")
+                with page.expect_response(lambda item: item.url == ORIGIN + "/api/portal/publisher-group-intent"
+                                          and item.request.method == "POST",timeout=25500) as reply:
                     button.click()
+                phase("reviewed-"+status+"-validate-http")
                 body=decode_object(reply.value.body())
                 blocked=(reply.value.status==400 and body=={"error":"En forbindelsestest kører allerede."})
                 if reply.value.status==200 and body.get("status")==status:
