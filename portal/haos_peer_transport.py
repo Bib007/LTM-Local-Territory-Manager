@@ -743,7 +743,8 @@ class _TransportHandler(socketserver.BaseRequestHandler):
 
                 result = controller(body,recheck) if origin_mode else controller(body,recheck,current,deadline)
                 require(checks == 1)
-                _send_scope_frame(link,result,deadline)
+                shared_review = not origin_mode and body.get("proposal",{}).get("kind")=="haos-desktop-shared-catalog-review-v1"
+                _send_scope_frame(link,result,deadline,maximum=4096 if shared_review else _SCOPE_LIMIT)
                 return
             if request == ACCOUNT_ACTIVITY_REQUEST:
                 from .access_policy import GROUP_ROLES
@@ -1114,12 +1115,16 @@ def _desktop_exchange(*, verify_version=False, read_pointer=False, export=None, 
                         registry.authorize_transport(link,credential)
                         require(journal.pointer() == current and check() is True and monotonic() < deadline)
                         link.sendall(b"\x01")
-                        result = _read_scope_frame(link,deadline)
+                        shared_review = not origin_mode and body.get("proposal",{}).get("kind")=="haos-desktop-shared-catalog-review-v1"
+                        result = _read_scope_frame(link,deadline,maximum=4096 if shared_review else _SCOPE_LIMIT)
                         registry.authorize_transport(link,credential)
                         if not origin_mode:
                             from hashlib import sha256
 
-                            require(result.keys()=={"status","proposal_sha256"} and result["status"]=="recorded"
+                            keys = {"status","proposal_sha256"}
+                            if body["proposal"].get("kind")=="haos-desktop-shared-catalog-review-v1":
+                                keys.update(("shared_review_receipt","portal_admin_public"))
+                            require(result.keys()==keys and result["status"]=="recorded"
                                     and result["proposal_sha256"]==sha256(_pack_catalog_owner_proposal(body)).hexdigest())
                             return result
                         from .haos_origin_policy import MODES, _MAX_GENERATION

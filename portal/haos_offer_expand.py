@@ -204,12 +204,51 @@ def checked_isolated_loan_prefix(events, *, card_key, account_id, publisher_id=N
     return claim
 
 
+@dataclass(frozen=True, repr=False)
+class SharedCatalogWinner:
+    """Exact witnessed audience and current winning actor, separate from issuer."""
+    group_id: str
+    card_id: str
+    generation: int
+    account_id: str
+    publisher_id: str
+    live_account_revision: int
+    witnessed_authorization_revision: int
+    loan_id: str
+
+
+def bind_shared_catalog_winner(events, *, audience, card_pair, actual_scope, reviewed_group, actor_event):
+    """Bind the signed D23 event prefix to the independently current recipient.
+
+    This validates evidence; it does not extend membership or choose a recipient.
+    The caller must have authenticated the audience/actor event against D21 and
+    the resulting loan against the current C64 transaction.
+    """
+    from .haos_shared_reservation import SharedReservationBinding
+
+    require(type(audience) is SharedReservationBinding and audience.group_id==uuid(reviewed_group))
+    audience.match_live_group(actual_scope,card_pair=card_pair)
+    member = actor_event["payload"]
+    require(actor_event["event_type"]=="authorization.snapshot" and member["enabled"] is True
+            and member["role"]=="publisher"
+            and (member["account_id"],member["publisher_id"],member["group_id"])
+                ==(actual_scope.account_id,actual_scope.publisher_id,actual_scope.group_id)
+            and type(member["auth_revision"]) is int and member["auth_revision"]>0)
+    # V1 account review and V2 authorization events have separate revisions.
+    # Callers validate each against its own current role-owned journal.
+    claim = checked_isolated_loan_prefix(events,card_key=(audience.card_id,audience.generation),
+                                       account_id=actual_scope.account_id,publisher_id=actual_scope.publisher_id)
+    return SharedCatalogWinner(audience.group_id,audience.card_id,audience.generation,
+                              actual_scope.account_id,actual_scope.publisher_id,actual_scope.revision,
+                              member["auth_revision"],uuid(claim["loan_id"]))
+
+
 V3_CATALOG_ISSUE = b"LTM-CARD-CATISS---3"
 V3_CATALOG_PROBE = b"LTM-CARD-CATPROB--3"
 
 
 def receive_isolated_catalog_issue(link, *, scope_for, registry, binding, credential_id, tls,
-                                   witness_key, authorize, deadline, opt_in, probe=False, _owned_review=None):
+                                   witness_key, authorize, deadline, opt_in, probe=False, _owned_review=None, _shared_review=None):
     """One private V3 issue: ACK8 comparison, exact preissue, then one 9–11."""
     import json
     from time import monotonic
@@ -225,7 +264,8 @@ def receive_isolated_catalog_issue(link, *, scope_for, registry, binding, creden
     from .haos_shared_reservation import decode_shared_reservation
     from scripts.ltm2_fictional_pair_marker import _pointer, negotiate_isolated_catalog_v3_predecessor
 
-    require(opt_in==_OPT and type(probe) is bool and authorize()==binding and monotonic()<deadline)
+    require(opt_in==_OPT and type(probe) is bool and authorize()==binding and monotonic()<deadline
+            and (_shared_review is None or _owned_review is None and not probe))
     account = uuid(_frame(link,b"U",36,deadline).decode("ascii"))
     scope = scope_for(account,deadline=deadline)
     first = scope()
@@ -247,11 +287,23 @@ def receive_isolated_catalog_issue(link, *, scope_for, registry, binding, creden
         proposal = _frame(link,b"C",4096,deadline)
         _check_owned_issue_proposal(proposal,receipt_body=_owned_review,binding=binding,
                                    pair=initial._pair,actor=first)
+    shared_digest = None
+    if _shared_review is not None:
+        draft,members,shared_digest = _shared_review
+        require(_frame(link,b"C",4096,deadline)==_pack(draft)
+                and _shared_group_review_members(draft)==members
+                and draft["binding"]==vars(binding)
+                and (draft["desktop_ack8"],draft["portal_ack8"])==(initial._pair["desktop"],initial._pair["portal"])
+                and (first.account_id,first.publisher_id,first.revision) in members
+                and first.group_id==draft["group_id"])
     prepared = _frame(link,b"D",3072,deadline)
     old = tuple(_frame(link,b"T",MAX_SYNC,deadline) for _ in range(2))
     pending = decode_shared_reservation(_frame(link,b"G",4096,deadline))
     if _owned_review is not None:
         require((pending.card_id,pending.handover_id)==owned_catalog_offer_ids(_owned_review["desktop_proposal_sha256"])
+                and pending.group_id==first.group_id)
+    if shared_digest is not None:
+        require((pending.card_id,pending.handover_id)==owned_catalog_offer_ids(shared_digest)
                 and pending.group_id==first.group_id)
     approval_raw = _frame(link,b"A",MAX_SYNC,deadline)
     approval = json.loads(approval_raw)
@@ -600,6 +652,8 @@ def _check_owned_issue_proposal(raw, *, receipt_body, binding, pair, actor):
 
 OWNED_CATALOG_ISSUE = b"LTM-CARD-OWNISS---1"
 OWNED_CATALOG_PREVIEW = b"LTM-CARD-OWNPRV---1"
+SHARED_CATALOG_ISSUE = b"LTM-CARD-SHAREISS-1"
+SHARED_CATALOG_PREVIEW = b"LTM-CARD-SHAREPRV-1"
 
 
 @dataclass(frozen=True, repr=False)
@@ -608,7 +662,7 @@ class ReviewedCatalogIssueListener:
     runtime: object
     registry: object
 
-    def serve(self, link, *, runtime, registry, binding, credential_id, tls, authorize, deadline, preview=False):
+    def serve(self, link, *, runtime, registry, binding, credential_id, tls, authorize, deadline, preview=False, shared=False):
         from .haos_account_runtime import HAOSAccountRuntime
         from .haos_card_startup import _current_portal_binding
         from .peer_tls import private_key_path
@@ -619,7 +673,11 @@ class ReviewedCatalogIssueListener:
                 and authorize()==binding)
         with open(private_key_path(registry.path.parent.parent/"card-startup-receipt.key"),"rb") as source:
             witness_key = source.read(33)
-        require(len(witness_key)==32 and type(preview) is bool)
+        require(len(witness_key)==32 and type(preview) is bool and type(shared) is bool)
+        if shared:
+            return serve_paired_shared_reviewed_issue(link,runtime=runtime,registry=registry,binding=binding,
+                credential_id=credential_id,tls=tls,witness_key=witness_key,authorize=authorize,
+                deadline=deadline,preview=preview)
         if preview:
             owner = current_paired_desktop_catalog_owner()
             require(type(owner) is SupervisorCatalogOwnerReview)
@@ -653,7 +711,202 @@ def serve_owned_reviewed_catalog_issue(link, *, runtime, owner_current, registry
         authorize=live_authorize,deadline=deadline,opt_in=_OPT,_owned_review=approved)
 
 
+def serve_paired_shared_reviewed_issue(link, *, runtime, registry, binding, credential_id,tls,
+                                       witness_key,authorize,deadline,preview=False):
+    """Separate strict shared review transport; preview never writes."""
+    from time import monotonic
+    from .account_administration import AccountAdministration
+    from .access_policy import emergency_stopped
+    from .haos_account_runtime import HAOSAccountRuntime
+    from .haos_card_delivery_transport import _frame
+    from .haos_card_journal import _negotiate_portal_card_journal
+    from .haos_card_startup import _read_shared_portal_catalog_review
+
+    require(type(runtime) is HAOSAccountRuntime and not runtime._login._fictional_session
+            and authorize()==binding)
+    receipt,_,draft,members,digest = _read_shared_portal_catalog_review(binding,credential_id)
+
+    def current_members():
+        db = runtime._login._db
+        require(not db.in_transaction and monotonic()<deadline)
+        db.execute("BEGIN")
+        try:
+            require(not emergency_stopped(db))
+            for account,publisher,revision in members:
+                actor = AccountAdministration(db).state(account)
+                require(actor is not None and actor.enabled is True and actor.local_deny is False
+                        and (actor.publisher_id,actor.group_id,actor.revision,actor.role)==
+                            (publisher,draft["group_id"],revision,"publisher"))
+        finally:
+            db.rollback()
+
+    def recheck():
+        require(authorize()==binding and monotonic()<deadline)
+        runtime._invoke(current_members)
+        return binding
+
+    recheck()
+    observed,_ = _negotiate_portal_card_journal(link,registry=registry,binding=binding,
+                              credential_id=credential_id,tls=tls,deadline=deadline)
+    require((draft["desktop_ack8"],draft["portal_ack8"])==(observed._pair["desktop"],observed._pair["portal"]))
+    _frame(link,b"H",8192,deadline,_pack_shared_review(receipt))
+    require(type(preview) is bool and recheck()==binding)
+    if preview:
+        return
+    return receive_isolated_catalog_issue(link,scope_for=lambda account,deadline:
+        runtime.normal_directory_subject(account,deadline=deadline,publisher_ib=True),
+        registry=registry,binding=binding,credential_id=credential_id,tls=tls,witness_key=witness_key,
+        authorize=recheck,deadline=deadline,opt_in=_OPT,_shared_review=(draft,members,digest))
+
+
+def _pack_shared_review(receipt):
+    from .card_assignments import _pack
+    return _pack(receipt)
+
+
 _PAIRED_CATALOG_OWNER_FILE = "catalog-paired-desktop-owner-v1.json"
+
+
+_SHARED_GROUP_REVIEW_FILE = "catalog-paired-shared-group-review-v1.json"
+
+
+def _shared_group_review_members(draft):
+    """Closed review-only schema; the private issuance schema cannot satisfy it."""
+    from .beta_data_version import _pointer
+
+    require(type(draft) is dict and set(draft)=={"kind","phase","card_id","group_id","workspace_revision",
+            "checked_members","binding","desktop_ack8","portal_ack8","portal_admin_sha256"}
+            and draft["kind"]=="haos-desktop-shared-catalog-review-v1" and draft["phase"]=="review-only"
+            and type(draft["checked_members"]) is list and len(draft["checked_members"])==2
+            and _pointer(draft["desktop_ack8"]) and _pointer(draft["portal_ack8"]))
+    group = uuid(draft["group_id"])
+    require(type(draft["card_id"]) is str and 0<len(draft["card_id"])<=64
+            and type(draft["workspace_revision"]) is str and 0<len(draft["workspace_revision"])<=64)
+    members = []
+    for row in draft["checked_members"]:
+        require(type(row) is dict and set(row)=={"candidate","approval_revision"}
+                and type(row["approval_revision"]) is int and row["approval_revision"]>0)
+        candidate = row["candidate"]
+        require(type(candidate) is dict and set(candidate)=={"card_id","group_id","workspace_revision",
+                "account_id","publisher_id"} and (candidate["card_id"],candidate["group_id"],
+                candidate["workspace_revision"])==(draft["card_id"],group,draft["workspace_revision"]))
+        members.append((uuid(candidate["account_id"]),uuid(candidate["publisher_id"]),row["approval_revision"]))
+    require(members[0][0]<members[1][0] and members[0][1]!=members[1][1])
+    return tuple(members)
+
+
+def verify_shared_group_review_receipt(receipt, *, portal_admin, binding):
+    """Read the separately signed, closed group review without granting access."""
+    import re
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    from .card_assignments import _pack
+
+    require(isinstance(portal_admin,Ed25519PublicKey) and type(receipt) is dict
+            and set(receipt)=={"body","signature"} and type(receipt["signature"]) is str
+            and re.fullmatch("[0-9a-f]{128}",receipt["signature"]) is not None)
+    body = receipt["body"]
+    require(type(body) is dict and set(body)=={"kind","role","phase","desktop_proposal_sha256","proposal"}
+            and (body["kind"],body["role"],body["phase"])==
+                ("haos-portal-shared-catalog-review-v1","portal","review-only"))
+    draft = body["proposal"]
+    members = _shared_group_review_members(draft)
+    digest = sha256(_pack(draft)).hexdigest()
+    require(draft["binding"]==vars(binding) and body["desktop_proposal_sha256"]==digest
+            and draft["portal_admin_sha256"]==sha256(portal_admin.public_bytes_raw()).hexdigest())
+    try:
+        portal_admin.verify(bytes.fromhex(receipt["signature"]),_pack(body))
+    except InvalidSignature:
+        require(False)
+    return draft,members,digest
+
+
+def check_shared_group_publication_scope(receipt, *, portal_admin, binding, audience, actual_scope):
+    """Bind an already witnessed exact group offer to one of its reviewed members.
+
+    Never infer that an otherwise valid private offer is shared, and never
+    take the recipient, group or card from a member's request payload.
+    Caller must independently witness the actual offer in the adopted journal.
+    """
+    from .haos_shared_reservation import SharedReservationBinding
+
+    draft,members,digest = verify_shared_group_review_receipt(receipt,portal_admin=portal_admin,binding=binding)
+    require(type(audience) is SharedReservationBinding and draft["group_id"]==audience.group_id
+            and (audience.card_id,audience.handover_id)==owned_catalog_offer_ids(digest))
+    audience.match_live_group(actual_scope,card_pair=binding)
+    require((actual_scope.account_id,actual_scope.publisher_id,actual_scope.revision) in members)
+    return audience
+
+
+def record_shared_group_review_from_paired_admin(runtime, *, draft, recheck, account_pointer, deadline):
+    """Adopt a distinct shared audience review. This cannot authorize issuance."""
+    from time import monotonic
+    from .account_administration import AccountAdministration
+    from .access_policy import emergency_stopped
+    from .card_assignments import _pack
+    from .haos_account_runtime import HAOSAccountRuntime
+    from .haos_account_version import _pointer as account_version
+    from .haos_card_journal import _open_portal_card_snapshot
+    from .haos_card_startup import _current_portal_binding,_open_portal_card_registry,_same_pair
+    from .haos_pair_setup import PORTAL,_save
+    from .haos_peer_registry import HAOSPortalPeerRegistry
+    from .haos_setup import _operator_key
+    from .storage import _private
+    from scripts.ltm2_fictional_pair_marker import _pointer
+
+    require(type(runtime) is HAOSAccountRuntime and not runtime._login._fictional_session and callable(recheck))
+    members = _shared_group_review_members(draft)
+    group = draft["group_id"]
+    peers = HAOSPortalPeerRegistry.from_owned_admin_key()
+    cards = _open_portal_card_registry(PORTAL)
+    v1,v2 = _current_portal_binding(peers),_current_portal_binding(cards)
+    _same_pair(v1[0],v2[0])
+    require(v1[1]!=v2[1] and draft["binding"]==vars(v2[0])
+            and sha256(peers.admin.public_bytes_raw()).hexdigest()==draft["portal_admin_sha256"])
+
+    def check_members():
+        db = runtime._login._db
+        require(not db.in_transaction and monotonic()<deadline)
+        db.execute("BEGIN")
+        try:
+            require(account_version(db)==account_pointer and not emergency_stopped(db))
+            for account,publisher,revision in members:
+                observed = AccountAdministration(db).state(account)
+                require(observed is not None and observed.enabled is True and observed.local_deny is False
+                        and (observed.publisher_id,observed.group_id,observed.revision,observed.role)
+                            ==(publisher,group,revision,"publisher"))
+        finally:
+            db.rollback()
+
+    def check_floor():
+        with _open_portal_card_snapshot(cards,v2[0]) as (db,current):
+            guard = current()
+            require(guard["status"]=="committed" and guard["state"]["watermark"]==8
+                    and _pointer("portal",guard)==draft["portal_ack8"]
+                    and db.execute("SELECT group_id FROM c64_shared_groups").fetchall()==[(group,),(group,)])
+            return guard
+
+    runtime._invoke(check_members)
+    floor = check_floor()
+    require(recheck() is True)
+    runtime._invoke(check_members)
+    require(check_floor()==floor and _current_portal_binding(peers)==v1
+            and _current_portal_binding(cards)==v2 and monotonic()<deadline)
+    digest = sha256(_pack(draft)).hexdigest()
+    key = _operator_key(peers,PORTAL/"portal-peer"/"operator.pem")
+    require(key.public_key().public_bytes_raw()==peers.admin.public_bytes_raw())
+    body = dict(kind="haos-portal-shared-catalog-review-v1",role="portal",phase="review-only",
+                desktop_proposal_sha256=digest,proposal=draft)
+    signature = key.sign(_pack(body))
+    peers.admin.verify(signature,_pack(body))
+    raw = _pack(dict(body=body,signature=signature.hex()))
+    path = PORTAL/_SHARED_GROUP_REVIEW_FILE
+    _save(path,raw)
+    _private(path)
+    with path.open("rb") as source:
+        require(source.read(len(raw)+1)==raw)
+    return dict(status="recorded",proposal_sha256=digest,shared_review_receipt=dict(
+                body=body,signature=signature.hex()),portal_admin_public=peers.admin.public_bytes_raw().hex())
 
 
 def record_catalog_review_from_paired_admin(runtime, *, body, recheck, account_pointer, deadline):
@@ -674,6 +927,9 @@ def record_catalog_review_from_paired_admin(runtime, *, body, recheck, account_p
     require(type(runtime) is HAOSAccountRuntime and not runtime._login._fictional_session
             and type(body) is dict and set(body)=={"proposal"} and callable(recheck))
     draft = body["proposal"]
+    if type(draft) is dict and draft.get("kind")=="haos-desktop-shared-catalog-review-v1":
+        return record_shared_group_review_from_paired_admin(runtime,draft=draft,recheck=recheck,
+                 account_pointer=account_pointer,deadline=deadline)
     require(type(draft) is dict and set(draft)=={"kind","binding","candidate","approval_revision",
                                                   "desktop_ack8","portal_ack8","portal_admin_sha256"}
             and draft["kind"]=="haos-desktop-catalog-issuance-proposal-v1")

@@ -240,17 +240,19 @@ def serve_disposable_v3_member_work(handoff, *, deadline):
 
 
 def _answer_owned_catalog_browser_read(link, *, peers, credential_id, witness_key, deadline,
-                                      allow_member_action=False):
+                                      allow_member_action=False,shared=False):
     """Normal member lease from newly rehydrated owner-scoped evidence."""
     import json,os
     from desktop_outbox import canonical,guard_path,read_guard
     from distrikt.app.haos_card_workspace import _authorize_haos_desktop_card_peer
     from haos_normal_catalog_issue import (_d23_reopen_filename, _verify_boot_owner_review,
+        _verify_boot_shared_group_review,
         capture_isolated_adopted_v3_catalog,capture_isolated_progress_v3_catalog,
         reopen_v3_ack11_from_durable_material,reopen_v3_d23_from_durable_material)
     from portal.card_delivery import MAX_SYNC
     from portal.haos_card_delivery_transport import _frame
-    from portal.haos_card_startup import CATALOG_OWNED_V3_BROWSER_READ,CATALOG_OWNED_V3_BROWSER_CLAIM
+    from portal.haos_card_startup import (CATALOG_OWNED_V3_BROWSER_READ,CATALOG_OWNED_V3_BROWSER_CLAIM,
+                                           CATALOG_SHARED_V3_BROWSER_READ,CATALOG_SHARED_V3_BROWSER_CLAIM)
     from portal.haos_pair_setup import DESKTOP
     from scripts.ltm2_fictional_pair_marker import _pointer,negotiate_congregation_card_marker
 
@@ -273,21 +275,23 @@ def _answer_owned_catalog_browser_read(link, *, peers, credential_id, witness_ke
     require(pending==b"1")
     marker = negotiate_congregation_card_marker("desktop",link,local_journal=current,
                                                authorize=authorize,deadline=deadline)
-    require(type(allow_member_action) is bool)
-    _frame(link,b"T",MAX_SYNC,deadline,
-                CATALOG_OWNED_V3_BROWSER_CLAIM if allow_member_action else CATALOG_OWNED_V3_BROWSER_READ)
+    require(type(allow_member_action) is bool and type(shared) is bool)
+    shared_tag = CATALOG_SHARED_V3_BROWSER_CLAIM if allow_member_action else CATALOG_SHARED_V3_BROWSER_READ
+    _frame(link,b"T",MAX_SYNC,deadline,shared_tag if shared else (
+                CATALOG_OWNED_V3_BROWSER_CLAIM if allow_member_action else CATALOG_OWNED_V3_BROWSER_READ))
     payload = _frame(link,b"P",16384,deadline)
     guard = json.loads(payload)
     require(canonical(guard)==payload and marker._pair["portal"]==_pointer("portal",guard))
     args = dict(binding=binding,marker=marker,authorize=authorize,deadline=deadline,
                 credential_id=credential_id,witness_key=witness_key)
+    verify_review = _verify_boot_shared_group_review if shared else _verify_boot_owner_review
     if any(os.path.lexists(folder/_d23_reopen_filename(i)) for i in (1,2,3)):
         with reopen_v3_d23_from_durable_material(**args) as (store,view,progress):
-            _verify_boot_owner_review(store,view)
+            verify_review(store,view)
             raw = capture_isolated_progress_v3_catalog(store,progress,credential_id=credential_id)
     else:
         with reopen_v3_ack11_from_durable_material(**args) as (store,view):
-            _verify_boot_owner_review(store,view)
+            verify_review(store,view)
             raw = capture_isolated_adopted_v3_catalog(store,view,credential_id=credential_id)
     require(authorize()==binding and marker._pair["desktop"]==_pointer("desktop",current()))
     _frame(link,b"O",MAX_SYNC,deadline,raw)
@@ -323,3 +327,49 @@ def serve_owned_catalog_member_work(*, deadline):
     if outcome == "portal-claim-possible" or outcome is False:
         return poll_next_owned_catalog_settlement(deadline=monotonic()+7)
     return outcome
+
+
+def serve_reviewed_shared_catalog_member_work(*, deadline):
+    """Exact shared-member stock worker, composed separately from private V3.
+
+    Discovery is a new authenticated read, and never authorizes the D23
+    import by itself. Never retry a member mutation after an unknown reply.
+    """
+    from distrikt.app.haos_card_workspace import _authorize_haos_desktop_card_peer
+    from distrikt.app.haos_reviewed_card_sender import _run_pending_exchange
+    from haos_normal_catalog_issue import (discover_shared_catalog_winner_link,
+        next_owned_catalog_settlement_step,settle_owned_first_claim_link)
+
+    def browser(link,**inputs):
+        return _answer_owned_catalog_browser_read(link,allow_member_action=True,shared=True,**inputs)
+
+    try:
+        hint = _run_pending_exchange(browser,deadline=deadline)
+    except (OSError,ValueError,RuntimeError):
+        hint = False
+    if hint is True:
+        return True
+
+    def discover(link,*,peers,credential_id,witness_key,deadline):
+        binding,authorize,deadline = _authorize_haos_desktop_card_peer(
+            link,peers=peers,credential_id=credential_id,deadline=deadline)
+        return discover_shared_catalog_winner_link(link,binding=binding,authorize=authorize,deadline=deadline)
+
+    winner = _run_pending_exchange(discover,deadline=monotonic()+7)
+    if winner is None:
+        return False
+
+    def settle(link,*,peers,credential_id,witness_key,deadline):
+        binding,authorize,deadline = _authorize_haos_desktop_card_peer(
+            link,peers=peers,credential_id=credential_id,deadline=deadline)
+        step = next_owned_catalog_settlement_step(binding=binding,authorize=authorize,witness_key=witness_key)
+        if step is None or step>winner["step"]:
+            return False
+        # The existing D23 verifier refuses interleaving or any mismatch with
+        # observed commit. Discovery never authorizes skipping a prefix.
+        require(step==winner["step"])
+        return settle_owned_first_claim_link(link,binding=binding,authorize=authorize,peers=peers,
+            credential_id=credential_id,witness_key=witness_key,deadline=deadline,step=step,
+            shared_account=winner["account_id"])
+
+    return _run_pending_exchange(settle,deadline=monotonic()+7)

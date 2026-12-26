@@ -555,7 +555,76 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
 
     setup_pending = {}
 
+    shared_reviews = {}
+
+    def checked_shared_review(token, card_id, publishers):
+        from haos_card_offer import bind_shared_catalog_group_review,catalog_setup_preview_for_operator
+
+        require(catalog_followup_opt_in and len(set(publishers))==2)
+        captures,labels = [],[]
+        for publisher_id in publishers:
+            labels.append(catalog_setup_preview_for_operator(server,journal,token,
+                dict(card_id=card_id,publisher_id=publisher_id,catalog_review=True),
+                _capture=lambda preview,actor:captures.append((preview,actor))))
+        require(captures[0][1]==captures[1][1])
+        return bind_shared_catalog_group_review(tuple(row[0] for row in captures)),captures[0][1],labels
+
     def prepare(token, request):
+        if type(request) is dict and "catalog_shared_group_review" in request:
+            require(request.keys()=={"catalog_shared_group_review","card_id","publisher_id","second_publisher_id"}
+                    and request["catalog_shared_group_review"] is True
+                    and all(type(request[k]) is str for k in ("card_id","publisher_id","second_publisher_id")))
+            publishers = (request["publisher_id"],request["second_publisher_id"])
+            proof,actor,labels = checked_shared_review(token,request["card_id"],publishers)
+            with mutex:
+                now = monotonic()
+                for stale in [key for key,row in shared_reviews.items() if row[-1]<=now]:
+                    shared_reviews.pop(stale)
+                require(len(shared_reviews)<16)
+                permit = token_urlsafe(24)
+                shared_reviews[permit]=(token,actor,publishers,proof,now+60)
+            return dict(status="shared_group_review_only",card=labels[0]["card"],group=labels[0]["group"],
+                        members=[item["publisher"] for item in labels],
+                        portal_admin_fingerprint=proof["portal_admin_sha256"],shared_review_confirmation=permit)
+        if type(request) is dict and "confirm_shared_group_review" in request:
+            require(request.keys()=={"confirm_shared_group_review","acknowledge_review_only"}
+                    and type(request["confirm_shared_group_review"]) is str
+                    and request["acknowledge_review_only"] is True)
+            with mutex:
+                permit = request["confirm_shared_group_review"]
+                pending_review = shared_reviews.get(permit)
+                require(pending_review is not None and pending_review[0]==token and monotonic()<pending_review[-1])
+                shared_reviews.pop(permit)
+            _,actor,publishers,old,_ = pending_review
+            proof,observed_actor,_ = checked_shared_review(token,old["card_id"],publishers)
+            with accounts.authorized_session(token) as user, store.lock:
+                require(proof==old and observed_actor==actor==user["id"] and not user["desk_only"]
+                        and set(_CARD_PLAN_RIGHTS)<=user["permissions"] and store.revision==proof["workspace_revision"]
+                        and not _paper_fence(deployment_root,proof["card_id"]))
+                _write_card_sidecar(deployment_root,"catalog-shared-group-review-v1.json",
+                                    dict(proof,role="desktop",operator_id=actor))
+            if not getattr(server,"haos_catalog_owner_paired_admin",False):
+                return dict(status="desktop_shared_group_review_recorded")
+            from haos_card_offer import verify_paired_shared_catalog_group_review
+            from haos_publisher_selection import _available_portal_lock
+            from portal.haos_peer_transport import confirm_paired_catalog_owner
+
+            def current_owner():
+                with accounts.authorized_session(token) as user, store.lock:
+                    require(user["id"]==actor and not user["desk_only"]
+                            and set(_CARD_PLAN_RIGHTS)<=user["permissions"]
+                            and store.revision==proof["workspace_revision"]
+                            and not _paper_fence(deployment_root,proof["card_id"]))
+                return True
+
+            with _available_portal_lock(server.portal_probe_lock):
+                current_owner()
+                result = confirm_paired_catalog_owner(proof,revalidate=current_owner)
+            confirmed = verify_paired_shared_catalog_group_review(proof,result)
+            current_owner()
+            _write_card_sidecar(deployment_root,"catalog-shared-group-paired-review-v1.json",confirmed)
+            return dict(status="paired_shared_group_review_recorded")
+
         if type(request) is dict and ("catalog_review" in request or "confirm_catalog_review" in request):
             from haos_card_offer import catalog_setup_preview_for_operator
 
@@ -624,6 +693,35 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
                 preview,actor = captured[0]
                 setup_pending[review_token]=(token,selection,preview,actor,now+60)
             return dict(result,review_confirmation=review_token)
+        if type(request) is dict and "catalog_shared_reviewed_issue" in request:
+            from haos_card_offer import ReviewedCatalogSelection
+
+            require(request.keys()=={"card_id","publisher_id","second_publisher_id","catalog_shared_reviewed_issue"}
+                    and request["catalog_shared_reviewed_issue"] is True
+                    and all(type(request[k]) is str for k in ("card_id","publisher_id","second_publisher_id")))
+            publishers = (request["publisher_id"],request["second_publisher_id"])
+            worker = getattr(server,"haos_reviewed_catalog_issue_worker",None)
+            require(type(worker) is DesktopReviewedCatalogIssueWorker and worker.server is server
+                    and worker.root==deployment_root and active.acquire(blocking=False))
+            try:
+                reviewed = worker.run_shared(token,card_id=request["card_id"],local_publishers=publishers)
+            finally:
+                active.release()
+            require(type(reviewed) is ReviewedCatalogSelection and reviewed.candidate.card_id==request["card_id"])
+            with store.lock:
+                require(reviewed.candidate.workspace_revision==store.revision
+                        and not _paper_fence(deployment_root,reviewed.candidate.card_id))
+                card = store.require("cards",reviewed.candidate.card_id)
+                group = store.require("publishers",publishers[0])["group"]
+            with mutex:
+                now = monotonic()
+                for stale in [key for key,value in pending.items() if value[-1]<=now]:
+                    pending.pop(stale)
+                require(len(pending)<16)
+                permit = token_urlsafe(24)
+                pending[permit]=(token,publishers[0],reviewed.candidate,None,None,(worker,reviewed,publishers),now+30)
+            return dict(confirmation=permit,card=str(card["number"]),group=group)
+
         if type(request) is dict and "catalog_owned_reviewed_issue" in request:
             from haos_card_offer import ReviewedCatalogSelection
 
@@ -737,6 +835,17 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
         require(active.acquire(blocking=False))
         phase = "availability"
         try:
+            if type(preview) is tuple and len(preview)==3:
+                worker,reviewed,publishers = preview
+                phase = "shared-reviewed-issue"
+                require(type(worker) is DesktopReviewedCatalogIssueWorker
+                        and worker is getattr(server,"haos_reviewed_catalog_issue_worker",None)
+                        and worker.server is server and worker.root==deployment_root)
+                delivered = worker.run_shared(token,card_id=target.card_id,local_publishers=publishers,
+                                              selection=reviewed,paper_removed=True)
+                require(delivered=={"status":"desktop-adopted","acknowledged":11})
+                record_catalog_publication(deployment_root,target.card_id)
+                return {"status":"received"}
             if type(preview) is tuple:
                 worker,reviewed = preview
                 phase = "owned-reviewed-issue"

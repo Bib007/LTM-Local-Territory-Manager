@@ -138,7 +138,7 @@ class SharedCardIntake(_CongregationIntake):
     def read_isolated_adopted_v3_catalog(self, raw, *, connection, session, evidence,
                                            read_live_scope, deadline, opt_in, inventory=False,
                                            member_reauthorize=None, member_intent_only=False,
-                                           owned_read_scope=None):
+                                           owned_read_scope=None,require_ready_claim=False):
         """Isolated protected collection; writes require the original authorization callback."""
         from types import SimpleNamespace
         from .card_delivery import ProtectedCardDelivery
@@ -156,7 +156,8 @@ class SharedCardIntake(_CongregationIntake):
         actions = {"cards.claim","loans.retain","loans.return"}
         write = evidence.operation in actions
         require(opt_in==_OPT and self._fixture_followup and type(inventory) is bool
-                and type(member_intent_only) is bool
+                and type(member_intent_only) is bool and type(require_ready_claim) is bool
+                and (not require_ready_claim or member_intent_only)
                 and (not member_intent_only or write and member_reauthorize is None)
                 and (write and self._allow_browser_return and (callable(member_reauthorize) or member_intent_only) and not inventory
                      or not write and evidence.operation in ("cards.available","cards.mine") and evidence.body==b"{}"
@@ -202,6 +203,11 @@ class SharedCardIntake(_CongregationIntake):
                 JOIN publishers p ON p.publisher_id=a.publisher_id WHERE a.account_id=?""",
                 (initial.account_id,)).fetchone()==(initial.publisher_id,member["auth_revision"],1,"publisher",
                                                    initial.group_id,"active",0,initial.group_id))
+            if require_ready_claim and evidence.operation=="cards.claim":
+                proposed = Reservations._claim_body(evidence.body)
+                row = db.execute("SELECT state FROM c64_reservations WHERE card_id=? AND generation=?",
+                                 (proposed["card_id"],proposed["generation"])).fetchone()
+                require(row is not None and tuple(row)==("digital_ready",))
             catalog_rows = []
             if inventory:
                 for entry,group,batch,_,_ in source._isolated_catalog_visible.values():
@@ -323,7 +329,7 @@ class SharedCardIntake(_CongregationIntake):
         import json
         from .access_policy import emergency_stopped
 
-        from .haos_offer_expand import checked_isolated_loan_prefix
+        from .haos_offer_expand import bind_shared_catalog_winner
 
         actor,key,snapshots = context
         body = message["body"]
@@ -348,12 +354,14 @@ class SharedCardIntake(_CongregationIntake):
             JOIN c64_outbox o ON o.event_id=e.event_id WHERE e.stream_id=? ORDER BY e.stream_sequence LIMIT 4""",
             (self.portal_stream,))]
         require(cursor<len(events)<=3)
-        claim = checked_isolated_loan_prefix(events,card_key=key,account_id=actor.account_id,
-                                             publisher_id=actor.publisher_id)
+        entry,audience,_,_,_ = source._isolated_catalog_visible[key]
+        require((audience.card_id,audience.generation)==key and (entry.first_sequence,entry.last_sequence)==(9,11))
+        winner = bind_shared_catalog_winner(events,audience=audience,card_pair=self.binding,
+                         actual_scope=actor,reviewed_group=source.group.group_id,actor_event=source.actor_event)
         disposition = ((1,1,1),(2,2,1),(3,2,0))[len(events)-1]
         require(db.execute("""SELECT account_id,publisher_id,loan_revision,cycle_revision,active
                     FROM c64_loans WHERE loan_id=? AND card_id=? AND generation=?""",
-                    (claim["loan_id"],*key)).fetchone()==(actor.account_id,actor.publisher_id,*disposition))
+                    (winner.loan_id,*key)).fetchone()==(winner.account_id,winner.publisher_id,*disposition))
         suffix = events[cursor:]
         require(not snapshots or snapshots==[suffix])
         snapshots[:] = [suffix]

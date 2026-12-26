@@ -580,7 +580,8 @@ def run_shared_browser_journey(first_context, second_context, *, private_respons
                                first_invitation, invite_second, card_number, issue, restart, receipt,
                                issue_followup=None, followup_number=None,
                                issue_expansion=None, expansion_number=None, expansion_receipt=None,
-                               restart_owned_expansion=False):
+                               restart_owned_expansion=False,shared_owned_expansion=False,
+                               foreign_context=None,invite_foreign=None):
     """Two independent normal invite/passkey sessions use the exact same shared offer."""
     if (first_context is second_context or not callable(invite_second)
             or not fullmatch(r"TEST-[A-Z0-9-]{1,32}", card_number)):
@@ -595,7 +596,16 @@ def run_shared_browser_journey(first_context, second_context, *, private_respons
             or len({card_number,followup_number,expansion_number}) != 3):
         raise ValueError("Expected a separately verified disposable V3 card scenario")
 
+    if shared_owned_expansion and (foreign_context is None or foreign_context in (first_context,second_context)
+                                   or not callable(invite_foreign)):
+        raise ValueError("The installed shared test requires an independent foreign member")
+
+    race_armed = False
+    pending_race = {}
     catalog_http = {}
+
+    def is_protected_post(req):
+        return req.method=="POST" and req.url==BETA_ORIGIN+"/v1/content"
 
     def bridge(route):
         req = route.request
@@ -605,6 +615,13 @@ def run_shared_browser_journey(first_context, second_context, *, private_respons
                 or not ((req.method == "GET" and path in _GET) or
                         (req.method == "POST" and path == "/v1/content"))):
             route.abort()
+            return
+        if race_armed and req.method=="POST":
+            page = req.frame.page
+            if page in pending_race or page not in (first,second):
+                route.abort()
+                raise ValueError("Unexpected extra competing action")
+            pending_race[page]=(route,req.method,path,req.all_headers(),req.post_data_buffer or b"")
             return
         status, headers, body = private_response(req.method, path, req.all_headers(),
                                                  req.post_data_buffer or b"")
@@ -708,16 +725,21 @@ def run_shared_browser_journey(first_context, second_context, *, private_respons
                 # Restart drops temporary B62 sessions; the passkey and its
                 # linked device stay. Confirm the same key on a fresh page
                 # rather than treating stale browser UI as authorization.
-                second.goto("about:blank")
-                second_context.clear_cookies()
+                eligible = ((first,first_context,first_key,first_credential),
+                            (second,second_context,second_key,credential))
+                eligible = eligible if shared_owned_expansion else eligible[1:]
+                for page,context,_,_ in eligible:
+                    page.goto("about:blank")
+                    context.clear_cookies()
                 restart()
                 phase = "catalog-member-v3-cold-same-passkey"
-                visit(second, BETA_ORIGIN+"/")
-                second.get_by_role("button", name="Sign in with a passkey", exact=True).click()
-                confirm(second)
-                if second_key() != credential:
-                    raise ValueError("The reviewed account did not keep its original passkey")
-                print("Owned catalog reauthenticated the same passkey after restart.",flush=True)
+                for page,_,key,known in eligible:
+                    visit(page, BETA_ORIGIN+"/")
+                    page.get_by_role("button", name="Sign in with a passkey", exact=True).click()
+                    confirm(page)
+                    if key()!=known:
+                        raise ValueError("A reviewed account did not keep its original passkey")
+                print("Owned catalog reauthenticated the reviewed passkeys after restart.",flush=True)
             phase = "catalog-member-v3-three-available"
             second.get_by_role("button",name="Available cards",exact=True).click()
             second.locator("[data-available-load]").click()
@@ -727,10 +749,53 @@ def run_shared_browser_journey(first_context, second_context, *, private_respons
                 if match.count()!=1:
                     raise ValueError("Each exact witnessed offer must appear once")
             name = f"Territory {expansion_number}"
+            if shared_owned_expansion:
+                phase = "catalog-member-v3-shared-two-eligible"
+                first.get_by_role("button",name="Available cards",exact=True).click()
+                first.locator("[data-available-load]").click()
+                first.get_by_role("button",name=f"Take territory · {name}",exact=True).click()
             phase = "catalog-member-v3-claim"
             second.get_by_role("button",name=f"Take territory · {name}",exact=True).click()
-            second.get_by_role("button",name="Confirm assignment",exact=True).click()
-            second.get_by_text("The territory is saved in Portal. Desktop syncs separately.",exact=True).wait_for()
+            accepted = "The territory is saved in Portal. Desktop syncs separately."
+            if shared_owned_expansion:
+                from concurrent.futures import ThreadPoolExecutor
+                from threading import Barrier
+
+                phase = "catalog-member-v3-shared-overlap"
+                race_armed = True
+                try:
+                    for page in (first,second):
+                        with page.expect_request(is_protected_post):
+                            page.get_by_role("button",name="Confirm assignment",exact=True).click()
+                    until = monotonic()+3
+                    while len(pending_race)<2 and monotonic()<until:
+                        second.wait_for_timeout(20)
+                    if set(pending_race)!={first,second}:
+                        raise ValueError("Both genuine browser actions must reach the stock bridge")
+                finally:
+                    race_armed = False
+                start = Barrier(2,timeout=5)
+                def send_action(arguments):
+                    start.wait()
+                    return private_response(*arguments)
+                with ThreadPoolExecutor(max_workers=2) as race:
+                    sent = {page:race.submit(send_action,args[1:]) for page,args in pending_race.items()}
+                    for page,future in sent.items():
+                        status,headers,body = future.result(timeout=30)
+                        pending_race[page][0].fulfill(status=status,headers=headers,body=body)
+                outcome = {}
+                for page in (first,second):
+                    report = page.get_by_text(re.compile(
+                        "The territory is saved in Portal|Assignment could not be confirmed"))
+                    report.wait_for()
+                    outcome[page] = report.inner_text()
+                winners = [page for page,value in outcome.items() if value==accepted]
+                if len(winners)!=1:
+                    raise ValueError("Expected exactly one competing browser claim to succeed")
+                second = winners[0]
+            else:
+                second.get_by_role("button",name="Confirm assignment",exact=True).click()
+                second.get_by_text(accepted,exact=True).wait_for()
             phase = "catalog-member-v3-desktop-claim-receipt"
             expansion_receipt(sequence=1)
             phase = "catalog-member-v3-mine-after-claim"
@@ -757,6 +822,19 @@ def run_shared_browser_journey(first_context, second_context, *, private_respons
             phase = "catalog-member-v3-mine-after-return"
             refresh_catalog_mine(second)
             second.get_by_text("You have no active territories.",exact=True).wait_for()
+            if shared_owned_expansion:
+                phase = "catalog-member-v3-foreign-enroll"
+                foreign,foreign_key = enroll(foreign_context,invite_foreign(),"catalog-member-v3-foreign")
+                if foreign_key() in (first_credential,credential):
+                    raise ValueError("The foreign account did not enroll a distinct passkey")
+                phase = "catalog-member-v3-foreign-available"
+                foreign.get_by_role("button",name="Available cards",exact=True).click()
+                with foreign.expect_response(lambda response: is_protected_post(response.request)):
+                    foreign.locator("[data-available-load]").click()
+                foreign.get_by_text(re.compile(
+                    "Your territories could not be loaded securely|No digital territories are available")).wait_for()
+                if foreign.locator("[data-claim-index]").count():
+                    raise ValueError("The separate foreign group must not receive an offer")
             phase = "catalog-member-v3-original-two-unaffected"
             second.get_by_role("button",name="Available cards",exact=True).click()
             second.locator("[data-available-load]").click()

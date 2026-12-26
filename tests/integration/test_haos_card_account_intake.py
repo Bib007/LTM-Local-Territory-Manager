@@ -299,6 +299,10 @@ class CardAccountIntakeTests(unittest.TestCase):
         self._witnessed_first_account_and_freeze(shared=True,extra_member=True,unclaimed_second=True,
             paired_review_only=True,paired_admin_owner=True,boot_recovery=True)
 
+    def test_genuine_shared_owned_third_two_enrolled_accounts(self):
+        self._witnessed_first_account_and_freeze(shared=True,extra_member=True,unclaimed_second=True,
+            paired_review_only=True,paired_admin_owner=True,boot_recovery=True,shared_owned=True)
+
     def test_owner_reviewed_catalog_boot_probe_requires_existing_committed_card(self):
         self._witnessed_first_account_and_freeze(shared=True,extra_member=True,unclaimed_second=True,
                                                 paired_review_only=True,boot_recovery=True)
@@ -412,7 +416,7 @@ class CardAccountIntakeTests(unittest.TestCase):
     def _assert_unclaimed_v3_all_available(self, *, store, profile, credentials, operator, journal_writer,
             scope, local_publisher, gate, pointer, binding, credential_id, tls, registry, client, server, desktop_peer,
             authorize, key, pool, guard, old_offers, portal_stream, target, browser_approval=None, interleave_v3_progress=False, full_worker_v3=False,
-            paired_review_only=False,boot_recovery=False,other_member=None,paired_admin_owner=False):
+            paired_review_only=False,boot_recovery=False,other_member=None,paired_admin_owner=False,shared_owned=False):
         from datetime import datetime, timezone
         from desktop_outbox import _journal_batch,read_guard
         from haos_card_offer import inspect_card_offer
@@ -545,6 +549,8 @@ class CardAccountIntakeTests(unittest.TestCase):
                 def start_read(until):
                     return pool.submit(send_local_issuance_review_public_pin,server,registry=registry,
                         binding=binding,credential_id=credential_id,tls=tls,deadline=until)
+
+                shared_proposal = []
 
                 def exercise(runtime,workers,answer_scope,passkey):
                     snapshot = runtime.pointer()
@@ -836,10 +842,40 @@ class CardAccountIntakeTests(unittest.TestCase):
                                      (snapshot,desktop_approval,profile_revision))
                     self.assertEqual(json.loads(dfile.read_bytes()),_verify_reciprocal_issuance_review(
                         proposal,pfile.read_bytes(),public))
+                    if shared_owned:
+                        from haos_card_offer import bind_shared_catalog_group_review,verify_paired_shared_catalog_group_review
+                        from haos_normal_desktop_issue import _write_card_sidecar
+                        from portal.haos_peer_transport import confirm_paired_catalog_owner
+
+                        previews = []
+                        for local in (local_publisher,other_member[1]):
+                            until = monotonic()+7
+                            staged = start_read(until)
+                            with _open_authorized_card_slot(client,**dict(slot_args,deadline=until,
+                                                                          v3_issue_account=None)) as guarded:
+                                previews.append(capture_catalog_setup_operator_preview(guarded,profile,credentials,
+                                     journal_writer,operator,card_id=third,publisher_id=local,
+                                     gate=gate,portal_pointer=snapshot,deadline=until))
+                            staged.result(timeout=5)
+                        proof = bind_shared_catalog_group_review(tuple(previews))
+                        with credentials.authorized_session(operator) as user:
+                            _write_card_sidecar(desktop_root,"catalog-shared-group-review-v1.json",
+                                                dict(proof,role="desktop",operator_id=user["id"]))
+                        confirmation = confirm_paired_catalog_owner(proof,revalidate=lambda:True)
+                        reviewed = verify_paired_shared_catalog_group_review(proof,confirmation)
+                        _write_card_sidecar(desktop_root,"catalog-shared-group-paired-review-v1.json",reviewed)
+                        shared_proposal.append(proof)
                     return snapshot,proposal,pfile.read_bytes(),dfile.read_bytes(),owner_options,passkey
 
                 with patch.dict("os.environ",{"LTM_CATALOG_SUPERVISOR_REHEARSAL":"0",
                                                "LTM_CATALOG_V3_SUPERVISOR_REHEARSAL":"0"}):
+                    if shared_owned:
+                        peer_scope,peer_publisher,peer_approval = other_member
+                        other_passkey = self._assert_v3_protected_http(profile=profile,credentials=credentials,
+                            operator=operator,local_publisher=peer_publisher,approval=peer_approval,
+                            journal_writer=journal_writer,scope=peer_scope,desk_root=desktop_root,
+                            portal_root=portal_root,run_card=None,expected_ids=None,claim=None,accept_claim=None,
+                            perform_terminal=False,review_after_enrollment=lambda _r,_w,_a,key:key)
                     snapshot,proposal,portal_bytes,desktop_bytes,owner_options,retained_passkey = self._assert_v3_protected_http(
                         profile=profile,credentials=credentials,operator=operator,local_publisher=local_publisher,
                         approval=browser_approval,journal_writer=journal_writer,scope=scope,desk_root=desktop_root,
@@ -934,12 +970,16 @@ class CardAccountIntakeTests(unittest.TestCase):
                     if paired_admin_owner:
                         dispatcher = _CardCheck.__new__(_CardCheck)
                         from portal.haos_card_startup import _current_portal_binding
+                        from portal.haos_offer_expand import SHARED_CATALOG_ISSUE,SHARED_CATALOG_PREVIEW
+                        from portal.card_assignments import _pack
 
                         dispatcher.server = SimpleNamespace(runtime=runtime,registry=registry,tls=tls,
                             pair=lambda:_current_portal_binding(registry))
-                        self.assertEqual(len(OWNED_CATALOG_ISSUE),len(_REQUEST))
+                        opcode = SHARED_CATALOG_ISSUE if shared_owned else OWNED_CATALOG_ISSUE
+                        self.assertEqual(len(opcode),len(_REQUEST))
+                        self.assertEqual(len(SHARED_CATALOG_PREVIEW),len(_REQUEST))
                         denied = pool.submit(dispatcher._handle_authenticated_link,server,binding,credential_id)
-                        client.sendall(OWNED_CATALOG_ISSUE)
+                        client.sendall(opcode)
                         with self.assertRaises(AccessDenied):
                             denied.result(timeout=5)
                         self.assertFalse(_paper_fence(desktop_root,third))
@@ -1009,7 +1049,11 @@ class CardAccountIntakeTests(unittest.TestCase):
                                                                   password="Example-test-Only-27!"))
                                 headers["Cookie"] = signed_in["Set-Cookie"].split(";",1)[0]
                                 headers["X-Distrikt-Token"] = http.profiles.csrf(headers["Cookie"].split("=",1)[1])
-                                request = dict(card_id=third,publisher_id=local_publisher,catalog_owned_reviewed_issue=True)
+                                request = dict(card_id=third,publisher_id=local_publisher)
+                                if shared_owned:
+                                    request.update(catalog_shared_reviewed_issue=True,second_publisher_id=other_member[1])
+                                else:
+                                    request["catalog_owned_reviewed_issue"] = True
                                 with self.assertRaises(HTTPError):
                                     post("/api/portal/card-preview",request)
                                 self.assertFalse(_paper_fence(desktop_root,third))
@@ -1021,11 +1065,12 @@ class CardAccountIntakeTests(unittest.TestCase):
                                 self.assertFalse(_paper_fence(desktop_root,third))
                                 result,_ = post("/api/portal/card-issue",dict(confirmation=permit,paper_removed=True))
                                 self.assertEqual(result,{"status":"received"})
-                                card,handover = owned_catalog_offer_ids(sha256(proposal).hexdigest())
+                                source = _pack(shared_proposal[0]) if shared_owned else proposal
+                                card,handover = owned_catalog_offer_ids(sha256(source).hexdigest())
                                 selected = replace(pending,card_id=card,handover_id=handover)
                                 with self.assertRaises(HTTPError):
                                     post("/api/portal/card-issue",dict(confirmation=permit,paper_removed=True))
-                                self.assertEqual(served_counts,[1,2])
+                                self.assertEqual(served_counts,[0,1] if shared_owned else [1,2])
                             finally:
                                 http.shutdown()
                                 thread.join(timeout=2)
@@ -1189,12 +1234,13 @@ class CardAccountIntakeTests(unittest.TestCase):
                 def verify():
                     receiving = pool.submit(boot_peer._handle_authenticated_link,server,binding,credential_id)
                     status = verify_normal_catalog_boot_link(client,binding=binding,authorize=authorize,
-                            deadline=monotonic()+6,credential_id=credential_id,witness_key=key)
+                            deadline=monotonic()+6,credential_id=credential_id,witness_key=key,shared=shared_owned)
                     receiving.result(timeout=5)
                     return status
 
                 self.assertEqual(verify(),{"status":"verified_read_only","progress":0})
-                owned_consent = desktop_root/"catalog-issuance-local-consent-v1.json"
+                owned_consent = desktop_root/("catalog-shared-group-review-v1.json" if shared_owned else
+                                               "catalog-issuance-local-consent-v1.json")
                 saved = owned_consent.with_suffix(".fixture-withheld")
                 owned_consent.rename(saved)
                 try:
@@ -1225,8 +1271,12 @@ class CardAccountIntakeTests(unittest.TestCase):
                             side_effect=lambda link,**kw:(binding,authorize,kw["deadline"])):
                     try:
                         reply = _answer_owned_catalog_browser_read(client,peers=desktop_peer,
-                            credential_id=credential_id,witness_key=key,deadline=until,allow_member_action=writing)
-                        self.assertEqual(reply,"portal-claim-possible" if writing and reviewed_actor else True)
+                            credential_id=credential_id,witness_key=key,deadline=until,allow_member_action=writing,
+                            shared=shared_owned)
+                        if shared_owned and writing and not reviewed_actor:
+                            self.assertIn(reply,(True,"portal-claim-possible"))
+                        else:
+                            self.assertEqual(reply,"portal-claim-possible" if writing and reviewed_actor else True)
                         # Deliberately do not relay the action hint into any
                         # worker or reuse a live pre-claim store on recovery.
                     except Exception:
@@ -1251,6 +1301,23 @@ class CardAccountIntakeTests(unittest.TestCase):
                 initial = store.root.parent/_d23_reopen_filename(step)
                 recovered = store.root.parent/_d23_prepared_recovery_filename(step)
                 self.assertFalse(initial.exists())
+
+                actual_winner = None
+                if shared_owned:
+                    from haos_normal_catalog_issue import discover_shared_catalog_winner_link
+                    from portal.haos_offer_ack_reconcile import SHARED_CATALOG_WINNER_STATUS
+
+                    self.assertEqual(len(SHARED_CATALOG_WINNER_STATUS),len(_REQUEST))
+                    probe = _CardCheck.__new__(_CardCheck)
+                    probe.server = SimpleNamespace(runtime=runtime,registry=registry,tls=tls,
+                        pair=lambda:_current_portal_binding(registry))
+                    sent = pool.submit(probe._handle_authenticated_link,server,binding,credential_id)
+                    observed = discover_shared_catalog_winner_link(client,binding=binding,
+                        authorize=authorize,deadline=monotonic()+5)
+                    sent.result(timeout=5)
+                    self.assertEqual(observed,{"account_id":scope.account_id,"step":step})
+                    self.assertEqual(_read_guard(guard),committed_claim)
+                    actual_winner = observed["account_id"]
 
                 def selected_checkpoint():
                     return next_owned_catalog_settlement_step(binding=binding,authorize=authorize,witness_key=key)
@@ -1277,7 +1344,7 @@ class CardAccountIntakeTests(unittest.TestCase):
                     try:
                         return settle_owned_first_claim_link(client,binding=binding,authorize=authorize,
                              peers=desktop_peer,credential_id=credential_id,witness_key=key,deadline=until,
-                             step=selected_step)
+                             step=selected_step,shared_account=actual_winner)
                     finally:
                         self.assertEqual(answered.result(timeout=5),"verified")
                         serving.result(timeout=5)
@@ -1313,7 +1380,8 @@ class CardAccountIntakeTests(unittest.TestCase):
                         selected_checkpoint()
                     with self.assertRaises(OutboxQuarantined):
                         settle_owned_first_claim_link(client,binding=binding,authorize=authorize,peers=desktop_peer,
-                            credential_id=credential_id,witness_key=key,deadline=monotonic()+3,step=step)
+                            credential_id=credential_id,witness_key=key,deadline=monotonic()+3,step=step,
+                            shared_account=actual_winner)
                 finally:
                     initial.write_bytes(original)
                 self.assertEqual(read_guard(guard_path(store.root)),local_before)
@@ -1332,7 +1400,8 @@ class CardAccountIntakeTests(unittest.TestCase):
                 self.assertEqual(selected_checkpoint(),step+1 if step<3 else None)
                 with self.assertRaises(OutboxQuarantined):
                     settle_owned_first_claim_link(client,binding=binding,authorize=authorize,peers=desktop_peer,
-                        credential_id=credential_id,witness_key=key,deadline=monotonic()+3,step=step)
+                        credential_id=credential_id,witness_key=key,deadline=monotonic()+3,step=step,
+                            shared_account=actual_winner)
                 # Do not repoll after a committed response is lost: the cold
                 # read-only boot verifies the exact persisted result instead.
                 recovery_probe = _CardCheck.__new__(_CardCheck)
@@ -1340,7 +1409,7 @@ class CardAccountIntakeTests(unittest.TestCase):
                     pair=lambda:_current_portal_binding(registry),catalog_owner_review=None)
                 probed = pool.submit(recovery_probe._handle_authenticated_link,server,binding,credential_id)
                 self.assertEqual(verify_normal_catalog_boot_link(client,binding=binding,authorize=authorize,
-                    deadline=monotonic()+6,credential_id=credential_id,witness_key=key),
+                    deadline=monotonic()+6,credential_id=credential_id,witness_key=key,shared=shared_owned),
                     {"status":"verified_read_only","progress":step})
                 probed.result(timeout=5)
                 self.assertEqual(read_guard(guard_path(store.root)),after)
@@ -1353,8 +1422,10 @@ class CardAccountIntakeTests(unittest.TestCase):
                 self._assert_v3_protected_http(profile=profile,credentials=credentials,operator=operator,
                     local_publisher=peer_publisher,approval=peer_approval,journal_writer=journal_writer,
                     scope=peer_scope,desk_root=desktop_root,portal_root=portal_root,run_card=protected_read,
-                    expected_ids=prior_ids,claim=None,accept_claim=None,perform_terminal=False,
-                    owned_read_only=True,owned_deny_claim={k:getattr(selected,k) for k in
+                    expected_ids=prior_ids|({selected.card_id} if shared_owned else set()),
+                    claim=None,accept_claim=None,perform_terminal=False,
+                    signing_passkey=other_passkey if shared_owned else None,owned_read_only=True,
+                    owned_deny_claim=None if shared_owned else {k:getattr(selected,k) for k in
                         ("card_id","generation","card_revision","projection_revision")})
                 self.assertEqual(_read_guard(guard),portal_before)
                 self.assertEqual(read_guard(guard_path(store.root)),desk_before)
@@ -1364,7 +1435,73 @@ class CardAccountIntakeTests(unittest.TestCase):
                     expected_ids=prior_ids|{selected.card_id},claim=None,accept_claim=None,
                     perform_terminal=False,signing_passkey=retained_passkey,owned_read_only=True,
                     owned_claim_card=selected.card_id,after_owned_claim=settle_without_hint,
-                    owned_full_lifecycle=paired_admin_owner)
+                    owned_full_lifecycle=paired_admin_owner and not shared_owned,
+                    shared_race_peer=(peer_scope,other_passkey) if shared_owned else None)
+                if shared_owned:
+                    desktop_claimed = read_guard(guard_path(store.root))
+                    with closing(sqlite3.connect(target)) as db:
+                        actual, = db.execute("SELECT account_id,active FROM c64_loans WHERE card_id=?",
+                                             (selected.card_id,)).fetchall()
+                        self.assertEqual(actual,(scope.account_id,1))
+                    self._assert_v3_protected_http(profile=profile,credentials=credentials,operator=operator,
+                        local_publisher=peer_publisher,approval=peer_approval,journal_writer=journal_writer,
+                        scope=peer_scope,desk_root=desktop_root,portal_root=portal_root,run_card=protected_read,
+                        expected_ids=prior_ids,claim=None,accept_claim=None,perform_terminal=False,
+                        signing_passkey=other_passkey,owned_read_only=True,
+                        owned_deny_claim={k:getattr(selected,k) for k in
+                            ("card_id","generation","card_revision","projection_revision")})
+                    self.assertEqual(read_guard(guard_path(store.root)),desktop_claimed)
+                    with closing(sqlite3.connect(target)) as db:
+                        self.assertEqual(db.execute("SELECT account_id,active FROM c64_loans WHERE card_id=?",
+                                                   (selected.card_id,)).fetchall(),[(scope.account_id,1)])
+                    self._assert_v3_protected_http(profile=profile,credentials=credentials,operator=operator,
+                        local_publisher=local_publisher,approval=browser_approval,journal_writer=journal_writer,
+                        scope=scope,desk_root=desktop_root,portal_root=portal_root,run_card=protected_read,
+                        expected_ids=prior_ids,claim=None,accept_claim=None,perform_terminal=False,
+                        signing_passkey=retained_passkey,owned_read_only=True,owned_resume_card=selected.card_id,
+                        after_owned_claim=settle_without_hint)
+                    with closing(sqlite3.connect(target)) as db:
+                        self.assertEqual(db.execute("SELECT account_id,active FROM c64_loans WHERE card_id=?",
+                                                   (selected.card_id,)).fetchall(),[(scope.account_id,0)])
+                    from haos_publisher_selection import select_publisher
+                    from test_portal_d19_pairing import free_port
+
+                    foreign_local = profile.mutate("publisher.save",{"name":"Fictional foreign publisher",
+                                                                     "group":"Other fictional group"})["id"]
+                    with (patch.object(desk_registry,"DEPLOYMENT_ROOT",desktop_root),
+                          patch.object(portal_peers,"DEPLOYMENT_ROOT",portal_root),
+                          patch.object(haos_peer_transport,"_addresses",return_value=("127.0.0.2","127.0.0.3")),
+                          patch.object(haos_peer_transport,"PORT",free_port()),
+                          open_existing_haos_beta_login(_normal_sink=lambda _:None) as runtime,
+                          serve_owned_peer_transport(runtime)):
+                        expected = select_publisher(profile,credentials,operator,journal_writer.settings,
+                                                    {"publisher_id":foreign_local})
+                        latest = haos_peer_transport.read_verified_portal_pointer()
+                        limit = monotonic()+5
+                        foreign_invite = journal_writer.approve_guarded(profile,credentials,operator,
+                            expected=expected,gate=gate,read_portal=lambda:latest,deadline=limit,for_mail=True)
+                        journal_writer.record_portal_access(profile,credentials,operator,expected=expected,
+                            enable=True,gate=gate,read_portal=lambda:latest,deadline=limit)
+                    self.assertNotEqual(foreign_invite.group_id,scope.group_id)
+                    foreign_scope = replace(scope,account_id=foreign_invite.account_id,
+                                            publisher_id=foreign_invite.publisher_id,group_id=foreign_invite.group_id)
+                    before_foreign = (_read_guard(guard),read_guard(guard_path(store.root)))
+
+                    def foreign_read(runtime,*,operation,answer_scope):
+                        try:
+                            protected_read(runtime,operation=operation,answer_scope=answer_scope)
+                        except AccessDenied:
+                            # The real Portal refusal closes a per-request relay.
+                            # This fixture reuses its authenticated socket but not
+                            # its completed/denied lease or browser intent.
+                            return
+                    self._assert_v3_protected_http(profile=profile,credentials=credentials,operator=operator,
+                        local_publisher=foreign_local,approval=foreign_invite,journal_writer=journal_writer,
+                        scope=foreign_scope,desk_root=desktop_root,portal_root=portal_root,run_card=foreign_read,
+                        expected_ids=None,claim=None,accept_claim=None,perform_terminal=False,
+                        foreign_card={k:getattr(selected,k) for k in
+                                      ("card_id","generation","card_revision","projection_revision")})
+                    self.assertEqual((_read_guard(guard),read_guard(guard_path(store.root))),before_foreign)
             self.assertTrue(_paper_fence(desktop_root,third))
             return
         view = handoff.current()
@@ -1898,7 +2035,7 @@ class CardAccountIntakeTests(unittest.TestCase):
                                   journal_writer, scope, desk_root, portal_root, run_card, expected_ids, claim,
                                   accept_claim,perform_terminal,review_after_enrollment=None,
                                   signing_passkey=None,owned_read_only=False,owned_claim_card=None,
-                                  after_owned_claim=None,owned_deny_claim=None,owned_full_lifecycle=False):
+                                  after_owned_claim=None,owned_deny_claim=None,owned_full_lifecycle=False,owned_resume_card=None,shared_race_peer=None,foreign_card=None):
         """Exercise original B62 JOSE, B11 session, WebAuthn, and live V1 scope."""
         import asyncio
         from datetime import datetime, timezone
@@ -1959,19 +2096,24 @@ class CardAccountIntakeTests(unittest.TestCase):
                     return Reply(status,raw.decode(),cookie.decode() if cookie else None,
                                  response.get(b"content-type")==b"application/jose")
 
-                browser = Client(SimpleNamespace(transport=SimpleNamespace(descriptor=runtime.descriptor,
-                    exchange=exchange),clock=lambda:datetime.now(timezone.utc)))
+                def new_browser(send=exchange):
+                    return Client(SimpleNamespace(transport=SimpleNamespace(descriptor=runtime.descriptor,
+                        exchange=send),clock=lambda:datetime.now(timezone.utc)))
+
+                browser = new_browser()
                 browser.begin()
                 self.assertTrue(denied(browser.send("cards.available",{})))
                 self.assertIsNone(lease._pending)
 
-                def authenticated_http(operation,body, *, cards=False, expected_status=(200,)):
-                    pending = workers.submit(browser.send,operation,body)
+                def authenticated_http(operation,body, *, cards=False, expected_status=(200,), actor=None, session=None):
+                    actor = scope if actor is None else actor
+                    session = browser if session is None else session
+                    pending = workers.submit(session.send,operation,body)
                     until = monotonic()+4
                     while not pending.done() and monotonic()<until:
                         demand = runtime._scope_broker._pending
                         if demand is not None and not demand.claimed:
-                            self.assertEqual(demand.account_id,scope.account_id)
+                            self.assertEqual(demand.account_id,actor.account_id)
                             self.assertEqual(haos_peer_transport.answer_portal_access_once(profile),"verified")
                             break
                         sleep(.005)
@@ -1981,7 +2123,7 @@ class CardAccountIntakeTests(unittest.TestCase):
                         self.assertIsNotNone(lease._pending)
                         self.assertEqual((lease._pending.scope.account_id,lease._pending.scope.group_id,
                                           lease._pending.scope.binding.identity()[:3]),
-                                         (scope.account_id,scope.group_id,scope.binding.identity()[:3]))
+                                         (actor.account_id,actor.group_id,actor.binding.identity()[:3]))
                         run_card(runtime,operation=operation,
                             answer_scope=lambda:haos_peer_transport.answer_portal_access_once(profile))
                     result = pending.result(timeout=5)
@@ -1999,11 +2141,20 @@ class CardAccountIntakeTests(unittest.TestCase):
                 if review_after_enrollment is not None:
                     return review_after_enrollment(runtime,workers,
                         lambda:haos_peer_transport.answer_portal_access_once(profile),passkey)
-                result = authenticated_http("cards.available",{},cards=True)
+                result = authenticated_http("cards.available",{},cards=True,
+                                            expected_status=(200,503) if foreign_card is not None else (200,))
+                if foreign_card is not None:
+                    self.assertTrue(denied(result) or result=={"cards":[]})
+                    refused = authenticated_http("cards.claim",dict(foreign_card,idempotency_key=str(uuid4())),
+                                                   cards=True,expected_status=(200,503))
+                    self.assertTrue(denied(refused))
+                    return result
                 if owned_read_only:
                     self.assertEqual(len(result["cards"]),len(expected_ids))
                     self.assertEqual({row["card_id"] for row in result["cards"]},expected_ids)
-                    self.assertEqual(authenticated_http("cards.mine",{},cards=True),{"assignments":[]})
+                    mine = authenticated_http("cards.mine",{},cards=True)
+                    self.assertEqual([row["card_id"] for row in mine["assignments"]],
+                                     [owned_resume_card] if owned_resume_card is not None else [])
                     if owned_deny_claim is not None:
                         denied_claim = authenticated_http("cards.claim",
                             dict(owned_deny_claim,idempotency_key=str(uuid4())),cards=True,expected_status=(200,503))
@@ -2011,7 +2162,55 @@ class CardAccountIntakeTests(unittest.TestCase):
                     if owned_claim_card is not None:
                         card, = [row for row in result["cards"] if row["card_id"]==owned_claim_card]
                         fields = {k:card[k] for k in ("card_id","generation","card_revision","projection_revision")}
-                        claimed = authenticated_http("cards.claim",dict(fields,idempotency_key=str(uuid4())),cards=True)
+                        if shared_race_peer is None:
+                            claimed = authenticated_http("cards.claim",dict(fields,idempotency_key=str(uuid4())),cards=True)
+                        else:
+                            from threading import Barrier, Event
+
+                            peer_scope,peer_key = shared_race_peer
+                            contender = new_browser()
+                            contender.begin()
+                            options = authenticated_http("auth.options",{"account_id":peer_scope.account_id},
+                                                         actor=peer_scope,session=contender)
+                            checked = authenticated_http("auth.complete",{"credential":peer_key.respond(options)},
+                                                         actor=peer_scope,session=contender)
+                            self.assertEqual(checked["kind"],"authenticated")
+                            visible = authenticated_http("cards.available",{},cards=True,actor=peer_scope,
+                                                         session=contender)
+                            copy, = [row for row in visible["cards"] if row["card_id"]==owned_claim_card]
+                            self.assertEqual({k:copy[k] for k in fields},fields)
+                            start = Barrier(2,timeout=5)
+                            first_inside = Event()
+
+                            def submit(session, *, first):
+                                start.wait()
+                                if not first:
+                                    self.assertTrue(first_inside.wait(5))
+                                return session.send("cards.claim",dict(fields,idempotency_key=str(uuid4())))
+
+                            winning = workers.submit(submit,browser,first=True)
+                            losing = workers.submit(submit,contender,first=False)
+                            until = monotonic()+6
+                            while not winning.done() and monotonic()<until:
+                                demand = runtime._scope_broker._pending
+                                if demand is not None and not demand.claimed:
+                                    self.assertEqual(demand.account_id,scope.account_id)
+                                    first_inside.set()
+                                    # Both confirmed exact inputs reached the stock
+                                    # app while its first request was still open.
+                                    loser = losing.result(timeout=2)
+                                    self.assertTrue(denied(loser))
+                                    self.assertEqual(haos_peer_transport.answer_portal_access_once(profile),"verified")
+                                    break
+                                sleep(.004)
+                            else:
+                                self.fail("Stock shared claim did not reach live admission")
+                            while lease._pending is None and not winning.done() and monotonic()<until:
+                                sleep(.004)
+                            self.assertIsNotNone(lease._pending)
+                            run_card(runtime,operation="cards.claim",
+                                     answer_scope=lambda:haos_peer_transport.answer_portal_access_once(profile))
+                            claimed = winning.result(timeout=5)
                         self.assertEqual(claimed["card_id"],owned_claim_card)
                         after_owned_claim(runtime,workers,
                             lambda:haos_peer_transport.answer_portal_access_once(profile))
@@ -2019,26 +2218,27 @@ class CardAccountIntakeTests(unittest.TestCase):
                         self.assertEqual([row["card_id"] for row in mine["assignments"]],[owned_claim_card])
                         available = authenticated_http("cards.available",{},cards=True)
                         self.assertEqual({row["card_id"] for row in available["cards"]},expected_ids-{owned_claim_card})
-                        if owned_full_lifecycle:
-                            from portal.card_delivery import REQUEST_KEYS
+                    if owned_full_lifecycle or owned_resume_card is not None:
+                        self.assertIn(owned_resume_card or owned_claim_card,[row["card_id"] for row in mine["assignments"]])
+                        from portal.card_delivery import REQUEST_KEYS
 
-                            _, = mine["assignments"]
-                            loan = mine["assignments"][0]
-                            retained = authenticated_http("loans.retain",
-                                dict({k:loan[k] for k in REQUEST_KEYS},idempotency_key=str(uuid4())),cards=True)
-                            self.assertIs(retained["retained"],True)
-                            after_owned_claim(runtime,workers,
-                                lambda:haos_peer_transport.answer_portal_access_once(profile),step=2)
-                            revised, = authenticated_http("cards.mine",{},cards=True)["assignments"]
-                            self.assertEqual((revised["loan_id"],revised["cycle_revision"]),(loan["loan_id"],2))
-                            returned = authenticated_http("loans.return",dict({k:revised[k] for k in REQUEST_KEYS},
-                                idempotency_key=str(uuid4()),complete=False),cards=True)
-                            self.assertIs(returned["closed"],True)
-                            after_owned_claim(runtime,workers,
-                                lambda:haos_peer_transport.answer_portal_access_once(profile),step=3)
-                            self.assertEqual(authenticated_http("cards.mine",{},cards=True),{"assignments":[]})
-                            final = authenticated_http("cards.available",{},cards=True)
-                            self.assertEqual({row["card_id"] for row in final["cards"]},expected_ids-{owned_claim_card})
+                        _, = mine["assignments"]
+                        loan = mine["assignments"][0]
+                        retained = authenticated_http("loans.retain",
+                            dict({k:loan[k] for k in REQUEST_KEYS},idempotency_key=str(uuid4())),cards=True)
+                        self.assertIs(retained["retained"],True)
+                        after_owned_claim(runtime,workers,
+                            lambda:haos_peer_transport.answer_portal_access_once(profile),step=2)
+                        revised, = authenticated_http("cards.mine",{},cards=True)["assignments"]
+                        self.assertEqual((revised["loan_id"],revised["cycle_revision"]),(loan["loan_id"],2))
+                        returned = authenticated_http("loans.return",dict({k:revised[k] for k in REQUEST_KEYS},
+                            idempotency_key=str(uuid4()),complete=False),cards=True)
+                        self.assertIs(returned["closed"],True)
+                        after_owned_claim(runtime,workers,
+                            lambda:haos_peer_transport.answer_portal_access_once(profile),step=3)
+                        self.assertEqual(authenticated_http("cards.mine",{},cards=True),{"assignments":[]})
+                        final = authenticated_http("cards.available",{},cards=True)
+                        self.assertEqual({row["card_id"] for row in final["cards"]},expected_ids-({owned_claim_card} if owned_claim_card is not None else set()))
                     return result
                 self.assertEqual(len(result["cards"]),3)
                 self.assertEqual({row["card_id"] for row in result["cards"]},expected_ids)
@@ -2131,7 +2331,7 @@ class CardAccountIntakeTests(unittest.TestCase):
     def _witnessed_first_account_and_freeze(self, *, shared=False, extra_member=False, followup_group=False,
                                             same_actor=False,ordinary_both=False,local_fault=True,write_v3=False,
                                             unclaimed_second=False, interleave_v3_progress=False, full_worker_v3=False,
-                                            paired_review_only=False,boot_recovery=False,paired_admin_owner=False):
+                                            paired_review_only=False,boot_recovery=False,paired_admin_owner=False,shared_owned=False):
         with (TemporaryDirectory() as work, TemporaryDirectory() as witness,
               TemporaryDirectory() as account_witness, disposable_certificates() as certs):
             root = Path(work)
@@ -2625,7 +2825,8 @@ class CardAccountIntakeTests(unittest.TestCase):
                                         paired_review_only=paired_review_only,boot_recovery=boot_recovery,gate=gate,pointer=pointer,binding=binding,credential_id=cred,tls=tls,registry=normal,
                                         client=client,server=server,desktop_peer=desktop,authorize=authorize,key=key,pool=pool,guard=guard,
                                         old_offers=(actual_offer,next_offer),portal_stream=ps,target=target,
-                                        other_member=(scope,person,approval) if boot_recovery else None,paired_admin_owner=paired_admin_owner)
+                                        other_member=(scope,person,approval) if boot_recovery else None,paired_admin_owner=paired_admin_owner,
+                                        shared_owned=shared_owned)
                                     return
                             from distrikt.app.assignment_sync import _capture_snapshot
                             from portal.access_policy import Session

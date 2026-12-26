@@ -116,6 +116,7 @@ jobs:
                   args+=(--catalog-journey)
                 fi
                 ;;
+              '[supervisor-ci] catalog-journey v3-shared-owned-normal '*) export LTM_CI_CATALOG_V3_SHARED_OWNED=1; args+=(--catalog-journey) ;;
               '[supervisor-ci] catalog-journey v3-owned-normal '*) export LTM_CI_CATALOG_V3_OWNED=1; args+=(--catalog-journey) ;;
               '[supervisor-ci] catalog-journey v3-three-card '*) export LTM_CI_CATALOG_V3=1; args+=(--catalog-journey) ;;
               '[supervisor-ci] catalog-journey '*) args+=(--catalog-journey) ;;

@@ -346,6 +346,59 @@ def catalog_setup_preview_for_operator(server, journal, token, request, *, _capt
                         proposal_sha256=sha256(preview.proposal).hexdigest())
 
 
+def bind_shared_catalog_group_review(previews):
+    """A new Desktop-local review, never a private issuance grant."""
+    from time import monotonic
+
+    require(type(previews) is tuple and len(previews)==2 and all(
+        type(item) is CatalogSetupOperatorPreview and item.seal is _SETUP_REVIEW_SEAL
+        and monotonic()<item.expires for item in previews))
+    first,second = previews
+    a,b = first.candidate,second.candidate
+    left,right = (json.loads(item.proposal) for item in previews)
+    common = ("binding","desktop_ack8","portal_ack8","portal_admin_sha256")
+    require(all(left[k]==right[k] for k in common)
+            and first.fingerprint==second.fingerprint==left["portal_admin_sha256"]
+            and left["candidate"]==vars(a) and right["candidate"]==vars(b)
+            and (a.card_id,a.group_id,a.workspace_revision)==(b.card_id,b.group_id,b.workspace_revision)
+            and a.account_id!=b.account_id and a.publisher_id!=b.publisher_id)
+    return dict(kind="haos-desktop-shared-catalog-review-v1",phase="review-only",
+                card_id=a.card_id,group_id=a.group_id,workspace_revision=a.workspace_revision,
+                checked_members=sorted((dict(candidate=row["candidate"],approval_revision=row["approval_revision"])
+                                        for row in (left,right)),key=lambda row:row["candidate"]["account_id"]),
+                **{k:left[k] for k in common})
+
+
+def verify_paired_shared_catalog_group_review(proposal, result):
+    """Verify the exact signed review receipt before claiming paired success."""
+    import re
+    from hashlib import sha256
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    from portal.card_assignments import _pack
+    from portal.haos_offer_expand import _shared_group_review_members
+
+    _shared_group_review_members(proposal)
+    digest = sha256(_pack(proposal)).hexdigest()
+    require(type(result) is dict and set(result)=={"status","proposal_sha256","shared_review_receipt","portal_admin_public"}
+            and result["status"]=="recorded" and result["proposal_sha256"]==digest)
+    key = result["portal_admin_public"]
+    receipt = result["shared_review_receipt"]
+    require(type(key) is str and re.fullmatch("[0-9a-f]{64}",key) is not None
+            and sha256(bytes.fromhex(key)).hexdigest()==proposal["portal_admin_sha256"]
+            and type(receipt) is dict and set(receipt)=={"body","signature"}
+            and type(receipt["signature"]) is str and re.fullmatch("[0-9a-f]{128}",receipt["signature"]) is not None)
+    body = dict(kind="haos-portal-shared-catalog-review-v1",role="portal",phase="review-only",
+                desktop_proposal_sha256=digest,proposal=proposal)
+    require(_pack(receipt["body"])==_pack(body))
+    try:
+        Ed25519PublicKey.from_public_bytes(bytes.fromhex(key)).verify(bytes.fromhex(receipt["signature"]),_pack(body))
+    except InvalidSignature:
+        require(False)
+    return dict(kind="haos-desktop-paired-shared-catalog-review-v1",role="desktop",phase="review-only",
+                receipt=receipt,portal_admin_public=key)
+
+
 def probe_normal_catalog_setup_preview(server, journal, token, *, card_id, publisher_id):
     """Read-only preview over the installed pair; no rehearsal mode or new key."""
     from time import monotonic
@@ -523,6 +576,64 @@ def inspect_reviewed_catalog_selection(card_store, profile, accounts, journal, t
         profile,accounts,journal,token,card_id=card_id,publisher_id=publisher_id,gate=gate,
         portal_pointer=portal_pointer,deadline=deadline)
     return ReviewedCatalogSelection(observed.candidate,proposal_sha,receipt_sha)
+
+
+def observe_shared_reviewed_catalog_stage(card_store,profile,accounts,journal,token,*, card_id,
+                 local_publishers, gate, portal_pointer, deadline, paper_removed, readonly=False):
+    """Seal exact two-member review for the already authenticated shared writer."""
+    from hashlib import sha256
+    from threading import Lock
+    from time import monotonic
+    from distrikt.app.store import Store
+    from desktop_outbox import delivery_high
+    from haos_normal_desktop_issue import _CARD_PLAN_RIGHTS
+    from portal.card_assignments import _pack
+    from portal.haos_card_delivery_transport import _frame
+    from portal.haos_pair_setup import DESKTOP
+    from scripts.ltm2_fictional_pair_marker import PairMarker,_pointer
+
+    require(type(readonly) is bool and (paper_removed is False if readonly else paper_removed is True)
+            and type(card_store) is Store
+            and card_store.root==DESKTOP/"card-journal"/"workspace"
+            and type(journal) is DesktopPublisherApprovals and journal.root==DESKTOP
+            and type(local_publishers) is tuple and len(local_publishers)==2 and len(set(local_publishers))==2)
+    consent = _read_owned_catalog_review(DESKTOP,"catalog-shared-group-review-v1.json")
+    paired = _read_owned_catalog_review(DESKTOP,"catalog-shared-group-paired-review-v1.json")
+    link,_,_,authorize,_,marker = card_store._haos_card_exchange
+    binding = authorize()
+    state = card_store._desktop_outbox.verify()
+    require(type(marker) is PairMarker and monotonic()<deadline and card_id==consent["card_id"]
+            and state["stream_sequence"]==delivery_high(card_store.db)==8
+            and marker._pair["desktop"]==_pointer("desktop",state)
+            and consent["role"]=="desktop" and consent["phase"]=="review-only")
+    draft = {k:v for k,v in consent.items() if k not in {"role","operator_id"}}
+    require(draft["binding"]==vars(binding)
+            and (draft["desktop_ack8"],draft["portal_ack8"])==(marker._pair["desktop"],marker._pair["portal"]))
+
+    def recheck():
+        with accounts.authorized_session(token) as user:
+            require(user["id"]==consent["operator_id"] and not user["desk_only"]
+                    and set(_CARD_PLAN_RIGHTS)<=user["permissions"])
+        current = tuple(observe_live_planned_card(profile,accounts,journal,token,card_id=card_id,
+                        publisher_id=local_publisher,gate=gate,portal_pointer=portal_pointer,deadline=deadline)
+                        for local_publisher in local_publishers)
+        members = [dict(candidate=vars(row.candidate),approval_revision=row.account_revision) for row in current]
+        require(sorted(members,key=lambda row:row["candidate"]["account_id"])==draft["checked_members"]
+                and authorize()==binding and card_store._desktop_outbox.verify()==state and monotonic()<deadline)
+        return current[0].candidate
+
+    chosen = recheck()
+    wire = _frame(link,b"H",8192,deadline)
+    require(wire==_pack(paired["receipt"]))
+    raw = _pack(draft)
+    digest = sha256(raw).hexdigest()
+    result = dict(status="recorded",proposal_sha256=digest,shared_review_receipt=paired["receipt"],
+                  portal_admin_public=paired["portal_admin_public"])
+    require(verify_paired_shared_catalog_group_review(draft,result)==paired and chosen==recheck())
+    if readonly:
+        return ReviewedCatalogSelection(chosen,digest,sha256(wire).hexdigest())
+    return ReviewedCatalogStagePreflight(chosen,digest,sha256(wire).hexdigest(),
+        _REVIEWED_CATALOG_STAGE_SEAL,card_store,profile,token,raw,deadline,Lock())
 
 
 def _check_reviewed_catalog_selection(card_store, profile, accounts, journal, token, *,

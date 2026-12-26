@@ -1220,6 +1220,7 @@ class _FictionalAuthenticator:
 
         self.key = ec.generate_private_key(ec.SECP256R1())
         self.credential_id = token_bytes(32)
+        self.sign_count = 0
 
     def respond(self,options):
         from hashlib import sha256
@@ -1241,7 +1242,8 @@ class _FictionalAuthenticator:
             response = {"attestationObject":p.b64(dumps({"fmt":"none","attStmt":{},"authData":data}))}
         else:
             assert public["allowCredentials"] == [{"type":"public-key","id":p.b64(self.credential_id)}]
-            data = rp_hash + b"\x05" + (1).to_bytes(4,"big")
+            self.sign_count += 1
+            data = rp_hash + b"\x05" + self.sign_count.to_bytes(4,"big")
             response = {"authenticatorData":p.b64(data),
                         "signature":p.b64(self.key.sign(data+sha256(client).digest(),ec.ECDSA(hashes.SHA256())))}
         response["clientDataJSON"] = p.b64(client)

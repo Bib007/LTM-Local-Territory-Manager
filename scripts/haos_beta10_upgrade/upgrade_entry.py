@@ -603,11 +603,17 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
                     if (normal_private_beta and same_profile
                             and getattr(store,"_haos_approved_existing_profile",False) is True
                             and os.path.lexists(deployment_root/"card-journal"/_V3_ACK11_REOPEN)):
-                        from haos_reviewed_browser_peer import serve_owned_catalog_member_work
+                        from haos_normal_catalog_issue import has_selected_shared_catalog_publication
+                        from haos_reviewed_browser_peer import (serve_owned_catalog_member_work,
+                                                               serve_reviewed_shared_catalog_member_work)
 
-                        # Only existing, independently paired ACK11 material
-                        # gets the owned task. Never fall back to stale ACK8.
-                        outcome = serve_owned_catalog_member_work(deadline=monotonic()+6)
+                        # A local selector chooses a purpose, not authority:
+                        # either worker must prove its own exact ACK11 and
+                        # signer before releasing any scope or mutation.
+                        worker = (serve_reviewed_shared_catalog_member_work
+                                  if has_selected_shared_catalog_publication(deployment_root)
+                                  else serve_owned_catalog_member_work)
+                        outcome = worker(deadline=monotonic()+6)
                         if type(outcome) is dict and outcome.get("contiguous_sequence") in (1,2,3):
                             print(f"LTM-V3-OWNED-DESKTOP-ADOPTED {outcome['contiguous_sequence']}",flush=True)
                         return

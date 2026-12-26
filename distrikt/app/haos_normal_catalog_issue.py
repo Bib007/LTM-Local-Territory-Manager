@@ -1786,6 +1786,40 @@ def issue_reviewed_v3_catalog_transport(store,profile,accounts,journal,token,*,c
         return adopt_isolated_desktop_v3_receipt(adopted,view,handoff=handoff)
 
 
+def issue_paired_shared_reviewed_catalog_link(store,profile,accounts,journal,token,*, connection,
+        credential_id,witness_key,binding,authorize,deadline,local_publishers,gate,portal_pointer,
+        card_id,read_live_scope,paper_removed,selection=None):
+    """Compose one actual guarded D20 → Portal D21 → Desktop ACK11 shared issue.
+
+    The caller owns the independently paired disposable connection. The stock
+    launcher does not mount this writer until shared member settlement exists.
+    """
+    from dataclasses import replace
+    from desktop_outbox import shared_group_offer
+    from haos_card_offer import ReviewedCatalogSelection,observe_shared_reviewed_catalog_stage
+    from portal.haos_offer_expand import _OPT,owned_catalog_offer_ids
+    from portal.haos_shared_reservation import decode_shared_group_offer
+
+    require(paper_removed is True and store._haos_card_exchange[0] is connection
+            and store._haos_card_exchange[2]==credential_id and authorize()==binding)
+    stage = observe_shared_reviewed_catalog_stage(store,profile,accounts,journal,token,card_id=card_id,
+        local_publishers=local_publishers,gate=gate,portal_pointer=portal_pointer,
+        deadline=deadline,paper_removed=paper_removed)
+    if selection is not None:
+        require(type(selection) is ReviewedCatalogSelection and selection==
+                ReviewedCatalogSelection(stage.candidate,stage.proposal_sha256,stage.portal_receipt_sha256))
+    prior,_ = decode_shared_group_offer(shared_group_offer(store.db,store._desktop_outbox.verify(),
+                                                           6,followup=True),card_pair=binding)
+    remote_card,handover = owned_catalog_offer_ids(stage.proposal_sha256)
+    pending = replace(prior,card_id=remote_card,handover_id=handover)
+    require(pending.group_id==stage.candidate.group_id)
+    return issue_reviewed_v3_catalog_transport(store,profile,accounts,journal,token,
+        connection=connection,credential_id=credential_id,witness_key=witness_key,binding=binding,
+        authorize=authorize,deadline=deadline,expected=stage.candidate,local_publisher_id=local_publishers[0],
+        gate=gate,portal_pointer=portal_pointer,read_live_scope=read_live_scope,pending_scope=pending,
+        paper_removed=True,handoff=None,opt_in=_OPT,reviewed_stage=stage)
+
+
 def issue_provisioned_v3_catalog(server,root,token,*,publisher_id,expected,paper_removed,preview=None):
     """Disposable controller entry; does not itself expose a browser route.
 
@@ -1950,6 +1984,65 @@ class DesktopReviewedCatalogIssueWorker:
                     authorize=authorize,deadline=deadline,expected=stage.candidate,local_publisher_id=publisher_id,
                     gate=gate,portal_pointer=pointer,read_live_scope=subject,pending_scope=pending_scope,
                     paper_removed=True,handoff=None,opt_in=_OPT,reviewed_stage=stage)
+
+        return _run_pending_exchange(exchange,deadline=monotonic()+7)
+
+
+    def run_shared(self,token,*,card_id,local_publishers,selection=None,paper_removed=False):
+        from distrikt.app.haos_card_workspace import _authorize_haos_desktop_card_peer,_open_authorized_card_slot
+        from distrikt.app.haos_peer_registry import HAOSDesktopPeerRegistry
+        from distrikt.app.haos_reviewed_card_sender import _run_pending_exchange
+        from haos_card_offer import ReviewedCatalogSelection,observe_shared_reviewed_catalog_stage
+        from haos_publisher_approvals import DesktopPublisherApprovals
+        from portal.haos_offer_expand import SHARED_CATALOG_ISSUE,SHARED_CATALOG_PREVIEW
+        from portal.haos_pair_setup import DESKTOP
+        from portal.haos_peer_transport import read_verified_portal_pointer
+        from portal.haos_version_gate import HAOSVersionGate,VersionPointer
+
+        require(self.root==DESKTOP and type(local_publishers) is tuple and len(local_publishers)==2
+                and len(set(local_publishers))==2 and type(paper_removed) is bool
+                and (type(selection) is ReviewedCatalogSelection if paper_removed else selection is None))
+        profile,accounts = self.server.store,self.server.accounts
+        journal = DesktopPublisherApprovals(self.root)
+        gate = HAOSVersionGate.load(self.root,role="desktop")
+        with self.server.portal_probe_lock:
+            pointer = read_verified_portal_pointer()
+        require(type(pointer) is VersionPointer and pointer.role=="portal")
+        peer = HAOSDesktopPeerRegistry()
+        account_credential = peer.transport_credential()
+        initial = peer.binding(account_credential)
+        v1 = Binding(*(getattr(initial,k) for k in Binding.__dataclass_fields__)).checked()
+        desktop_pointer = journal.pointer()
+
+        def exchange(link,*,peers,credential_id,witness_key,deadline):
+            binding,authorize,deadline = _authorize_haos_desktop_card_peer(
+                link,peers=peers,credential_id=credential_id,deadline=deadline)
+            if paper_removed:
+                with journal.checked_live_card_target(profile,accounts,token,publisher_id=local_publishers[0],
+                        gate=gate,portal_pointer=pointer,deadline=deadline) as (access,recheck):
+                    require(access.enabled is True)
+                    recheck()
+                require(journal.pointer()==desktop_pointer)
+                actor = VerifiedDesktopScope(access.account_id,access.publisher_id,access.group_id,access.revision,
+                    True,v1.portal_id,v1.epoch_id,desktop_pointer,binding=v1)
+
+                def read_actor():
+                    require(monotonic()<deadline and peer.transport_credential()==account_credential
+                            and peer.binding(account_credential)==initial)
+                    return actor
+
+            link.settimeout(deadline-monotonic())
+            link.sendall(SHARED_CATALOG_ISSUE if paper_removed else SHARED_CATALOG_PREVIEW)
+            with _open_authorized_card_slot(link,peers=peers,credential_id=credential_id,binding=binding,
+                   authorize=authorize,deadline=deadline,v3_issue_account=None) as guarded:
+                args = dict(card_id=card_id,local_publishers=local_publishers,gate=gate,portal_pointer=pointer,
+                            deadline=deadline,paper_removed=paper_removed)
+                if not paper_removed:
+                    return observe_shared_reviewed_catalog_stage(guarded,profile,accounts,journal,token,
+                                                                 readonly=True,**args)
+                return issue_paired_shared_reviewed_catalog_link(guarded,profile,accounts,journal,token,
+                    connection=link,credential_id=credential_id,witness_key=witness_key,binding=binding,
+                    authorize=authorize,read_live_scope=read_actor,selection=selection,**args)
 
         return _run_pending_exchange(exchange,deadline=monotonic()+7)
 
@@ -2353,7 +2446,74 @@ def _verify_boot_owner_review(store, view):
             and plan["prepared_index_sha256"]==sha256(view.proof.index).hexdigest())
 
 
-def verify_normal_catalog_boot_link(connection, *, binding, authorize, deadline, credential_id, witness_key):
+def has_selected_shared_catalog_publication(root):
+    """Find the candidate lane only; never authorizes serving or writing it."""
+    import json,os
+    from hashlib import sha256
+    from desktop_outbox import canonical
+    from haos_card_offer import _read_owned_catalog_review
+    from portal.haos_offer_cutover import _bytes
+    from portal.haos_offer_expand import owned_catalog_offer_ids
+
+    if not os.path.lexists(root/"catalog-shared-group-paired-review-v1.json"):
+        return False
+    review = _read_owned_catalog_review(root,"catalog-shared-group-paired-review-v1.json")
+    if not os.path.lexists(root/"card-journal"/_LOCAL_PREPARED_V3):
+        return False
+    proposal = review["receipt"]["body"]["proposal"]
+    expected = owned_catalog_offer_ids(sha256(canonical(proposal)).hexdigest())
+    raw = _bytes(root/"card-journal"/_LOCAL_PREPARED_V3)
+    plan = json.loads(raw)
+    require(canonical(plan)==raw)
+    return (plan["remote_card"],plan["handover_id"])==expected
+
+
+def _verify_boot_shared_group_review(store, view):
+    """Reopen only the exact separately reviewed shared offer and its paper hold."""
+    import json
+    from hashlib import sha256
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+    from desktop_outbox import canonical
+    from haos_card_offer import _read_owned_catalog_review
+    from haos_normal_desktop_issue import _paper_fence
+    from portal.haos_offer_cutover import _bytes
+    from portal.haos_offer_expand import owned_catalog_offer_ids,verify_shared_group_review_receipt
+
+    workspace = view.proof.floor.workspace
+    root = workspace.parent.parent
+    consent = _read_owned_catalog_review(root,"catalog-shared-group-review-v1.json")
+    paired = _read_owned_catalog_review(root,"catalog-shared-group-paired-review-v1.json")
+    require(set(paired)=={"kind","role","phase","receipt","portal_admin_public"}
+            and (paired["kind"],paired["role"],paired["phase"])==
+                ("haos-desktop-paired-shared-catalog-review-v1","desktop","review-only")
+            and type(paired["portal_admin_public"]) is str and len(paired["portal_admin_public"])==64)
+    trust = Ed25519PublicKey.from_public_bytes(bytes.fromhex(paired["portal_admin_public"]))
+    draft,members,digest = verify_shared_group_review_receipt(paired["receipt"],portal_admin=trust,
+                                                              binding=view.proof.binding)
+    require(type(consent.get("operator_id")) is str and consent["operator_id"]
+            and consent==dict(draft,role="desktop",operator_id=consent["operator_id"]))
+    checkpoint = {side:dict(revision=revision,digest=check)
+                  for side,revision,check in view.proof.floor.checkpoint}
+    require((draft["desktop_ack8"],draft["portal_ack8"])==(checkpoint["desktop"],checkpoint["portal"]))
+    plan_raw = _bytes(workspace.parent/_LOCAL_PREPARED_V3)
+    plan = json.loads(plan_raw)
+    pending = json.loads(view.proof.index)["pending"]
+    card,handover = owned_catalog_offer_ids(digest)
+    require(canonical(plan)==plan_raw and pending["card_id"]==card and plan["remote_card"]==card)
+    require(plan["handover_id"]==handover and plan["paper_removed"] is True)
+    require((draft["card_id"],draft["group_id"],draft["workspace_revision"])==
+            (plan["local_card"],plan["group"],plan["profile_revision"]))
+    require(plan["group"]==view.proof.floor.group)
+    require((plan["account"],plan["publisher"]) in {(account,publisher) for account,publisher,_ in members})
+    require(plan["prepared_index_sha256"]==sha256(view.proof.index).hexdigest())
+    row = store.db.execute("SELECT local_id FROM d20_cards WHERE card_id=?",(card,)).fetchone()
+    require(row is not None and tuple(row)==(plan["local_card"],))
+    require(_paper_fence(root,plan["local_card"]))
+    return draft
+
+
+def verify_normal_catalog_boot_link(connection, *, binding, authorize, deadline, credential_id, witness_key,
+                                    shared=False):
     """Normal role-owned cold validation, not a member or writer lease."""
     import os,json
     from desktop_outbox import canonical,guard_path,read_guard
@@ -2382,13 +2542,22 @@ def verify_normal_catalog_boot_link(connection, *, binding, authorize, deadline,
     args = dict(binding=binding,marker=marker,authorize=authorize,deadline=deadline,
                 credential_id=credential_id,witness_key=witness_key)
     have_progress = any(os.path.lexists(folder/_d23_reopen_filename(i)) for i in (1,2,3))
+    require(type(shared) is bool)
     if have_progress:
-        with reopen_v3_d23_from_durable_material(**args) as (store,view,_):
-            _verify_boot_owner_review(store,view)
+        with reopen_v3_d23_from_durable_material(**args) as (store,view,progress):
+            if shared:
+                from portal.haos_offer_expand import _shared_group_review_members
+
+                review = _verify_boot_shared_group_review(store,view)
+                original = json.loads((progress.prefix or progress.events)[0])["payload"]
+                require((original["account_id"],original["publisher_id"]) in
+                        {(account,publisher) for account,publisher,_ in _shared_group_review_members(review)})
+            else:
+                _verify_boot_owner_review(store,view)
             count = high(store.db)
     else:
         with reopen_v3_ack11_from_durable_material(**args) as (store,view):
-            _verify_boot_owner_review(store,view)
+            (_verify_boot_shared_group_review if shared else _verify_boot_owner_review)(store,view)
             count = high(store.db)
             require(count==0)
     require(authorize()==binding and monotonic()<deadline)
@@ -2399,14 +2568,54 @@ def probe_normal_catalog_boot_recovery():
     """Run once in the ordinary startup probe using the established V2 relay."""
     from distrikt.app.haos_card_workspace import _authorize_haos_desktop_card_peer
     from distrikt.app.haos_reviewed_card_sender import _run_pending_exchange
+    from portal.haos_pair_setup import DESKTOP
 
+    shared = has_selected_shared_catalog_publication(DESKTOP)
     def recover(link,*,peers,credential_id,witness_key,deadline):
         binding,authorize,deadline = _authorize_haos_desktop_card_peer(link,peers=peers,
                                                                 credential_id=credential_id,deadline=deadline)
         return verify_normal_catalog_boot_link(link,binding=binding,authorize=authorize,deadline=deadline,
-                                                credential_id=credential_id,witness_key=witness_key)
+                                                credential_id=credential_id,witness_key=witness_key,shared=shared)
 
     return _run_pending_exchange(recover,deadline=monotonic()+7)
+
+
+def discover_shared_catalog_winner_link(link, *, binding, authorize, deadline):
+    """One cold, paired discovery of the candidate account/step; no mutation."""
+    import json
+    from desktop_outbox import canonical,guard_path,read_guard
+    from haos_card_offer import _read_owned_catalog_review
+    from portal.haos_card_delivery_transport import _frame
+    from portal.haos_offer_ack_reconcile import SHARED_CATALOG_WINNER_STATUS
+    from portal.haos_offer_expand import _shared_group_review_members
+    from portal.haos_pair_setup import DESKTOP
+    from scripts.ltm2_fictional_pair_marker import _pointer,negotiate_congregation_card_marker
+
+    consent = _read_owned_catalog_review(DESKTOP,"catalog-shared-group-review-v1.json")
+    draft = {k:v for k,v in consent.items() if k not in {"role","operator_id"}}
+    members = _shared_group_review_members(draft)
+    folder = DESKTOP/"card-journal"/"workspace"
+
+    def current():
+        guard = read_guard(guard_path(folder))
+        require(guard["status"]=="committed" and guard["state"]["stream_sequence"]==11
+                and guard["state"]["card_offer_catalog"]["format"]=="haos-card-offer-catalog-v3-adopted")
+        return guard["state"]
+
+    require(draft["binding"]==vars(binding) and authorize()==binding and monotonic()<deadline)
+    link.settimeout(deadline-monotonic())
+    link.sendall(SHARED_CATALOG_WINNER_STATUS)
+    marker = negotiate_congregation_card_marker("desktop",link,local_journal=current,
+                                              authorize=authorize,deadline=deadline)
+    raw = _frame(link,b"W",1024,deadline)
+    require(authorize()==binding and marker._pair["desktop"]==_pointer("desktop",current()))
+    if raw==b"0":
+        return None
+    row = json.loads(raw)
+    require(type(row) is dict and row.keys()=={"account_id","step"} and canonical(row)==raw
+            and row["account_id"] in {member[0] for member in members}
+            and type(row["step"]) is int and 1<=row["step"]<=3)
+    return row
 
 
 def next_owned_catalog_settlement_step(*, binding, authorize, witness_key):
@@ -2467,8 +2676,8 @@ def poll_next_owned_catalog_settlement(*, deadline):
 
 
 def settle_owned_first_claim_link(link, *, binding, authorize, peers, credential_id, witness_key, deadline,
-                                  step=1):
-    """Settle exactly the next owned loan event; never send a member action."""
+                                  step=1,shared_account=None):
+    """Settle exactly the next owned or explicitly reviewed shared loan event; never send a member action."""
     import json,os
     from datetime import datetime,timezone
     from uuid import uuid4
@@ -2477,7 +2686,8 @@ def settle_owned_first_claim_link(link, *, binding, authorize, peers, credential
     from haos_card_offer import _read_owned_catalog_review
     from portal.card_delivery import MAX_SYNC
     from portal.haos_card_delivery_transport import _frame
-    from portal.haos_offer_ack_reconcile import OWNED_CATALOG_CLAIM_RECEIPT,owned_claim_poll_guard
+    from portal.haos_offer_ack_reconcile import (OWNED_CATALOG_CLAIM_RECEIPT,SHARED_CATALOG_CLAIM_RECEIPT,
+                                                  owned_claim_poll_guard)
     from portal.haos_card_provision import read_card_slot
     from hashlib import sha256
     from portal.haos_pair_setup import DESKTOP
@@ -2486,8 +2696,18 @@ def settle_owned_first_claim_link(link, *, binding, authorize, peers, credential
 
     root = DESKTOP
     folder = root/"card-journal"
-    draft = _read_owned_catalog_review(root,"catalog-issuance-local-consent-v1.json")["proposal"]
-    account = uuid(draft["candidate"]["account_id"])
+    verify_review = _verify_boot_owner_review
+    if shared_account is not None:
+        from portal.haos_offer_expand import _shared_group_review_members
+
+        consent = _read_owned_catalog_review(root,"catalog-shared-group-review-v1.json")
+        draft = {k:v for k,v in consent.items() if k not in {"role","operator_id"}}
+        account = uuid(shared_account)
+        member, = (row for row in _shared_group_review_members(draft) if row[0]==account)
+        verify_review = _verify_boot_shared_group_review
+    else:
+        draft = _read_owned_catalog_review(root,"catalog-issuance-local-consent-v1.json")["proposal"]
+        account = uuid(draft["candidate"]["account_id"])
     require(draft["binding"]==vars(binding) and authorize()==binding and type(step) is int and 1<=step<=3
             and not os.path.lexists(folder/_d23_prepared_recovery_filename(step)))
     present = tuple(i for i in (1,2,3) if os.path.lexists(folder/_d23_reopen_filename(i)))
@@ -2518,7 +2738,7 @@ def settle_owned_first_claim_link(link, *, binding, authorize, peers, credential
         require(len(events)==step and events[-1]["event_type"]==kind
                 and events[0]["payload"]["account_id"]==account)
     link.settimeout(deadline-monotonic())
-    link.sendall(OWNED_CATALOG_CLAIM_RECEIPT)
+    link.sendall(SHARED_CATALOG_CLAIM_RECEIPT if shared_account is not None else OWNED_CATALOG_CLAIM_RECEIPT)
     _frame(link,b"U",36,deadline,account.encode("ascii"))
     _frame(link,b"N",1,deadline,str(step).encode("ascii"))
     require(_frame(link,b"Y",1,deadline)==b"1")
@@ -2536,14 +2756,14 @@ def settle_owned_first_claim_link(link, *, binding, authorize, peers, credential
         require(observed==prior)
         with open_isolated_desktop_v3_receipt(view) as store:
             require(high(store.db)==0 and store._desktop_outbox.verify()==prior)
-            _verify_boot_owner_review(store,view)
+            verify_review(store,view)
             snapshot = _capture_v3_catalog(store._desktop_outbox,view,credential_id)
     else:
         with reopen_v3_d23_from_durable_material(binding=binding,marker=marker,authorize=authorize,deadline=deadline,
                 credential_id=credential_id,witness_key=witness_key,_pending_guard=pending_portal,
                 _committed_count=step-1) as (store,view,previous):
             require(high(store.db)==step-1 and store._desktop_outbox.verify()==prior)
-            _verify_boot_owner_review(store,view)
+            verify_review(store,view)
             snapshot = _capture_v3_catalog(store._desktop_outbox,view,credential_id)
     card = json.loads(view.proof.index)["pending"]
     body = dict(receive_after=dict(stream_id=pending_portal["state"]["portal_stream"],sequence=0),max_events=3)
@@ -2566,6 +2786,9 @@ def settle_owned_first_claim_link(link, *, binding, authorize, peers, credential
         previous=previous)
     require(len(progress.prefix)==step-1 and len(progress.events)==1
             and json.loads(progress.events[0])["event_type"]==kind)
+    if shared_account is not None:
+        claim = json.loads((progress.prefix or progress.events)[0])["payload"]
+        require((claim["account_id"],claim["publisher_id"])==member[:2])
     adopted,_ = import_isolated_v3_progress_evidence(progress,peers=peers,connection=link,
         credential_id=credential_id,witness_key=witness_key,_recover_prepared=original is not None)
     return adopted

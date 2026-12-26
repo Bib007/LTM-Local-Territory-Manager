@@ -47,12 +47,61 @@ def receive_ack_catalog_progress(link,*,scope_for,registry,binding,credential_id
 V3_CATALOG_PROGRESS = b"LTM-CARD-CATPROG--3"
 
 
+SHARED_CATALOG_CLAIM_RECEIPT = b"LTM-CARD-SHAREDREC1"
+
+
+SHARED_CATALOG_WINNER_STATUS = b"LTM-CARD-SHAREWIN-1"
+
+
+def send_shared_catalog_winner_status(link, *, registry,binding,credential_id,tls,authorize,deadline):
+    """Recover a private installation-level hint, not a D23 receipt or write."""
+    import json
+
+    from .haos_card_activation import _authorize_portal
+    from .haos_card_journal import _open_portal_card_snapshot
+    from .haos_card_startup import _read_shared_portal_catalog_review
+    from .haos_offer_expand import checked_isolated_loan_prefix,owned_catalog_offer_ids
+
+    require(authorize()==binding)
+    _,_,draft,members,digest = _read_shared_portal_catalog_review(binding,credential_id)
+    card,_ = owned_catalog_offer_ids(digest)
+    marker,_ = _negotiate_portal_card_journal(link,registry=registry,binding=binding,
+                                             credential_id=credential_id,tls=tls,deadline=deadline)
+    with _open_portal_card_snapshot(registry,binding) as (db,current):
+        guard = current()
+        require(guard["status"]=="committed" and guard["state"]["watermark"]==11
+                and _pointer("portal",guard)==marker._pair["portal"])
+        _authorize_portal(db,link,tls=tls,registry=registry,binding=binding,credential_id=credential_id)
+        generation,group, = db.execute("SELECT generation,group_id FROM c64_shared_groups WHERE card_id=?",
+                                        (card,)).fetchone() or (None,None)
+        require(type(generation) is int and generation>0 and group==draft["group_id"])
+        events = [json.loads(row[0]) for row in db.execute("""SELECT o.envelope FROM events e
+            JOIN c64_outbox o ON o.event_id=e.event_id WHERE e.stream_id=? ORDER BY e.stream_sequence LIMIT 4""",
+            (guard["state"]["portal_stream"],))]
+        if not events:
+            info = b"0"
+        else:
+            claim = events[0]["payload"]
+            candidate = (claim["account_id"],claim["publisher_id"])
+            require(candidate in {member[:2] for member in members})
+            checked_isolated_loan_prefix(events,card_key=(card,generation),
+                                         account_id=candidate[0],publisher_id=candidate[1])
+            disposition = ((1,1,1),(2,2,1),(3,2,0))[len(events)-1]
+            row = db.execute("""SELECT account_id,publisher_id,loan_revision,cycle_revision,active
+                FROM c64_loans WHERE loan_id=? AND card_id=? AND generation=?""",
+                (claim["loan_id"],card,generation)).fetchone()
+            require(row is not None and tuple(row)==(*candidate,*disposition))
+            info = _pack(dict(account_id=candidate[0],step=len(events)))
+    require(authorize()==binding)
+    _frame(link,b"W",1024,deadline,info)
+
+
 def receive_isolated_v3_catalog_progress(link,*,scope_for,registry,binding,credential_id,tls,
-                                           witness_key,authorize,deadline,opt_in,owned_claim=False):
+                                           witness_key,authorize,deadline,opt_in,owned_claim=False,shared_claim=False):
     """Send committed evidence for one exact authorized 9–11 lane, never an ACK."""
     from .haos_offer_expand import _OPT
 
-    require(opt_in==_OPT and authorize()==binding)
+    require(opt_in==_OPT and authorize()==binding and (not shared_claim or owned_claim))
     account = uuid(_frame(link,b"U",36,deadline).decode("ascii"))
     step = None
     if owned_claim:
@@ -66,9 +115,17 @@ def receive_isolated_v3_catalog_progress(link,*,scope_for,registry,binding,crede
         from .haos_card_startup import _read_owned_portal_catalog_review
         from .haos_offer_expand import owned_catalog_offer_ids
 
-        review = _read_owned_portal_catalog_review(binding,credential_id)
-        require((initial.account_id,initial.publisher_id,initial.group_id)==
-                (review["account_id"],review["publisher_id"],review["group_id"]))
+        if shared_claim:
+            from .haos_card_startup import _read_shared_portal_catalog_review
+
+            _,_,draft,members,digest = _read_shared_portal_catalog_review(binding,credential_id)
+            require((initial.account_id,initial.publisher_id,initial.revision) in members
+                    and initial.group_id==draft["group_id"] and initial.role=="publisher")
+        else:
+            review = _read_owned_portal_catalog_review(binding,credential_id)
+            require((initial.account_id,initial.publisher_id,initial.group_id)==
+                    (review["account_id"],review["publisher_id"],review["group_id"]))
+            digest = review["desktop_proposal_sha256"]
         _frame(link,b"Y",1,deadline,b"1")
     inputs = dict(registry=registry,binding=binding,credential_id=credential_id,tls=tls)
     marker,_ = _negotiate_portal_card_journal(link,deadline=deadline,**inputs)
@@ -88,7 +145,7 @@ def receive_isolated_v3_catalog_progress(link,*,scope_for,registry,binding,crede
     generation = int.from_bytes(generation_raw,"big")
     require(generation>0)
     if owned_claim:
-        require(card_id==owned_catalog_offer_ids(review["desktop_proposal_sha256"])[0])
+        require(card_id==owned_catalog_offer_ids(digest)[0])
     snapshot = _frame(link,b"O",MAX_SYNC,deadline)
     request = _frame(link,b"Q",MAX_SYNC,deadline)
     slot = read_card_slot(registry.path.parent,role="portal",binding=binding)

@@ -742,6 +742,11 @@ else:
         invite(target)
         print(json.dumps({"status":"fictional_target_membership_ready"}))
         raise SystemExit(0)
+    if action=="invite-foreign-shared":
+        foreign=change("publisher.save",{"name":"TEST HAOS Foreign","group":"TEST-SYD"})["id"]
+        invite(foreign)
+        print(json.dumps({"status":"invited"}))
+        raise SystemExit(0)
     if action=="invite":
         invite(packet["publisher"])
         print(json.dumps({"status":"invited"}))
@@ -836,7 +841,7 @@ else:
                "catalog-offline-no-paper-loan")
         print(json.dumps({"catalog_paper_fences":True}))
         raise SystemExit(0)
-    expect(action in ("issue","issue-shared","issue-catalog","issue-expansion","issue-owned-expansion"),"normal-test-issue")
+    expect(action in ("issue","issue-shared","issue-catalog","issue-expansion","issue-owned-expansion","issue-owned-shared-expansion"),"normal-test-issue")
     card=packet["card"]
     selection={"card_id":card,"publisher_id":packet["publisher"]}
     if action=="issue-shared":
@@ -867,13 +872,24 @@ else:
         expect(recorded.get("status")=="paired_review_recorded"
                and recorded.get("proposal_sha256")==review["proposal_sha256"],"owned-expansion-reviewed")
         selection["catalog_owned_reviewed_issue"]=True
+    if action=="issue-owned-shared-expansion":
+        call("/api/portal/card-plan",{"card_id":card,"planned":True})
+        stage("v3-owned-shared-review")
+        selection["second_publisher_id"]=packet["second_publisher"]
+        review=call("/api/portal/card-preview",dict(selection,catalog_shared_group_review=True))
+        expect(review.get("status")=="shared_group_review_only" and "confirmation" not in review,
+               "owned-expansion-review-only")
+        recorded=call("/api/portal/card-preview",{
+            "confirm_shared_group_review":review["shared_review_confirmation"],"acknowledge_review_only":True})
+        expect(recorded.get("status")=="paired_shared_group_review_recorded","owned-expansion-reviewed")
+        selection["catalog_shared_reviewed_issue"]=True
     if action=="issue-catalog":stage("catalog-preview")
-    if action in ("issue-expansion","issue-owned-expansion"):stage("v3-preview")
+    if action in ("issue-expansion","issue-owned-expansion","issue-owned-shared-expansion"):stage("v3-preview")
     confirmation=call("/api/portal/card-preview",selection)
-    if action in ("issue-shared","issue-catalog","issue-expansion","issue-owned-expansion"):
+    if action in ("issue-shared","issue-catalog","issue-expansion","issue-owned-expansion","issue-owned-shared-expansion"):
         expect(confirmation.get("group")=="TEST-NORD","shared-operator-reviewed-group")
     if action=="issue-catalog":stage("catalog-paper-confirm-and-issue")
-    if action in ("issue-expansion","issue-owned-expansion"):stage("v3-paper-confirm-and-issue")
+    if action in ("issue-expansion","issue-owned-expansion","issue-owned-shared-expansion"):stage("v3-paper-confirm-and-issue")
     result=call("/api/portal/card-issue",{"confirmation":confirmation["confirmation"],"paper_removed":True})
     if result != {"status":"received"}:
         state=result.get("status")
@@ -1194,7 +1210,7 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
 
 
 
-def run_installed_journey(transport, context, staff_context, *, number="TEST-HAOS-01", shared=False, catalog=False,
+def run_installed_journey(transport, context, staff_context, *, foreign_context=None, number="TEST-HAOS-01", shared=False, catalog=False,
                           reset_context=None, legacy_mail=False, group_change=False, transfer_context=None):
     """Drive the normal APIs behind Desktop's operator controls; no fixture credentials."""
     from secrets import token_urlsafe
@@ -1204,7 +1220,8 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
     if type(transport) is not NormalInstalledTransport:
         raise ValueError("Exact installed normal transport is required")
     administrator = "Test!" + token_urlsafe(24) + "7"
-    owned_catalog = shared and catalog and os.environ.get("LTM_CI_CATALOG_V3_OWNED")=="1"
+    owned_catalog = shared and catalog and any(os.environ.get(name)=="1" for name in (
+        "LTM_CI_CATALOG_V3_OWNED","LTM_CI_CATALOG_V3_SHARED_OWNED"))
     prepare = ("prepare-reset" if reset_context is not None else "prepare-owned-catalog" if owned_catalog
                else "prepare-shared" if shared else "prepare")
     packet = dict(action=prepare,
@@ -1283,7 +1300,7 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
     response = transport.browser_bridge()
 
     def operator(action,publisher,**fields):
-        if action not in ("statistics-review","statistics","group","proposal-review","invite","ib-review","reset-paper-snapshot"):
+        if action not in ("statistics-review","statistics","group","proposal-review","invite","invite-foreign-shared","ib-review","reset-paper-snapshot"):
             raise ValueError("Unexpected normal Desktop browser operation")
         transport.checkpoint = "normal-operator-" + action
         packet=dict(action=action,administrator=administrator,publisher=publisher,**fields)
@@ -1409,7 +1426,8 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
             next_card.update(created)
             return run_desktop("issue-catalog",card=next_card["card"])
 
-        owned_expansion = catalog and os.environ.get("LTM_CI_CATALOG_V3_OWNED")=="1"
+        shared_owned = catalog and os.environ.get("LTM_CI_CATALOG_V3_SHARED_OWNED")=="1"
+        owned_expansion = shared_owned or catalog and os.environ.get("LTM_CI_CATALOG_V3_OWNED")=="1"
         expansion = owned_expansion or catalog and os.environ.get("LTM_CI_CATALOG_V3")=="1"
         third = {}
         third_number = "TEST-HAOS-CATALOG-03"
@@ -1419,6 +1437,8 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
             if set(created)!={"card"}:
                 raise ValueError("Unexpected third fictional card result")
             third.update(created)
+            if shared_owned:
+                return run_desktop("issue-owned-shared-expansion",card=third["card"],second_publisher=chosen["staff"])
             return run_desktop("issue-owned-expansion" if owned_expansion else "issue-expansion",card=third["card"])
 
         def expansion_receipt(*,sequence):
@@ -1437,6 +1457,11 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
                 sleep(.2)
             raise ValueError("Desktop did not confirm the exact V3 progress")
 
+        def invite_foreign():
+            if operator("invite-foreign-shared",chosen["publisher"])!={"status":"invited"}:
+                raise ValueError("The installed foreign account was not enrolled")
+            return invitation()
+
         transport.checkpoint = "normal-shared-browser"
         result = run_shared_browser_journey(context, staff_context, private_response=response,
             first_invitation=first_handoff, invite_second=invite_second, card_number=number,
@@ -1446,7 +1471,8 @@ def run_installed_journey(transport, context, staff_context, *, number="TEST-HAO
             issue_expansion=issue_catalog_expansion if expansion else None,
             expansion_number=third_number if expansion else None,
             expansion_receipt=expansion_receipt if expansion else None,
-            restart_owned_expansion=owned_expansion)
+            restart_owned_expansion=owned_expansion,shared_owned_expansion=shared_owned,
+            foreign_context=foreign_context,invite_foreign=invite_foreign if shared_owned else None)
         transport.checkpoint="paper-without-portal"
         transport.run("ha","apps","stop","local_"+SLUGS[PORT],timeout=150)
         if run_desktop("paper-offline")!={"paper_without_portal":True}:
@@ -1696,6 +1722,10 @@ def main():
                 elif reviewed_transfer:
                     with browser.new_context(service_workers="block") as replacement:
                         result=run_installed_journey(transport,context,staff_context,transfer_context=replacement)
+                elif catalog and os.environ.get("LTM_CI_CATALOG_V3_SHARED_OWNED")=="1":
+                    with browser.new_context(service_workers="block") as foreign_context:
+                        result = run_installed_journey(transport,context,staff_context,foreign_context=foreign_context,
+                                                       shared=shared,catalog=catalog)
                 else:
                     result = run_installed_journey(transport,context,staff_context,shared=shared,catalog=catalog,
                                                    group_change=group_change)
@@ -1714,7 +1744,7 @@ def main():
         print("Installed F32 reset rejected the old fictional passkey and code, registered a new key and preserved Desktop paper records.")
         return
     if catalog:
-        expansion = any(os.environ.get(name)=="1" for name in ("LTM_CI_CATALOG_V3","LTM_CI_CATALOG_V3_OWNED"))
+        expansion = any(os.environ.get(name)=="1" for name in ("LTM_CI_CATALOG_V3","LTM_CI_CATALOG_V3_OWNED","LTM_CI_CATALOG_V3_SHARED_OWNED"))
         transport.checkpoint = "normal-catalog-result-v3" if expansion else "normal-catalog-result-v2"
         try:
             _require_catalog_result(result,expansion=expansion)

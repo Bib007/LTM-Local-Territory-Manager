@@ -74,8 +74,10 @@ class _ReviewedV3CatalogRead:
 class _ReviewedV3MemberRehearsal(_ReviewedV3CatalogRead):
     """Sealed, disposable ACK11 member-action lease. No progress receipt is implied."""
 
-    def __init__(self, *, target_key=None, **kwargs):
+    def __init__(self, *, target_key=None,require_ready_claim=False,**kwargs):
         super().__init__(**kwargs)
+        require(type(require_ready_claim) is bool and (not require_ready_claim or target_key is not None))
+        self.require_ready_claim = require_ready_claim
         self.attempted = False
         self.target_key, self.attempt_account = target_key, None
 
@@ -86,7 +88,7 @@ class _ReviewedV3MemberRehearsal(_ReviewedV3CatalogRead):
         self.authorize()
         intent = self.inbox.read_isolated_adopted_v3_catalog(self.raw,connection=self.connection,
             session=session,evidence=evidence,read_live_scope=self.scope,deadline=self.deadline,
-            opt_in=_OPT,member_intent_only=True)
+            opt_in=_OPT,member_intent_only=True,require_ready_claim=self.require_ready_claim)
         if self.target_key is not None:
             fields = intent[1]
             require((fields["card_id"],fields["generation"])==self.target_key)
