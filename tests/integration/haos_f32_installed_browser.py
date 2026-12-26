@@ -206,15 +206,25 @@ def run_reset_browser(transport, desktop_context, old_context, new_context, *,
             if submitted.value.json()!={"error":"Du har ikke rettighed til denne handling."}:
                 raise ValueError("Offline attempt returned unexpected data")
             return
-        sent = receipt(submitted.value, "mail_accepted")
+        receipt(submitted.value, "mail_accepted")
         if current_link is not None:
-            # The authenticated Desktop already received this exact new code
-            # and its cutoff. The previously verified link identifies the same
-            # paired device and account. Avoid a separate remote CLI hop here.
-            code, expires_at = sent.get("code"), sent.get("expires_at")
-            if not reset or type(code) is not str or re.fullmatch(r"[a-f0-9]{64}", code) is None or type(expires_at) is not int:
-                raise ValueError("No current private invitation receipt")
-            return {"link": current_link, "code": code, "expires_at": expires_at}
+            # Only the disposable Supervisor operator may read this fixture.
+            # The known account avoids separate --pending and --take calls.
+            steps = phase("portal-read-unused-expiry-handoff")
+            account = parse_qs(urlsplit(current_link).fragment, strict_parsing=True).get("account", [])
+            if (not reset or len(account) != 1
+                    or re.fullmatch(r"[a-f0-9-]{36}", account[0]) is None):
+                raise ValueError("Invalid fixture expiry account")
+            handoff = json.loads(transport.command(
+                "portal", "python3", "-m", "portal.haos_invitation_handoff",
+                "--take", account[0], timeout=35,
+            ).stdout)
+            if (type(handoff) is not dict or set(handoff) != {"link", "code", "expires_at"}
+                    or handoff["link"] != current_link or type(handoff["expires_at"]) is not int
+                    or type(handoff["code"]) is not str
+                    or re.fullmatch(r"[a-f0-9]{64}", handoff["code"]) is None):
+                raise ValueError("Invalid disposable Portal expiry handoff")
+            return handoff
         if not reset:
             steps = phase(prefix + "enable-access")
             for delay in (350, 600, 950, 1400, 0):
