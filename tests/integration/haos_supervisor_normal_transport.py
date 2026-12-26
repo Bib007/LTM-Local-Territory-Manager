@@ -1220,8 +1220,7 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
         def step(selector,status):
             phase("reviewed-"+status)
             button=page.locator(selector)
-            readonly=status in ("review_only","target_review_only")
-            for attempt in range(6 if readonly else 1):
+            for attempt in range(6):
                 expect(button).to_be_visible(timeout=16000)
                 with response("/api/portal/publisher-group-intent") as reply:
                     button.click()
@@ -1229,10 +1228,11 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
                 blocked=(reply.value.status==400 and body=={"error":"En forbindelsestest kører allerede."})
                 if reply.value.status==200 and body.get("status")==status:
                     return
-                if not (readonly and blocked and attempt<5):
+                if not blocked or attempt==5:
                     break
-                # A confirmed pre-commit busy refusal can retry a read-only
-                # preview. Do not retry commits or any ambiguous response.
+                # This exact refusal comes from the nonblocking portal lock,
+                # before reading the pointer, opening a peer connection or
+                # performing any change. Never retry an ambiguous response.
                 page.wait_for_timeout(350+attempt*173)
             if reply.value.status!=200 or body.get("status")!=status:
                 code=("precommit-probe-busy" if blocked else
