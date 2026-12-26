@@ -376,7 +376,9 @@ def transfer_recovery_invitation(store, gate, *, witnessed, read_desktop, deadli
             "user":{"id":p.b64(UUID(scope.account_id).bytes),"name":scope.account_id,"displayName":"LTM account"},
             "pubKeyCredParams":[{"type":"public-key","alg":-7}],
             "authenticatorSelection":{"residentKey":"required","userVerification":"required"},
-            "attestation":"none","timeout":(expiry-issued)*1000}}
+            # The closed-scope check above permits only revoked prior keys.
+            # The browser converts this descriptor list before calling WebAuthn.
+            "excludeCredentials":[],"attestation":"none","timeout":(expiry-issued)*1000}}
 
     if _browser_db is not None:
         require(redemption is not None and _owned_db is None and _slot_owned(store.folder)

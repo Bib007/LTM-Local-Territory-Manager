@@ -887,6 +887,7 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
                         original_session=client.session
                         options=dispatch(lambda:client.send("auth.transfer.redeem",{"invitation_token":step["handoff"]}))
                         self.assertEqual(options["kind"],"registration")
+                        self.assertEqual(options["publicKey"]["excludeCredentials"],[])
                         staged=dispatch(lambda:client.send("auth.transfer.register",
                                       {"credential":step["authenticator"].respond(options)}))
                         self.assertEqual(staged,{"status":"credential_staged"})
