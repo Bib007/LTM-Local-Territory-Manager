@@ -2,7 +2,7 @@
 import base64
 import json
 import re
-from time import sleep, time
+from time import monotonic, sleep, time
 from urllib.parse import parse_qs, urlsplit
 
 from f32_supervisor_mail import KEY, ORIGINAL, REPLACEMENT
@@ -208,23 +208,24 @@ def run_reset_browser(transport, desktop_context, old_context, new_context, *,
             return
         receipt(submitted.value, "mail_accepted")
         if current_link is not None:
-            # Only the disposable Supervisor operator may read this fixture.
-            # The known account avoids separate --pending and --take calls.
-            steps = phase("portal-read-unused-expiry-handoff")
+            # Read the actual envelope from the no-network provider seam.
+            # The stock Portal handoff may have been collected during reissue.
+            steps = phase("desktop-fake-provider-read-unused-envelope")
+            accepted_at = monotonic()
             account = parse_qs(urlsplit(current_link).fragment, strict_parsing=True).get("account", [])
             if (not reset or len(account) != 1
                     or re.fullmatch(r"[a-f0-9-]{36}", account[0]) is None):
                 raise ValueError("Invalid fixture expiry account")
             handoff = json.loads(transport.command(
-                "portal", "python3", "-m", "portal.haos_invitation_handoff",
-                "--take", account[0], timeout=35,
+                "desktop", "python3", "-I", "/opt/distrikt/f32_supervisor_mail.py",
+                "--take-f32", account[0], timeout=20,
             ).stdout)
-            if (type(handoff) is not dict or set(handoff) != {"link", "code", "expires_at"}
-                    or handoff["link"] != current_link or type(handoff["expires_at"]) is not int
+            if (type(handoff) is not dict or set(handoff) != {"account", "link", "code", "recipient"}
+                    or handoff["account"] != account[0] or handoff["recipient"] != recipient
                     or type(handoff["code"]) is not str
                     or re.fullmatch(r"[a-f0-9]{64}", handoff["code"]) is None):
-                raise ValueError("Invalid disposable Portal expiry handoff")
-            return handoff
+                raise ValueError("Invalid disposable provider envelope")
+            return dict(handoff, accepted_at=accepted_at)
         if not reset:
             steps = phase(prefix + "enable-access")
             for delay in (350, 600, 950, 1400, 0):
@@ -459,12 +460,12 @@ def run_reset_browser(transport, desktop_context, old_context, new_context, *,
             expiry_sample=invite(REPLACEMENT,reset=True,current_link=replacement["link"])
             if expiry_sample["code"] in (original["code"],replacement["code"]):
                 raise ValueError("The expiry sample is not a fresh invitation")
-            expires=expiry_sample["expires_at"]
-            remaining=expires-time() if type(expires) is int else -1
-            if not 0 < remaining <= 61:
-                raise ValueError("Unexpected live expiry-sample interval")
+            if expiry_sample["link"] != replacement["link"]:
+                open_entry(expiring, expiry_sample)
+            # Enrollment issues a code for at most 60 seconds, before the
+            # provider acknowledges it. Wait past that maximum in real time.
             steps=phase("portal-unused-code-expires")
-            sleep(remaining+1.1)
+            sleep(max(0, expiry_sample["accepted_at"] + 62 - monotonic()))
             enter_code(expiring,expiry_sample["code"])
             deny(expiring)
             if expiry_keys():
