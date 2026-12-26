@@ -347,8 +347,10 @@ def serve_reviewed_shared_catalog_member_work(*, deadline):
         hint = _run_pending_exchange(browser,deadline=deadline)
     except (OSError,ValueError,RuntimeError):
         hint = False
-    if hint is True:
-        return True
+    # A successful availability/Mine read is not proof that earlier
+    # receipts are current. It may be the only fresh scope lookup after
+    # a previous response was lost or another browser used the same port.
+    # Discover a committed winner on a distinct read-only connection.
 
     def discover(link,*,peers,credential_id,witness_key,deadline):
         binding,authorize,deadline = _authorize_haos_desktop_card_peer(
@@ -357,7 +359,7 @@ def serve_reviewed_shared_catalog_member_work(*, deadline):
 
     winner = _run_pending_exchange(discover,deadline=monotonic()+7)
     if winner is None:
-        return False
+        return hint is True
 
     def settle(link,*,peers,credential_id,witness_key,deadline):
         binding,authorize,deadline = _authorize_haos_desktop_card_peer(

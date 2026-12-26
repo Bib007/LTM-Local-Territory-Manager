@@ -12,6 +12,9 @@ const review={form,hidden:false,closest:()=>panel};
 const save={form,hidden:true,closest:()=>panel};
 const keyOffer={form,hidden:false,dataset:{publisher:'same-person'},closest:()=>panel};
 const keyAck={form,hidden:true,dataset:{},closest:()=>panel};
+const drain={form,hidden:false,dataset:{publisher:'same-person'},closest:()=>panel};
+const retire={form,hidden:true,dataset:{},closest:()=>panel};
+let drainResponse=null;
 class RequestError extends Error{constructor(kind){super(kind);this.kind=kind;}}
 let keyGuard=null;
 const panel={dataset:{},hidden:false,disabled:false,querySelector:name=>({
@@ -19,6 +22,8 @@ const panel={dataset:{},hidden:false,disabled:false,querySelector:name=>({
  '[data-group-intent-save]':save,
  '[data-group-intent-key-offer]':keyOffer,
  '[data-group-intent-key-ack]':keyAck,
+ '[data-group-intent-drain]':drain,
+ '[data-group-intent-retire]':retire,
  '[data-group-intent-status]':status
 })[name]};
 const receipt={publisher_id:'same-person',source_group:'TEST-NORD',target_group:'TEST-SYD',
@@ -29,6 +34,7 @@ const scope={document:{addEventListener(name,fn){callbacks[name]=fn;}},
   assert.equal(url,'/api/portal/publisher-group-intent');
   if(body.stage_key_offer&&keyGuard)throw new RequestError(keyGuard);
   calls.push(JSON.parse(JSON.stringify(body)));
+  if(body.stage_joined_drain||body.stage_retire_old)return {json:async()=>drainResponse};
   if(body.stage_key_offer)return {json:async()=>({status:'reviewed_staged_key_transferred'})};
   return {json:async()=>({...receipt,status:body.review?'intent_recorded':'review_only'})};
  }};
@@ -67,4 +73,23 @@ const click=button=>callbacks.click({target:{closest:()=>button}});
  assert.deepEqual(calls.at(-1),{publisher_id:'same-person',stage_key_offer:true});
  assert.equal(keyAck.hidden,false);
  assert.equal(keyAck.dataset.publisher,'same-person');
+ drainResponse={status:'portal_readiness_recorded'};
+ await click(drain);
+ assert.equal(retire.hidden,false);
+ drainResponse={status:'old_group_obligations_pending',cards_pending:true,ib_pending:false};
+ await click(retire);
+ assert.match(status.textContent,/ikke frigivet efter retur/);
+ assert.equal(retire.hidden,true);
+ assert.equal(drain.hidden,false);
+ for(const [cards_pending,ib_pending,expected] of [
+  [false,true,/^IB-sager/],[true,true,/^Kort og IB-sager/],
+  [false,false,/^Kunne ikke bekræfte/],['true',false,/^Kunne ikke bekræfte/]
+ ]){
+  drainResponse={status:'old_group_obligations_pending',cards_pending,ib_pending};
+  await click(drain);
+  assert.match(status.textContent,expected);
+  assert.equal(drain.hidden,false);
+  assert.equal(retire.hidden,true);
+ }
+
 })().catch(error=>{console.error(error);process.exitCode=1;});

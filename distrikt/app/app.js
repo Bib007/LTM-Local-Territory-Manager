@@ -1448,17 +1448,26 @@ document.addEventListener('click',async event=>{
    if(!form.isConnected||panel.hidden||portalGroupIntentReview.get(panel)!==stage
       ||form.elements.publisher_id.value!==publisher)return;
    if(button===retire||button===drain){
-    const message={
-     portal_readiness_recorded:'Ingen åbne sager i Desktop eller Portal. Du kan nu spærre den gamle adgang.',
-     old_group_scope_retired:'Den gamle Portal-adgang er spærret. Den nye adgang er endnu ikke åbnet.',
-     old_group_obligations_pending:'Der er stadig åbne kort eller IB-sager. Den gamle adgang er ikke spærret.'
-    }[response.status];
-    output.textContent=I18n.text(message||'Kunne ikke bekræfte den samlede status.');
+    const pending=response.status==='old_group_obligations_pending';
+    const {cards_pending:cardsPending,ib_pending:ibPending}=response;
+    if(pending&&retire)retire.hidden=true;
+    if(pending&&typeof cardsPending==='boolean'&&typeof ibPending==='boolean'&&(cardsPending||ibPending)){
+     output.textContent=I18n.text(cardsPending&&ibPending
+      ?'Kort og IB-sager skal afsluttes før gruppeskiftet. Den gamle adgang er ikke spærret.'
+      :cardsPending?'Et kort er stadig udlånt eller ikke frigivet efter retur. Den gamle adgang er ikke spærret.'
+      :'IB-sager skal afsluttes før gruppeskiftet. Den gamle adgang er ikke spærret.');
+    }else{
+     output.textContent=I18n.text(response.status==='portal_readiness_recorded'
+      ?'Ingen åbne sager i Desktop eller Portal. Du kan nu spærre den gamle adgang.'
+      :response.status==='old_group_scope_retired'
+       ?'Den gamle Portal-adgang er spærret. Den nye adgang er endnu ikke åbnet.'
+       :'Kunne ikke bekræfte den samlede status.');
+    }
     if(response.status==='portal_readiness_recorded'&&retire){
      retire.dataset.publisher=publisher;retire.hidden=false;
     }else if(response.status==='old_group_scope_retired'&&adopt){
      adopt.dataset.publisher=publisher;adopt.hidden=false;
-    }else if(response.status==='old_group_obligations_pending'&&drain){
+    }else if(pending&&drain){
      drain.dataset.publisher=publisher;drain.hidden=false;
     }
    }else if(button===cardAccount){

@@ -133,3 +133,17 @@ class AccessScopeBrokerTests(TestCase):
             finally:
                 release.set()
         self.assertEqual(calls, [True, True])
+
+    def test_shared_browser_read_does_not_hide_unimported_receipt(self):
+        from unittest.mock import patch
+        from haos_reviewed_browser_peer import serve_reviewed_shared_catalog_member_work
+
+        deadline = monotonic() + 1
+        for winner in (None, {"account_id": str(uuid4()), "step": 3}):
+            adopted = {"contiguous_sequence": 3}
+            components = [True, winner] + ([adopted] if winner else [])
+            with patch("distrikt.app.haos_reviewed_card_sender._run_pending_exchange", side_effect=components) as serve:
+                self.assertEqual(serve_reviewed_shared_catalog_member_work(deadline=deadline),
+                                 adopted if winner else True)
+                self.assertEqual([call.args[0].__name__ for call in serve.call_args_list],
+                                 ["browser", "discover"] + (["settle"] if winner else []))
