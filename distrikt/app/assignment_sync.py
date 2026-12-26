@@ -162,10 +162,13 @@ def _capture_snapshot(store, peer_store, connection, credential_id, *, targeted=
                     saved = json.loads(raw)
                     kind = saved["event_type"]
                     terminal = len(inbound)-int(addressed_release)
+                    # An ordinary poll can repeat after a retain but before a
+                    # return. Only the addressed release requires a closed prefix.
                     valid = (kind == "digital.claim" if seq == 1 else
-                             kind == "digital.retain" if seq<terminal else
-                             kind == "digital.return" if seq==terminal else
-                             addressed_release and seq==len(inbound) and kind=="reservation.surrender")
+                             kind == "digital.retain" if seq < terminal else
+                             (kind == "digital.return" or
+                              (not addressed_release and kind == "digital.retain")) if seq == terminal else
+                             addressed_release and seq == len(inbound) and kind == "reservation.surrender")
                     require(seq == index and valid
                             and (saved["payload"]["card_id"],saved["payload"]["generation"])
                                 == ((group_scope or recipient).card_id,(group_scope or recipient).generation))
