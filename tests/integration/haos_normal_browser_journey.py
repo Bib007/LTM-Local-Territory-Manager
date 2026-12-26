@@ -394,7 +394,7 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
                 expect(denied).to_be_visible(timeout=16000)
                 expect(page_to_check.locator("#portal-login[data-auth-state=confirmed]")).to_have_count(0)
 
-            phase="f71-reviewed-owner-drain-retire-and-handoff"
+            phase="f71-reviewed-owner-drain-retire"
             reviewed_transfer("prepare")
             phase="f71-reviewed-existing-session-cut-off"
             retry=page.locator("[data-mine-retry]")
@@ -433,9 +433,13 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
                     panel.get_by_role("button",name="Check the code",exact=True).click()
                     return panel
 
-                phase="f71-reviewed-redeem-in-new-browser"
+                phase="f71-reviewed-prepare-new-browser"
                 replacement_visit()
+                phase="f71-reviewed-owner-send-handoff"
+                reviewed_transfer("handoff")
                 code=take_reviewed_handoff(fields["account"][0])
+                replacement.bring_to_front()
+                phase="f71-reviewed-redeem-in-new-browser"
                 observing_transfer=True
                 panel=submit_transfer(code)
                 failure=panel.get_by_text("The action could not be confirmed. Ask the owner to check its status before trying again.",

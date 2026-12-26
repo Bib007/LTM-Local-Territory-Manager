@@ -1281,7 +1281,7 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
         expect(page.locator("[data-portal-ib-review]")).to_be_hidden()
 
     def reviewed(action):
-        if not reviewed_transfer or action not in ("prepare","publish","restart-read","probe"):
+        if not reviewed_transfer or action not in ("prepare","handoff","publish","restart-read","probe"):
             raise ValueError("The reviewed disposable transfer is not selected")
 
         def step(selector,status):
@@ -1422,10 +1422,15 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
                 ("review","target_review_only"),("save","target_review_recorded"),
                 ("prepare","target_recovery_prepared")):
                 step("[data-group-intent-"+selector+"]",status)
+        elif action=="handoff":
+            # Use the normal owner action only once the recipient browser is ready.
+            # The earlier negative checks must not consume the code's lifetime.
+            page.bring_to_front()
             if stock_mail:
                 from f32_supervisor_mail import GROUP
 
-                if old.get("group_transfer_mail")!={"reviewed_address":True,"recipients":[]}:
+                selected=select(publisher)
+                if selected.get("group_transfer_mail")!={"reviewed_address":True,"recipients":[]}:
                     raise ValueError("The selected target did not offer normal reviewed mail")
                 phase("group-mail-enter-fictional-recipient")
                 address=page.locator("[data-group-mail-address]")
