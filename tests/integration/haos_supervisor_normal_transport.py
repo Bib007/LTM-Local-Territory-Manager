@@ -1220,11 +1220,25 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
         def step(selector,status):
             phase("reviewed-"+status)
             button=page.locator(selector)
-            expect(button).to_be_visible(timeout=16000)
-            with response("/api/portal/publisher-group-intent") as reply:
-                button.click()
-            if reply.value.status!=200 or reply.value.json().get("status")!=status:
-                print(f"F71 reviewed transfer step {status}: HTTP {reply.value.status}; expected result absent.",flush=True)
+            readonly=status in ("review_only","target_review_only")
+            for attempt in range(6 if readonly else 1):
+                expect(button).to_be_visible(timeout=16000)
+                with response("/api/portal/publisher-group-intent") as reply:
+                    button.click()
+                body=decode_object(reply.value.body())
+                blocked=(reply.value.status==400 and body=={"error":"En forbindelsestest kører allerede."})
+                if reply.value.status==200 and body.get("status")==status:
+                    return
+                if not (readonly and blocked and attempt<5):
+                    break
+                # A confirmed pre-commit busy refusal can retry a read-only
+                # preview. Do not retry commits or any ambiguous response.
+                page.wait_for_timeout(350+attempt*173)
+            if reply.value.status!=200 or body.get("status")!=status:
+                code=("precommit-probe-busy" if blocked else
+                      "precommit-pointer-missing" if body.get("error")==
+                      "Portal kunne ikke bekræfte den aktuelle version. Adgangen er ikke ændret." else "other")
+                print(f"F71 reviewed transfer step {status}: HTTP {reply.value.status}; {code}.",flush=True)
                 log=transport.run("docker","logs","--tail","45",transport.app(DESK),check=False)
                 points=re.findall(rb"(?m)^LTM-DESKTOP-GROUP-CHECKPOINT "
                     rb"(?:haos_publisher_selection|haos_publisher_approvals|haos_peer_transport|"
