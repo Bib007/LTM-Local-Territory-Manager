@@ -665,8 +665,19 @@ def invite(publisher):
             state="unexpected"
         raise SystemExit(f"LTM-NORMAL-INVITATION {state}")
     stage("invite-acknowledged")
-    expect(call("/api/portal/publisher-access",{"publisher_id":publisher,"enabled":True})==
-           {"status":"enabled"},"publisher-access")
+    request={"publisher_id":publisher,"enabled":True}
+    deadline=monotonic()+3
+    for attempt in range(7):
+        try:
+            access=call("/api/portal/publisher-access",request,identify_publisher_probe_busy=True)
+            break
+        except PublisherProbeBusy:
+            # The stock access endpoint refuses before the gate/read/write
+            # while the lock is held. Do not retry any other result.
+            if attempt == 6 or monotonic()+0.5 >= deadline:
+                raise SystemExit("LTM-DESKTOP-CI /api/portal/publisher-access precommit-probe-busy") from None
+            sleep(0.5)
+    expect(access=={"status":"enabled"},"publisher-access")
     stage("access-enabled")
 
 if packet["action"] in ("prepare","prepare-shared","prepare-reset","prepare-owned-catalog"):

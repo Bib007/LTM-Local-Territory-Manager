@@ -97,8 +97,11 @@ def call(path, body=None, raw=False, *, identify_publisher_probe_busy=False):
             assert len(payload) <= 2_000_000
             return payload if raw else json.loads(payload)
     except HTTPError as error:
-        if (identify_publisher_probe_busy and path == "/api/portal/publisher-confirm"
-                and type(body) is dict and set(body) == {"confirmation"} and error.code == 400):
+        probe_shape = type(body) is dict and (
+            (path == "/api/portal/publisher-confirm" and set(body) == {"confirmation"})
+            or (path == "/api/portal/publisher-access" and set(body) == {"publisher_id","enabled"}
+                and body["enabled"] is True))
+        if identify_publisher_probe_busy and probe_shape and error.code == 400:
             try:
                 refusal = json.loads(error.read(513))
             except (OSError, ValueError, UnicodeError):
