@@ -139,7 +139,7 @@ def _run_pending_exchange(exchange, *, deadline):
 
 
 def _with_reviewed_transfer_card_link(ordinary_store, *, wake, desktop, portal, revalidate, deadline, joined, accept):
-    from distrikt.app.haos_card_workspace import _open_haos_desktop_card_store
+    from distrikt.app.haos_card_workspace import _authorize_haos_desktop_card_peer,_open_haos_desktop_card_store
     from portal.haos_card_startup import _TRANSFER_CARD_FENCE,_TRANSFER_JOINED_DRAIN
     from portal.haos_peer_transport import ReviewedGroupWake,_desktop_exchange,_read_scope_frame,_send_scope_frame
     from portal.haos_version_gate import VersionPointer
@@ -150,7 +150,12 @@ def _with_reviewed_transfer_card_link(ordinary_store, *, wake, desktop, portal, 
 
     def exchange(connection,*,peers,credential_id,witness_key,deadline):
         require(revalidate(desktop,portal,deadline) is True)
-        binding=peers.authorize_transport(connection,credential_id)
+        # The registry returns LocalBinding; the guarded store compares a
+        # normalized Binding. Normalize via the same two-registry verifier
+        # before and after the exchange, never by relaxing the comparison.
+        binding,authorize_before,deadline=_authorize_haos_desktop_card_peer(connection,peers=peers,
+                                                                             credential_id=credential_id,deadline=deadline)
+        require(authorize_before()==binding)
         connection.settimeout(max(.001,deadline-monotonic()))
         connection.sendall(_TRANSFER_JOINED_DRAIN if joined else _TRANSFER_CARD_FENCE)
         _send_scope_frame(connection,{"wake":wake.body(),"desktop":desktop.request_value(),"portal":portal.request_value()},deadline)
@@ -162,7 +167,7 @@ def _with_reviewed_transfer_card_link(ordinary_store, *, wake, desktop, portal, 
             require(authorize()==binding)
             receipt=_read_scope_frame(connection,deadline)
             current=compare()
-            require(authorize()==binding and revalidate(desktop,portal,deadline) is True)
+            require(authorize()==authorize_before()==binding and revalidate(desktop,portal,deadline) is True)
             return accept(store,receipt,binding,authorize,current,deadline)
 
     return _run_pending_exchange(exchange,deadline=deadline)
