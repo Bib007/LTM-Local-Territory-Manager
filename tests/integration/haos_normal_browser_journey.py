@@ -62,6 +62,11 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
             or not fullmatch(r"TEST-[A-Z0-9-]{1,32}", card_number)):
         raise ValueError("Expected the exact Beta host and fictional operator data")
 
+    # Desktop administration deliberately shares this browser context.
+    # Clearing every site's cookies would sign the owner out of Desktop
+    # when only the Portal publisher needs a fresh authentication check.
+    portal_cookie_domain = re.compile(r"^\.?" + re.escape(url.hostname) + r"$")
+
     page = context.new_page()
     page.set_default_timeout(16000)
     cdp = context.new_cdp_session(page)
@@ -184,7 +189,7 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
                 raise ValueError("An already claimed territory became available again")
 
             page.goto("about:blank")
-            context.clear_cookies()
+            context.clear_cookies(domain=portal_cookie_domain)
             phase = "card-restart-both-apps"
             restart_apps()
             # One deliberate wait proves that the first, short receipt/authority
@@ -313,7 +318,7 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
             if revoke_access is not None:
                 phase = "f71-revocation-baseline-same-passkey"
                 page.goto("about:blank")
-                context.clear_cookies()
+                context.clear_cookies(domain=portal_cookie_domain)
                 visit()
                 page.get_by_role("button",name="Sign in with a passkey",exact=True).click()
                 confirm()
@@ -339,7 +344,7 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
 
                 def denied_old_passkey():
                     page.goto("about:blank")
-                    context.clear_cookies()
+                    context.clear_cookies(domain=portal_cookie_domain)
                     visit()
                     page.get_by_role("button",name="Sign in with a passkey",exact=True).click()
                     prompt=page.get_by_role("button",name="Continue on this device",exact=True)
@@ -389,7 +394,7 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
             # The invitation URL differs from the current URL by a fragment.
             # Force new document/context state while keeping this exact passkey.
             page.goto("about:blank")
-            context.clear_cookies()
+            context.clear_cookies(domain=portal_cookie_domain)
             visit()
             deny_in(page)
             if keys()!=credential:
@@ -456,13 +461,13 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
                 reviewed_transfer("restart-read")
                 phase="f71-reviewed-old-key-denied-after-restart"
                 page.goto("about:blank")
-                context.clear_cookies()
+                context.clear_cookies(domain=portal_cookie_domain)
                 visit()
                 deny_in(page)
                 if keys()!=credential:
                     raise ValueError("The denied browser did not retain the original key")
                 phase="f71-reviewed-new-key-authenticated-after-restart"
-                replacement_context.clear_cookies()
+                replacement_context.clear_cookies(domain=portal_cookie_domain)
                 replacement_visit()
                 replacement.get_by_role("button",name="Sign in with a passkey",exact=True).click()
                 replacement.get_by_role("button",name="Continue on this device",exact=True).click()
