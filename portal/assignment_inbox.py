@@ -793,7 +793,8 @@ class SyntheticInbox(TargetedInboxMixin):
         def verified_value(db):
             require(recheck() == scope and fixture_contract(db) == V2)
             state = AccountAdministration(db).state(scope.account_id)
-            require(state is not None and state.enabled is True and state.local_deny is False
+            require(state is not None)
+            require(state.enabled is True and state.local_deny is False
                     and (state.account_id,state.publisher_id,state.group_id,state.role)
                         == (scope.account_id,scope.publisher_id,scope.group_id,"publisher"))
             return (scope.account_id,scope.publisher_id,scope.epoch_id,scope.group_id,

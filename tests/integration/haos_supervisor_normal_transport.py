@@ -1262,7 +1262,8 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
                 log=transport.run("docker","logs","--tail","45",transport.app(PORT),timeout=10,check=False)
                 site=(rb"(?:haos_card_startup|haos_card_delivery_transport|haos_card_journal|"
                       rb"haos_peer_transport|haos_account_runtime|haos_targeted_intake|"
-                      rb"ltm2_fictional_pair_marker|storage)\.py:[1-9][0-9]{0,4}")
+                      rb"ltm2_fictional_pair_marker|storage|assignment_inbox|"
+                      rb"account_administration)\.py:[1-9][0-9]{0,4}")
                 points=re.findall(rb"(?m)^LTM-PORTAL-GROUP-CARD-CHECKPOINT "
                     +site+rb"(?: "+site+rb"){0,2}$",log.stdout+b"\n"+log.stderr)
                 if points:

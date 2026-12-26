@@ -621,7 +621,8 @@ class _CardCheck(socketserver.BaseRequestHandler):
 
                 known={"haos_card_startup.py","haos_card_delivery_transport.py","haos_card_journal.py",
                        "haos_peer_transport.py","haos_account_runtime.py","haos_targeted_intake.py",
-                       "ltm2_fictional_pair_marker.py","storage.py"}
+                       "ltm2_fictional_pair_marker.py","storage.py","assignment_inbox.py",
+                       "account_administration.py"}
                 sites=[f"{Path(entry.filename).name}:{entry.lineno}"
                        for entry in extract_tb(error.__traceback__) if Path(entry.filename).name in known]
                 if sites:
