@@ -1397,7 +1397,10 @@ document.addEventListener('click',async event=>{
  const activeCards=panel.querySelector('[data-group-intent-active-target-cards]');
  const post=[adopt,prepare,handoff,keyOffer,keyAck,prospective,disabledTarget,activeCards].indexOf(button);
  if(post>=0){
-  if(button.dataset.publisher!==publisher)return;
+  if(button.dataset.publisher!==publisher){
+   output.textContent=I18n.text('Kontrollér valget igen.');
+   return;
+  }
   const attempt={};
   portalGroupIntentReview.set(panel,attempt);
   button.hidden=true;
@@ -1425,7 +1428,10 @@ document.addEventListener('click',async event=>{
       &&form.elements.publisher_id.value===publisher){
     const busy=groupIntentBusy(error);
     if(busy)button.hidden=false;
-    output.textContent=I18n.text(busy?'En forbindelsestest kører allerede.':'Portal bekræftede ikke handlingen. Kontrollér status før et nyt forsøg.');
+    output.textContent=I18n.text(busy?'En forbindelsestest kører allerede.'
+     :error instanceof RequestError&&error.kind==='blocked'?'Kontrollér den tidligere ændring med Opdater, før du gemmer igen.'
+     :error instanceof RequestError&&error.kind==='login'?'Login er udløbet · log ind igen.'
+     :'Portal bekræftede ikke handlingen. Kontrollér status før et nyt forsøg.');
    }
   }
   return;

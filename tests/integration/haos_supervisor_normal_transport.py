@@ -1250,6 +1250,10 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
             for attempt in range(6):
                 expect(button).to_be_visible(timeout=16000)
                 before_requests=owner_requests
+                if status=="reviewed_staged_key_transferred":
+                    matches=button.evaluate("(el) => !!el.form && el.dataset.publisher === el.form.elements.publisher_id.value")
+                    if not matches:
+                        raise ValueError("The installed key confirmation button did not bind the selected publisher")
                 point="click"
                 try:
                     with page.expect_response(lambda item: item.url == ORIGIN + "/api/portal/publisher-group-intent"
@@ -1259,6 +1263,15 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
                 except Exception:
                     print(f"F71 owner action {status}: {point}; relay-request-"
                           f"{'seen' if owner_requests>before_requests else 'absent'}.",flush=True)
+                    if owner_requests==before_requests:
+                        label=page.locator("[data-group-intent-status]").text_content(timeout=2000)
+                        known={"Kontrollér den tidligere ændring med Opdater, før du gemmer igen.":"write-guard",
+                               "Login er udløbet · log ind igen.":"login",
+                               "Kontrollér valget igen.":"selection",
+                               "Portal bekræftede ikke handlingen. Kontrollér status før et nyt forsøg.":"unconfirmed",
+                               "Engangskoden er afleveret via separat overdragelse. Portal-adgangen er stadig spærret.":"unchanged"}
+                        print(f"F71 owner UI result: {known.get(label,'other')}; "
+                              f"button-{'visible' if button.is_visible() else 'hidden'}.",flush=True)
                     raise
                 phase("reviewed-"+status)
                 body=decode_object(reply.value.body())

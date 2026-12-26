@@ -10,18 +10,26 @@ const target={value:'TEST-SYD'};
 const form={isConnected:true,elements:{publisher_id:{value:'same-person'}}};
 const review={form,hidden:false,closest:()=>panel};
 const save={form,hidden:true,closest:()=>panel};
+const keyOffer={form,hidden:false,dataset:{publisher:'same-person'},closest:()=>panel};
+const keyAck={form,hidden:true,dataset:{},closest:()=>panel};
+class RequestError extends Error{constructor(kind){super(kind);this.kind=kind;}}
+let keyGuard=null;
 const panel={dataset:{},hidden:false,disabled:false,querySelector:name=>({
  '[data-group-intent-target]':target,
  '[data-group-intent-save]':save,
+ '[data-group-intent-key-offer]':keyOffer,
+ '[data-group-intent-key-ack]':keyAck,
  '[data-group-intent-status]':status
 })[name]};
 const receipt={publisher_id:'same-person',source_group:'TEST-NORD',target_group:'TEST-SYD',
  role:'publisher',desktop_revision:7,workspace_revision:12};
 const scope={document:{addEventListener(name,fn){callbacks[name]=fn;}},
- I18n:{text:s=>s},
+ I18n:{text:s=>s},RequestError,
  api:async (url,body)=>{
   assert.equal(url,'/api/portal/publisher-group-intent');
+  if(body.stage_key_offer&&keyGuard)throw new RequestError(keyGuard);
   calls.push(JSON.parse(JSON.stringify(body)));
+  if(body.stage_key_offer)return {json:async()=>({status:'reviewed_staged_key_transferred'})};
   return {json:async()=>({...receipt,status:body.review?'intent_recorded':'review_only'})};
  }};
 vm.runInNewContext(app.slice(app.indexOf('const portalGroupIntentReview'),app.indexOf('function portalInviteStatus')),scope);
@@ -43,4 +51,20 @@ const click=button=>callbacks.click({target:{closest:()=>button}});
  assert.equal(save.hidden,true);
  await click(save);
  assert.equal(calls.length,2);
+ form.elements.publisher_id.value='different-person';
+ await click(keyOffer);
+ assert.match(status.textContent,/Kontrollér valget igen/);
+ assert.equal(calls.length,2);
+ form.elements.publisher_id.value='same-person';
+ keyGuard='blocked';
+ await click(keyOffer);
+ assert.match(status.textContent,/Kontrollér den tidligere ændring med Opdater/);
+ assert.equal(keyAck.hidden,true);
+ assert.equal(calls.length,2);
+ keyOffer.hidden=false; // Fresh reviewed test attempt after guard clearance.
+ keyGuard=null;
+ await click(keyOffer);
+ assert.deepEqual(calls.at(-1),{publisher_id:'same-person',stage_key_offer:true});
+ assert.equal(keyAck.hidden,false);
+ assert.equal(keyAck.dataset.publisher,'same-person');
 })().catch(error=>{console.error(error);process.exitCode=1;});
