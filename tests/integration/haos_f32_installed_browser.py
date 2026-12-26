@@ -1,6 +1,7 @@
 """Opt-in F32 rehearsal through both Supervisor-started apps."""
 import base64
 import json
+from time import sleep, time
 from urllib.parse import parse_qs, urlsplit
 
 from f32_supervisor_mail import KEY, ORIGINAL, REPLACEMENT
@@ -337,6 +338,21 @@ def run_reset_browser(transport, desktop_context, old_context, new_context, *,
             steps = phase("legacy-mail-exactly-one-simulated-send")
             verify_mail_budget(expected=1, legacy=False)
             return
+        steps = phase("portal-original-code-one-use-before-reset")
+        replay, replay_ids = portal_page(new_context)
+        try:
+            open_entry(replay,original)
+            if type(original["expires_at"]) is not int or original["expires_at"]-time() < 5:
+                raise ValueError("The exact replay must be tested before expiration")
+            enter_code(replay,original["code"])
+            deny(replay)
+            if original["expires_at"] <= time() or replay_ids() or old_ids()!=original_key:
+                raise ValueError("Replay denial must not be caused by expiry or change a credential")
+        finally:
+            replay.close()
+            # This context has never logged in, but drop the rejected pre-auth
+            # session before receiving the independent replacement invitation.
+            new_context.clear_cookies()
         # End the original session before proving that its stored key cannot sign in again.
         steps = phase("portal-original-account-sign-out")
         old.locator('[data-territory-tab="account"]').click()
@@ -373,6 +389,34 @@ def run_reset_browser(transport, desktop_context, old_context, new_context, *,
         steps = phase("desktop-paper-and-publisher-preserved")
         if paper_snapshot() != before:
             raise ValueError("F32 reset changed Desktop publisher or paper records")
+
+        # Use a distinct, never redeemed code of the same installed product.
+        # Do not fake the Portal clock or reuse the earlier consumed code.
+        steps = phase("desktop-issue-unused-expiry-sample")
+        expiry_sample=invite(REPLACEMENT,reset=True)
+        if account(expiry_sample)!=account(replacement) or expiry_sample["code"] in (
+                original["code"],replacement["code"]):
+            raise ValueError("The expiry sample is not a fresh invitation")
+        fresh.close()
+        new_context.clear_cookies()
+        expiring, expiry_keys = portal_page(new_context)
+        try:
+            open_entry(expiring,expiry_sample)
+            expires=expiry_sample["expires_at"]
+            remaining=expires-time() if type(expires) is int else -1
+            if not 0 < remaining <= 61:
+                raise ValueError("Unexpected live expiry-sample interval")
+            steps=phase("portal-unused-code-expires")
+            sleep(remaining+1.1)
+            enter_code(expiring,expiry_sample["code"])
+            deny(expiring)
+            if expiry_keys():
+                raise ValueError("An expired invitation created a key")
+        finally:
+            expiring.close()
+        if paper_snapshot()!=before:
+            raise ValueError("Expiry changed the Desktop publisher or paper records")
+        print("Installed F32 verified denial of a distinct unused expired code.",flush=True)
     except Exception:
         if boot["watch"]:
             summarize_boot()
