@@ -272,6 +272,16 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
         page.get_by_role("button", name="Confirm return", exact=True).click()
         page.get_by_text("The return is saved in Portal. Desktop sync happens separately.", exact=True).wait_for()
 
+        if reviewed_transfer is not None:
+            # Exercise the normal post-return read before checking synchronization.
+            # Do not repeat the return itself or import a receipt from the fixture.
+            phase = "f71-reviewed-post-return-mine"
+            retry = page.locator("[data-mine-retry]")
+            expect(retry).to_be_enabled(timeout=16000)
+            retry.click()
+            expect(page.locator("[data-mine-status]")).to_have_text(
+                "You have no active territories.", timeout=16000)
+        phase = "card-return-and-desktop-receipt"
         receipt = read_desktop_receipt(card_number)
         if (type(receipt) is not dict or set(receipt) != {"card", "receipts", "completions"}
                 or receipt != {"card": card_number, "receipts": 1, "completions": 1}):
