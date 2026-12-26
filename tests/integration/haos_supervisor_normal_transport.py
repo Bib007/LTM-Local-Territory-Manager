@@ -1187,7 +1187,7 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
         expect(page.locator("[data-portal-ib-review]")).to_be_hidden()
 
     def reviewed(action):
-        if not reviewed_transfer or action not in ("prepare","publish","restart-read"):
+        if not reviewed_transfer or action not in ("prepare","publish","restart-read","probe"):
             raise ValueError("The reviewed disposable transfer is not selected")
 
         def step(selector,status):
@@ -1207,13 +1207,19 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
                     print(points[-1].decode("ascii"),flush=True)
                 raise ValueError("The installed transfer step did not return its exact status")
 
-        if action=="prepare":
+        if action in ("prepare","probe"):
             page.reload(wait_until="domcontentloaded")
             open_admin()
             old=select(publisher)
             if (old.get("name"),old.get("group"),old.get("access_stage"))!=("TEST-HAOS Helene","TEST-NORD","enabled"):
                 raise ValueError("The exact fictional publisher is not in the original enabled group")
             page.locator("[data-group-intent-target]").select_option("TEST-SYD")
+            if action=="probe":
+                step("[data-group-intent-review]","review_only")
+                after=select(publisher)
+                if any(old.get(k)!=after.get(k) for k in ("publisher_id","group","access_stage")):
+                    raise ValueError("Preview changed the original publisher or access")
+                return
             for selector,status in (
                 ("review","review_only"),("save","intent_recorded"),("wake","intent_scope_exchanged"),
                 ("ib-fence","pilot_ib_admission_fenced"),("card-fence","old_card_admissions_fenced"),
@@ -1641,7 +1647,10 @@ def run_installed_journey(transport, context, staff_context, *, foreign_context=
             check_other_account=check_other_account, beta4_before_upgrade=transport.active_upgrade is not None,
             revoke_access=revoke_access if reviewed is None else None, group_action=group_action,
             reviewed_transfer=reviewed,replacement_context=transfer_context,
-            take_reviewed_handoff=take_reviewed_handoff if reviewed is not None else None)
+            take_reviewed_handoff=take_reviewed_handoff if reviewed is not None else None,
+            review_probe=transfer_context is not None and os.environ.get("LTM_CI_F71_REVIEW_PROBE")=="1")
+        if result == {"f71_owner_preview_only":True}:
+            return result
 
 
     # Finish on the already upgraded disposable Desktop, with Portal stopped.
@@ -1779,6 +1788,11 @@ def main():
         if result != {"installed_fictional_reset":True}:
             raise RuntimeError("The installed F32 reset journey did not complete")
         print("Installed F32 reset rejected the old fictional passkey and code, registered a new key and preserved Desktop paper records.")
+        return
+    if reviewed_transfer and os.environ.get("LTM_CI_F71_REVIEW_PROBE")=="1":
+        if result != {"f71_owner_preview_only":True}:
+            raise RuntimeError("The diagnostic review-only fixture did not finish")
+        print("Installed F71 owner preview passed only; no transfer was requested.",flush=True)
         return
     if catalog:
         expansion = any(os.environ.get(name)=="1" for name in ("LTM_CI_CATALOG_V3","LTM_CI_CATALOG_V3_OWNED","LTM_CI_CATALOG_V3_SHARED_OWNED"))

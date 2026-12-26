@@ -43,7 +43,7 @@ else
 fi
 # Only an explicitly labeled, private hosted normal journey can opt in.
 # The release archives above this test boundary are not edited.
-unset LTM_F32_NO_NETWORK_MAIL LTM_CI_LEGACY_MAIL_MIGRATION LTM_CI_F71_REVIEWED_TRANSFER
+unset LTM_F32_NO_NETWORK_MAIL LTM_CI_LEGACY_MAIL_MIGRATION LTM_CI_F71_REVIEWED_TRANSFER LTM_CI_F71_REVIEW_PROBE
 if [[ $fresh_profile == --normal-journey &&
       $(git log -1 --format=%s) == '[supervisor-ci] normal-journey f32-reset '* ]]; then
   export LTM_F32_NO_NETWORK_MAIL=1
@@ -56,6 +56,9 @@ if [[ $fresh_profile == --normal-journey &&
         ( ${LTM_CI_JOURNEY:-} == shared-receipt &&
           $subject == '[supervisor-ci] catalog-journey v3-shared-owned-normal and-reviewed-f71 '* ) ) ]]; then
   export LTM_CI_F71_REVIEWED_TRANSFER=1
+  if [[ $subject == '[supervisor-ci] normal-journey f71-reviewed-transfer review-probe '* ]]; then
+    export LTM_CI_F71_REVIEW_PROBE=1
+  fi
 fi
 legacy_mail_options() {
   PYTHONPATH=tests/integration python3 -B -c '
@@ -1099,7 +1102,7 @@ with urlopen("http://127.0.0.1:8099/health",timeout=2) as reply:
     else
       PYTHONPATH=.:distrikt/app python3 tests/integration/haos_supervisor_normal_transport.py \
         "$name" "$revision" "$temp/normal-witness" "$backup_sha" "$fresh_profile"
-      if [[ ${LTM_CI_F71_REVIEWED_TRANSFER:-} == 1 ]]; then
+      if [[ ${LTM_CI_F71_REVIEWED_TRANSFER:-} == 1 && ${LTM_CI_F71_REVIEW_PROBE:-} != 1 ]]; then
         test -f "$temp/normal-witness/f71-reviewed-transfer-result.json"
         install -m 0600 "$temp/normal-witness/f71-reviewed-transfer-result.json"           "${RUNNER_TEMP:?}/f71-reviewed-transfer-result.json"
       fi

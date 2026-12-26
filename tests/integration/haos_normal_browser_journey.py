@@ -30,7 +30,8 @@ def _open_available_card_list(page, *, beta4):
 def run_normal_browser_journey(context, *, private_response, invitation, card_number,
                                 issue_card_in_desktop, restart_apps, read_desktop_receipt, review_ib,
                                 check_other_account, beta4_before_upgrade=False, revoke_access=None, group_action=None,
-                                reviewed_transfer=None,replacement_context=None,take_reviewed_handoff=None):
+                                reviewed_transfer=None,replacement_context=None,take_reviewed_handoff=None,
+                                review_probe=False):
     """Normal private login, claim, restart and return; exact Desktop receipt is required."""
     if not all(map(callable, (private_response, issue_card_in_desktop, restart_apps, read_desktop_receipt,review_ib,check_other_account))):
         raise ValueError("The isolated installed app transport and operator are required")
@@ -42,6 +43,8 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
             or not callable(take_reviewed_handoff) or revoke_access is not None or group_action is not None
             or beta4_before_upgrade or replacement_context is context):
         raise ValueError("Exact isolated reviewed transfer browser inputs required")
+    if review_probe and reviewed_transfer is None:
+        raise ValueError("The diagnostic preview requires the normal reviewed Desktop browser")
     if type(invitation) is not dict or set(invitation) != {"link", "code", "expires_at"}:
         raise ValueError("Expected the protected Portal operator handoff")
     start = invitation["link"]
@@ -139,6 +142,10 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
         credential = keys()
         if len(credential) != 1:
             raise ValueError("Expected one new fictional passkey")
+        if review_probe:
+            phase = "f71-reviewed-preview-only"
+            reviewed_transfer("probe")
+            return {"f71_owner_preview_only":True}
         phase = "card-desktop-issue"
         if issue_card_in_desktop(card_number) != "received":
             raise ValueError("Desktop did not confirm the original delivery")
