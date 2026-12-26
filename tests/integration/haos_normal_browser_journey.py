@@ -80,8 +80,11 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
     observing_invitation = False
     transfer_exchanges = []
     observing_transfer = False
+    return_offline = False
+    blocked_return_requests = 0
 
     def private_only(route):
+        nonlocal blocked_return_requests
         req = route.request
         address = urlsplit(req.url)
         path = address.path or "/"
@@ -89,6 +92,10 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
                 or not ((req.method == "GET" and path in _GET) or
                         (req.method == "POST" and path == "/v1/content"))):
             route.abort()
+            return
+        if return_offline and req.method == "POST" and path == "/v1/content":
+            blocked_return_requests += 1
+            route.abort("internetdisconnected")
             return
         route_kind = {"/haos-sign-in":"login", "/v1/content":"content"}.get(path)
         watched = observing_invitation and route_kind is not None and len(verify_exchanges) < 8
@@ -300,6 +307,27 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
             if updated.get_by_role("button",name="Request deletion",exact=True).count():
                 raise ValueError("Witnessed read-only additions acquired unsupported editing controls")
             page.locator("[data-map-close]").click()
+            if reviewed_transfer is not None:
+                # Model a disconnected browser before any return write reaches Portal.
+                # Explicitly refresh what is still assigned before retrying.
+                phase = "f34-offline-return-keeps-assignment"
+                return_action=page.get_by_role("button",name=f"Return territory · {name}",exact=True)
+                return_action.click()
+                return_offline=True
+                try:
+                    page.get_by_role("button",name="Confirm return",exact=True).click()
+                    expect(page.get_by_text(
+                        "No receipt came back. Refresh My territories to see whether the change was saved before trying again.",
+                        exact=True)).to_be_visible(timeout=16000)
+                    if blocked_return_requests != 1:
+                        raise ValueError("Offline return did not stop after the first blocked request")
+                    expect(page.get_by_text(
+                        "The return is saved in Portal. Desktop sync happens separately.",exact=True)).to_have_count(0)
+                finally:
+                    return_offline=False
+                page.get_by_role("button",name="Refresh My territories",exact=True).click()
+                expect(return_action).to_be_visible(timeout=16000)
+                print("F34 offline return did not confirm or remove the outstanding territory.",flush=True)
             phase = "card-return-and-desktop-receipt"
             page.get_by_role("button", name=f"Return territory · {name}", exact=True).click()
             page.get_by_label("Mark as completed", exact=True).check()
