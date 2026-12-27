@@ -79,7 +79,9 @@ def mail_payload(link, account, recipient, code, *, context=InviteMailContext(),
     intro = (f"Du er inviteret til at bruge LTM Portal Beta i {congregation}."
              if congregation else "Du er inviteret til at bruge LTM Portal Beta.")
     title = "Du er inviteret"
-    step_three = "Vælg Jeg har en invitation, indsæt koden, og opret din adgangsnøgle."
+    step_three = ("Vælg Jeg har en invitation, indsæt hele koden, og vælg Næste. "
+                  "Vælg derefter Videre, og opret din adgangsnøgle.")
+    next_time = "Gem dit personlige startlink. Næste gang logger du ind med adgangsnøglen, ikke med koden."
     after = "Invitationen udløber. Videresend den ikke."
     unexpected = "Forventede du ikke invitationen? Du kan se bort fra mailen."
     if group_transfer:
@@ -89,6 +91,7 @@ def mail_payload(link, account, recipient, code, *, context=InviteMailContext(),
         step_three = ("Indsæt koden under Engangskode til gruppeflytning, og opret din nye adgangsnøgle. "
                       "Vent på administratorens bekræftelse, før du logger ind.")
         after = "Brug koden med det samme. Den udløber hurtigt. Videresend den ikke."
+        next_time = ""
         unexpected = "Forventede du ikke gruppeflytningen? Kontakt din administrator."
     contact_text = "\n".join(f"{role}: {name}" + (f" · {phone}" if phone else "")
                                for role,name,phone in contacts)
@@ -98,15 +101,15 @@ def mail_payload(link, account, recipient, code, *, context=InviteMailContext(),
         intro + "\n\n"
         "1. Kopiér din engangskode: " + code + "\n"
         "2. Åbn LTM Portal: " + link + "\n"
-        "3. " + step_three + "\n\n" + after + "\n\n" + help_text + "\n\n" + unexpected
+        "3. " + step_three + "\n\n" + (next_time + "\n\n" if next_time else "") + after + "\n\n" + help_text + "\n\n" + unexpected
     )
     lines = "".join(f'<p style="margin:5px 0"><strong>{escape(role)}</strong>: {escape(name)}'
                     + (f' · {escape(phone)}' if phone else "") + "</p>"
                     for role,name,phone in contacts)
     help_html = (f'<p style="margin:0 0 7px;font-weight:bold">Har du brug for hjælp?</p>{lines}'
                  if contacts else '<p style="margin:0">Har du brug for hjælp? Kontakt din administrator.</p>')
-    html_step = (escape(step_three) if group_transfer else
-                 "Vælg <strong>Jeg har en invitation</strong>, indsæt koden, og følg vejledningen.")
+    html_step = escape(step_three)
+    next_time_html = (f'<p style="margin:11px 0 0">{escape(next_time)}</p>' if next_time else "")
     html = f"""<!doctype html><html lang="da"><meta charset="utf-8">
 <body style="margin:0;background:#f0f6fc;color:#15304a;font:16px Arial,sans-serif">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:24px 12px">
@@ -118,10 +121,11 @@ def mail_payload(link, account, recipient, code, *, context=InviteMailContext(),
 <p style="margin:0 0 19px">{escape(intro)}</p>
 <p style="margin:0 0 6px;font-weight:bold">1. Kopiér din engangskode</p>
 <p style="margin:0 0 18px;padding:12px;background:#edf5ff;border:1px solid #d6e5f4;border-radius:8px;overflow-wrap:anywhere;word-break:break-all"><code style="font:15px monospace">{escape(code)}</code></p>
-<p style="margin:0 0 9px;font-weight:bold">2. Åbn Portal og opret din adgangsnøgle</p>
+<p style="margin:0 0 9px;font-weight:bold">2. Åbn LTM Portal</p>
 <table role="presentation" cellpadding="0" cellspacing="0"><tr><td bgcolor="#045bb0" style="border-radius:8px">
 <a href="{escape(link, quote=True)}" style="display:inline-block;padding:13px 22px;background:#045bb0;color:#fff;border-radius:8px;font-weight:bold;text-decoration:none">Åbn LTM Portal</a></td></tr></table>
-<p style="margin:11px 0 0">{html_step}</p>
+<p style="margin:11px 0 0">3. {html_step}</p>
+{next_time_html}
 <p style="margin:14px 0 0;color:#43566a;font-size:14px">{escape(after)}</p>
 </td></tr><tr><td style="padding:17px 26px;background:#f5f9fe;border-top:1px solid #dce5ef;font-size:14px">{help_html}</td></tr>
 <tr><td style="padding:13px 26px;color:#53687d;font-size:13px">{escape(unexpected)}</td></tr>

@@ -791,7 +791,7 @@ const PortalProbeDisplay={
    this.deadlines.set(setup,{wall:began.wall+ttl,mono:began.mono+ttl});
  },
  label(setup){
-  const states={verified:'Online ved seneste test. Forbindelsen er bekræftet.',
+  const states={verified:'Seneste test: Portal svarede Desktop sikkert.',
    fixture_quarantined:'Seneste test nåede Portal. Synkronisering er stadig slået fra.',
    unreachable:'Midlertidigt offline ved seneste test. Portal svarede ikke.',
    unverified:'Forbindelsen kunne ikke bekræftes ved seneste test.'};
@@ -1009,7 +1009,8 @@ function portalPublisherPreview(setup){
     <select id="portalPublisher" name="publisher_id" required><option value="">${ui('Vælg en person')}</option>
       ${people.map(person=>`<option value="${esc(person.id)}">${esc(person.name)} · ${esc(person.group)}</option>`).join('')}
     </select>
-    <button type="submit">${ui('Kontrollér valget')}</button>
+    <button type="submit" aria-describedby="portalInviteNextHint">${ui('Næste')}</button>
+    <p id="portalInviteNextHint" class="hint">${ui('Næste kontrollerer valget uden at sende en invitation.')}</p>
     <button type="submit" data-publisher-reset hidden>${ui('Nulstil Portal-adgang')}</button>
     <fieldset data-group-intent hidden>
      <legend>${ui('Gruppeflytning i Beta')}</legend>
@@ -1048,7 +1049,7 @@ function portalPublisherPreview(setup){
    <span class="portalInviteNumber" aria-hidden="true">2</span>
    <div class="portalInviteStepBody">
     <strong>${ui('Mailinvitation')}</strong>
-    <p class="hint" data-portal-mail-wait>${ui('Kontrollér valget for at se, om personen kan inviteres.')}</p>
+    <p class="hint" data-portal-mail-wait>${ui('Vælg en forkynder og gå videre for at se mulighederne.')}</p>
     <div data-publisher-mail hidden>
      <div data-invite-allowlist>
       <label for="portalInviteRecipient">${ui('Godkendt testmailadresse')}</label>
@@ -1072,14 +1073,14 @@ function portalPublisherPreview(setup){
    <span class="portalInviteNumber" aria-hidden="true">3</span>
    <div class="portalInviteStepBody">
     <strong>${ui('Adgang og engangskode')}</strong>
-    <p class="hint">${ui('Aktivér Portal-adgangen efter afsendelse. Ved lokal overførsel skal du selv dele koden.')}</p>
+    <p class="hint">${ui('Her kan du ændre Portal-adgangen. Ved lokal overførsel skal du selv dele koden og aktivere adgangen.')}</p>
     <div class="portalInviteCode" data-publisher-invite-code hidden>
      <button type="button" data-portal-code-toggle aria-expanded="false" aria-controls="portalInviteCodeValue">${ui('Vis engangskode')}</button>
      <code id="portalInviteCodeValue" tabindex="0" hidden></code>
     </div>
     <div class="portalInviteActions">
      <button type="button" data-publisher-access="enabled" hidden>${ui('Aktivér Portal-adgang')}</button>
-     <button type="button" data-publisher-access="disabled" hidden>${ui('Spær Portal-adgang')}</button>
+     <button type="button" data-publisher-access="disabled" hidden>${ui('Træk adgang tilbage')}</button>
     </div>
    </div>
   </div>
@@ -1136,7 +1137,7 @@ document.addEventListener('click',async event=>{
  const select=form.elements.publisher_id, output=form.querySelector('[data-publisher-preview]');
  if(select.value!==publisherId)return;
  const enabled=button.dataset.publisherAccess==='enabled', name=select.selectedOptions[0].textContent;
- const question=enabled?'Aktivér Portal-adgang?':'Spær Portal-adgang og gør den eksisterende invitation ugyldig? Forkynderen beholdes i Desktop.';
+ const question=enabled?'Aktivér Portal-adgang?':'Træk Portal-adgangen tilbage og gør invitationen ugyldig? Forkynderen beholdes i Desktop. E-mailen kan ikke trækkes tilbage.';
  if(!window.confirm(name+'\n'+I18n.text(question)))return;
  const actions=[...form.querySelectorAll('[data-publisher-access]')];
  for(const item of actions)item.disabled=true;
@@ -1161,7 +1162,7 @@ document.addEventListener('click',async event=>{
    button.hidden=true;
    form.dataset.portalAccessStage='enabled';
   }
-  portalInviteStatus(output,I18n.text(enabled?'Portal-adgang er aktiveret.':'Portal-adgang er spærret. Den eksisterende invitation kan ikke længere bruges.'),'ok');
+  portalInviteStatus(output,I18n.text(enabled?'Portal-adgang er aktiveret.':'Portal-adgangen er trukket tilbage. Invitationen kan ikke længere bruges. E-mailen kan ikke trækkes tilbage.'),'ok');
  }catch(error){if(form.isConnected&&select.value===publisherId)portalInviteStatus(output,error.message,'error');}
  finally{for(const item of actions)item.disabled=false;}
 });
@@ -1315,9 +1316,11 @@ document.addEventListener('click',event=>{
 function clearPortalMail(form){
  portalInviteCodes.delete(form);
  portalInvitePermits.delete(form);
+ const output=form.querySelector('[data-publisher-preview]');
+ if(output&&output.parentElement!==form)form.append(output);
  const wait=form.querySelector('[data-portal-mail-wait]');
  wait.hidden=false;
- wait.textContent=I18n.text('Kontrollér valget for at se, om personen kan inviteres.');
+ wait.textContent=I18n.text('Vælg en forkynder og gå videre for at se mulighederne.');
  form.querySelector('[data-portal-invite-manual]').hidden=true;
  const panel=form.querySelector('[data-publisher-mail]');
  panel.hidden=true;
@@ -1660,6 +1663,10 @@ document.addEventListener('click',async event=>{
   if(portalGroupIntentReview.get(panel)===attempt||!save.hidden)panel.disabled=false;
  }
 });
+function portalInvitationMailAction(reviewed){
+ return reviewed?.reset?'Nulstil og send ny invitation':
+  reviewed?.activateAfterMail?'Send invitation og aktivér adgang':'Send invitation på mail';
+}
 function portalInviteStatus(output,message,kind='info'){
  output.dataset.kind=kind;
  output.textContent=message;
@@ -1749,13 +1756,17 @@ document.addEventListener('submit',async event=>{
      const panel=form.querySelector('[data-publisher-mail]'), send=panel.querySelector('[data-send-invite-mail]');
      panel.querySelector('[data-invite-allowlist]').hidden=manualAddress;
      panel.querySelector('[data-invite-manual-address]').hidden=!manualAddress;
+     const reviewed={permit:result.confirmation,reviewedAt:Date.now(),manualAddress,recipient:null,reset,
+      publisherId:chosen,activateAfterMail:!reset&&result.mail_send_activate===true};
      if(manualAddress)send.textContent=I18n.text(reset?'Kontrollér den nye mailadresse':'Kontrollér mailadresse');
      else{
       const recipient=form.elements.recipient;
       recipient.add(new Option(I18n.text('Vælg en mailadresse'),''));
       for(const address of recipients)recipient.add(new Option(address,address));
+      send.textContent=I18n.text(portalInvitationMailAction(reviewed));
      }
-     portalInvitePermits.set(form,{permit:result.confirmation,reviewedAt:Date.now(),manualAddress,recipient:null,reset});
+     if(reviewed.activateAfterMail)form.querySelector('[data-publisher-access="enabled"]').hidden=true;
+     portalInvitePermits.set(form,reviewed);
      send.dataset.permit=result.confirmation;
      panel.hidden=false;
      wait.hidden=true;
@@ -1789,6 +1800,8 @@ document.addEventListener('click',async event=>{
  const select=form.elements.publisher_id, chosen=select.value;
  const confirmation=button.dataset.permit;
  const isMail=button.hasAttribute('data-send-invite-mail'), reviewed=portalInvitePermits.get(form);
+ const activateAfterMail=isMail&&reviewed?.activateAfterMail===true&&reviewed.reset!==true;
+ if(activateAfterMail&&(reviewed.permit!==confirmation||reviewed.publisherId!==chosen))return;
  const manualAddress=isMail&&reviewed?.manualAddress===true;
  const field=manualAddress?form.elements.review_recipient:form.elements.recipient;
  const address=isMail?field.value.trim():'', domain=manualAddress?address.lastIndexOf('@'):-1;
@@ -1803,7 +1816,7 @@ document.addEventListener('click',async event=>{
  if(recipient!==null&&reviewed?.permit===confirmation&&Date.now()-reviewed.reviewedAt>=60000){
   clearPortalMail(form);
   delete ordinary.dataset.permit;ordinary.hidden=true;
-  portalInviteStatus(output,I18n.text('Godkendelsen er udløbet. Klik Kontrollér valget igen.'),'problem');
+  portalInviteStatus(output,I18n.text('Godkendelsen er udløbet. Vælg Næste igen.'),'problem');
   submit.focus();
   return;
  }
@@ -1820,9 +1833,12 @@ document.addEventListener('click',async event=>{
    field.readOnly=true;
    ordinary.hidden=true;
    delete ordinary.dataset.permit;
-   button.textContent=I18n.text(reviewed.reset?'Nulstil og send ny invitation':'Send invitation på mail');
+   button.textContent=I18n.text(portalInvitationMailAction(reviewed));
    button.dataset.permit=result.confirmation;
    portalInvitePermits.set(form,{...reviewed,permit:result.confirmation,recipient});
+   // Reuse the existing review message so the complete wrapped address is
+   // next to Send, rather than relying on the horizontally scrolling input.
+   button.before(output);
    portalInviteStatus(output,recipient+' · '+I18n.text(reviewed.reset
     ?'Den gamle adgangsnøgle og invitation bliver ugyldige. Forkynderen og kortene i Desktop bliver ikke slettet.'
     :'Kontrollér modtageren. Ingen invitation er sendt.'));
@@ -1832,15 +1848,17 @@ document.addEventListener('click',async event=>{
   return;
  }
  if(manualAddress&&(reviewed.permit!==confirmation||reviewed.recipient!==recipient))return;
- if(isMail&&!window.confirm(select.selectedOptions[0].textContent+' · '+recipient+'\n'+I18n.text(reviewed?.reset?'Nulstil og send ny invitation':'Send invitation på mail')+'?'))return;
+ const activationNote=activateAfterMail?'\n'+I18n.text('Adgangen aktiveres først, når mailtjenesten har accepteret invitationen.'):'';
+ if(isMail&&!window.confirm(select.selectedOptions[0].textContent+' · '+recipient+'\n'+I18n.text(portalInvitationMailAction(reviewed))+'?'+activationNote))return;
+ const request=recipient===null?{confirmation}:activateAfterMail?{confirmation,recipient,activate:true}:{confirmation,recipient};
  clearPortalMail(form);
- portalInviteStatus(output,I18n.text(recipient===null?'Overfører til Portal…':'Sender invitation…'));
+ portalInviteStatus(output,I18n.text(recipient===null?'Overfører til Portal…':activateAfterMail?'Sender invitation og afventer aktivering…':'Sender invitation…'));
  delete ordinary.dataset.permit;
  ordinary.hidden=true;
  submit.disabled=true;
  select.disabled=true;
  try{
-  const result=await(await api('/api/portal/publisher-confirm',recipient===null?{confirmation}:{confirmation,recipient})).json();
+  const result=await(await api('/api/portal/publisher-confirm',request)).json();
   const statusText={
    saved_locally:'Valget er gemt i Desktop. Ingen invitation er sendt.',
    received:'Portal har kvitteret for godkendelsen. Det er ikke en bekræftelse på, at en invitation er sendt.',
@@ -1852,9 +1870,19 @@ document.addEventListener('click',async event=>{
    mail_unknown:'Det er uvist, om mailen er sendt. Tjek indbakken før et nyt forsøg.',
   };
   if(form.isConnected&&select.value===chosen&&Object.hasOwn(statusText,result.status)){
-   const kind=['mail_accepted','received','saved_locally'].includes(result.status)?'ok':'problem';
-   portalInviteStatus(output,I18n.text(statusText[result.status]),kind);
-   if(form.dataset.portalAccessStage==='unapproved'&&['received','mail_accepted'].includes(result.status)){
+   const acceptedWithActivation=activateAfterMail&&result.status==='mail_accepted';
+   const confirmed=acceptedWithActivation&&result.activation==='enabled';
+   const kind=(!acceptedWithActivation||confirmed)&&['mail_accepted','received','saved_locally'].includes(result.status)?'ok':'problem';
+   const activation=acceptedWithActivation?' '+I18n.text(confirmed?
+    'Portal-adgang er aktiveret.':'Aktiveringen er ikke bekræftet. Vælg Næste for at tjekke adgangen, før du sender igen.'):'';
+   portalInviteStatus(output,I18n.text(statusText[result.status])+activation,kind);
+   if(confirmed){
+    const withdraw=form.querySelector('[data-publisher-access="disabled"]');
+    withdraw.dataset.publisherId=chosen;
+    withdraw.hidden=false;
+    form.dataset.portalAccessStage='enabled';
+   }
+   if(!activateAfterMail&&form.dataset.portalAccessStage==='unapproved'&&['received','mail_accepted'].includes(result.status)){
     const activate=form.querySelector('[data-publisher-access="enabled"]');
     activate.dataset.publisherId=chosen;
     activate.hidden=false;
@@ -1950,13 +1978,19 @@ function portalSetupSettings(cfg,{location='legacy'}={}){
   verified:'Portalens invitationsmodtager var tilgængelig ved opstart. Ingen invitation er sendt.',
   unverified:'Portal svarede ved opstart, men invitationsmodtageren kunne ikke bekræftes.'
  }[state.haos_invitation_at_startup];
+ const pairingReviewed=setup.first_pairing_reviewed===true;
  const firstPairing=onPortal&&(state.haos_pairing_state==='setup'||state.haos_pairing_state==='unconfirmed'&&setup.can_stage_first_pairing===true)
   &&typeof setup.desktop_setup_fingerprint==='string'
   &&/^[a-f0-9]{64}$/.test(setup.desktop_setup_fingerprint)?`<section class="settingsSection" data-desktop-pairing-identity>
   <h3>${ui('Første parring')}</h3><p class="hint">${ui('Brug dette offentlige fingeraftryk, når Portal skal godkende Desktop. Kontrollér Portalens eget fingeraftryk separat. Visningen ændrer ikke parringen.')}</p>
   <p><code style="overflow-wrap:anywhere">${esc(setup.desktop_setup_fingerprint)}</code></p>
   ${portalFirstPairingWitness(setup)}
-  ${setup.first_pairing_reviewed===true?`<p class="hint" data-first-pairing-reviewed>${ui('Fingeraftrykket er gemt til næste opstart. Kontrollér, at Portal er klar, før du genstarter Desktop. Appsene er ikke parret endnu.')}</p>`:''}
+  <ol aria-label="${ui('Trin for første parring')}">
+   <li data-first-pairing-step="review"${pairingReviewed?'':' aria-current="step"'}>${ui('Kontrollér Portalens offentlige fingeraftryk i Portal, og gem det her i Desktop.')}</li>
+   <li data-first-pairing-step="portal"${pairingReviewed?' aria-current="step"':''}>${ui('Indtast Desktops offentlige fingeraftryk i Portal, og godkend parringen dér.')}</li>
+   <li>${ui('Når Portal viser, at den venter på Desktop, skal du genstarte Desktop, før de 90 sekunder udløber.')}</li>
+  </ol>
+  ${pairingReviewed?`<p class="hint" data-first-pairing-reviewed>${ui('Fingeraftrykket er gemt i Desktop. Fortsæt i Portal. Appsene er ikke parret endnu.')}</p>`:''}
   ${setup.can_stage_first_pairing===true?(securePortalMailEntry()?`<form id="portalFirstPairingForm" method="post">
    <label for="portalPeerPin">${ui('Portalens offentlige fingeraftryk')}</label>
    <input id="portalPeerPin" name="portal_pin" type="text" minlength="64" maxlength="64" pattern="[a-f0-9]{64}" required autocomplete="off" spellcheck="false">
@@ -1979,15 +2013,24 @@ function portalSetupSettings(cfg,{location='legacy'}={}){
  <input id="portalBrowserOrigin" name="origin" type="url" autocomplete="off" maxlength="255" value="${esc(setup.origin||'')}" required>
  <button type="submit">${ui('Gem Portaladresse')}</button>
  ${onPortal&&setup.provisioned_origin&&setup.provisioned_origin!==setup.origin?`<button type="button" data-use-provisioned-portal-origin>${ui('Brug den parrede Portaladresse')}</button>`:''}</div></form>
- ${setup.can_test_connection===true?`<button type="button" data-portal-connection-test>${ui('Test Portalforbindelse')}</button>
+ ${setup.can_test_connection===true?`<button type="button" data-portal-connection-test aria-describedby="portalConnectionTestScope">${ui('Test forbindelsen mellem Desktop og Portal')}</button>
+ <p id="portalConnectionTestScope" class="hint">${ui('Testen tjekker kun forbindelsen mellem appsene. Den tjekker ikke invitationer, login eller om Portal kan hente Mine distrikter, Ledige kort eller Min gruppe.')}</p>
  <p class="hint" role="status" data-portal-connection-result>${last}</p>`:''}${!onPortal&&setup.can_preview_publisher===true?portalPublisherPreview(setup):''}${onPortal?'':issue()}`;
  return `<section class="${onPortal?'panel portalAdminConnection':'settingsSection'}" id="settings-portal" aria-labelledby="settings-portal-title">
  ${heading}${firstPairing}${localDeployment?`<p class="hint" role="status">${ui(localDeployment)}</p>`:''}${startupTransport?`<p class="hint" role="status">${ui(startupTransport)}</p>`:''}${startupVersion?`<p class="hint" role="status">${ui(startupVersion)}</p>`:''}${startupInvitations?`<p class="hint" role="status">${ui(startupInvitations)}</p>`:''}${setup.state==='disabled'?
  `<p class="hint" role="status">${ui('Portal er slået fra i Desktop.')}</p>
- <form id="portalEnableForm"><button type="submit">${ui('Aktivér Portal')}</button></form>`:
+ ${onSettings?`<p><button type="button" class="link" data-navigation="2:3">${ui('Åbn Portaladministration')}</button></p>`:
+ `<form id="portalEnableForm"><button type="submit">${ui('Aktivér Portal')}</button></form>`}`:
  `<p class="hint">${ui(Workspace.portalPairingLabel())}</p>
  ${!onSettings?pause:''}
  ${onSettings?`<p><button type="button" class="link" data-navigation="2:3">${ui('Åbn Portaladministration')}</button></p>${portalCardPlan(setup)}${issue()}`:connectionControls}`}</section>`;
+}
+function repaintPortalSetupAfterSave(form,origin,generation){
+ // The normal save loads the accepted state but protects in-page forms
+ // while they are busy. Repaint only after this exact form is done.
+ if(!form.isConnected||origin!==page||generation!==openDialog.generation)return;
+ delete form.dataset.saving;
+ if(!PendingSaves.protectedDraft())render();
 }
 function syncPortalConnectionAddress(address){
  const output=address.closest('#settings-portal')?.querySelector('[data-portal-connection-result]');
@@ -2019,7 +2062,7 @@ async function testPortalConnection(button){
   if(!stillCurrent())return;
   if(addressChanged()){saveFirst();return;}
   const messages={
-   verified:'Online ved seneste test. Testen ændrer ikke synkroniseringen.',
+   verified:'Seneste test: Portal svarede Desktop sikkert. Testen ændrer ikke synkroniseringen.',
    fixture_quarantined:'Portal svarede sikkert. Synkronisering er stadig slået fra.',
    unverified:'Den sikre Portalforbindelse kunne ikke bekræftes.',
    unreachable:'Midlertidigt offline. Portal svarede ikke. Prøv igen senere.',
@@ -2163,7 +2206,7 @@ function portalMailSettings(setup){
  if(!setup?.can_manage_invite_mail)return '';
  return `<section class="panel portalAdminMail" aria-labelledby="portal-admin-mail">
    <h2 id="portal-admin-mail">${ui('Invitationsmail')}</h2>
-   <p class="hint">${ui('Flyt den eksisterende mailopsætning uden at indtaste nøglen igen.')}</p>
+   <p class="hint">${ui('Start med Vis mailstatus. Vælg Brug eksisterende mailopsætning, hvis knappen vises. Behold de gamle mailfelter i Home Assistant i denne beta.')}</p>
    <div class="actions">
     <button type="button" data-portal-mail-setting="status">${ui('Vis mailstatus')}</button>
     <button type="button" data-portal-mail-setting="use_existing" hidden>${ui('Brug eksisterende mailopsætning')}</button>
@@ -2248,6 +2291,7 @@ function portalOriginSettings(setup){
  return `<section class="panel" data-portal-origin-policy aria-labelledby="portal-admin-origin">
  <h2 id="portal-admin-origin">${ui('Hvor Portal kan åbnes')}</h2>
  <p class="hint">${ui('Kun de adgangsveje, der er klargjort på denne Portal, kan vælges. En offentlig adresse kræver stadig en invitation og adgangsnøgle.')}</p>
+ <p class="hint">${ui('Start med Hent adgangsstatus. Findes den offentlige adresse ikke som valgmulighed, skal den klargøres særskilt. Kontrollér Aktiv adgang efter gemning.')}</p>
  <div class="actions">
   <button type="button" data-portal-origin-action="status">${ui('Hent adgangsstatus')}</button>
   <label for="portalOriginMode">${ui('Ønsket adgang')}</label>
@@ -2317,7 +2361,8 @@ document.addEventListener('click',async event=>{
 function portalAdminPage(){
  if(!ProfilesUI.pageAllowed('Portal'))return '';
  const cfg=state.settings, setup=cfg.portal_setup;
- if(setup?.state!=='setup')return '';
+ if(!setup||!['disabled','setup'].includes(setup.state))return '';
+ if(setup.state==='disabled')return `<div class="portalAdminGrid" data-portal-admin-page>${portalSetupSettings(cfg,{location:'portal'})}</div>`;
  const people=setup.can_preview_publisher===true?portalPublisherPreview(setup):'';
  return `<div class="portalAdminGrid" data-portal-admin-page>
   <div class="portalAdminOverview">
@@ -2848,13 +2893,16 @@ case 'ibForm':{const destination=IBUI.currentReturn();await mutate('ib.save',{id
 case 'ibMatchSettings':await mutate('settings.save',{ib_auto_match_threshold:Number(fields.ib_auto_match_threshold)},{close:false,message:I18n.text('Indstillinger gemt')});break;
 case 'settingsForm':await mutate('settings.save',{...fields,...(fields.publisher_suggestion_limit===undefined?{}:{publisher_suggestion_limit:Number(fields.publisher_suggestion_limit)}),folder_minimum:Number(fields.folder_minimum??state.settings.folder_minimum??0),rural_minimum:Number(fields.rural_minimum??state.settings.rural_minimum??0),publisher_card_guidance:Object.fromEntries(publisherGuidanceRoles.map(([role])=>[role,Number(fields['guide_'+role]??state.settings.publisher_card_guidance?.[role]??publisherGuidanceDefaults[role])])),require_revision:fd.has('require_revision'),folder_enabled:fd.has('folder_mode_present')?fd.has('folder_enabled'):state.settings.folder_enabled!==false,location_labels:Object.fromEntries(['home','folder','issued'].map(key=>[key,fields['location_'+key]??state.settings.location_labels?.[key]??''])),...(form.dataset.folderTouched==='yes'?{folder_minimum_confirmed:true}:{})},{close:false,message:I18n.text("Indstillinger gemt")});break;
 case 'driveTransparencyForm':await mutate('settings.save',{drive_map_transparency:Number(fields.drive_map_transparency)},{close:false,message:I18n.text('Indstillinger gemt')});break;
-case 'portalEnableForm':await mutate('portal.setup.enable',{},{close:false,message:I18n.text('Indstillinger gemt')});break;
-case 'portalDisableForm':await mutate('portal.setup.disable',{},{close:false,message:I18n.text('Den lokale Portalopsætning er sat på pause.')});break;
+case 'portalEnableForm':await mutate('portal.setup.enable',{},{close:false,message:I18n.text('Indstillinger gemt')});repaintPortalSetupAfterSave(form,origin,generation);break;
+case 'portalDisableForm':await mutate('portal.setup.disable',{},{close:false,message:I18n.text('Den lokale Portalopsætning er sat på pause.')});repaintPortalSetupAfterSave(form,origin,generation);break;
 case 'portalAddressForm':await mutate('portal.setup.address',{origin:fields.origin},{close:false,message:I18n.text('Indstillinger gemt')});break;
 case 'portalFirstPairingForm':{
  if(!securePortalMailEntry()||!fd.has('portal_pin_confirmed'))break;
  const response=await(await api('/api/portal/first-pairing',{portal_pin:fields.portal_pin,confirmed:true})).json();
  if(response.state!=='staged')throw new Error(I18n.text('Portal kunne ikke bekræfte ændringen.'));
+ const pairingSection=form.closest('[data-desktop-pairing-identity]');
+ pairingSection?.querySelector('[data-first-pairing-step="review"]')?.removeAttribute('aria-current');
+ pairingSection?.querySelector('[data-first-pairing-step="portal"]')?.setAttribute('aria-current','step');
  form.querySelector('[data-first-pairing-result]').textContent=I18n.text('Gemt i Desktop. Portal skal være klar, før du genstarter Desktop. Ingen parring er ændret endnu.');
  break;
 }

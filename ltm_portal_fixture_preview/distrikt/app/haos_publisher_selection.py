@@ -3,6 +3,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 import os
 import secrets
+from sqlite3 import Error as SQLiteError
 from threading import RLock
 import time
 
@@ -122,20 +123,24 @@ def _invite_mail_context(store, selection):
 class SelectionConfirmation:
     """One-use preview bound to the same current local administrator session."""
 
-    def __init__(self, *, approve=None, deliver=None, mail=None, monotonic=time.monotonic):
+    def __init__(self, *, approve=None, deliver=None, mail=None, mail_activation=False, monotonic=time.monotonic):
         if deliver is not None and not callable(approve):
             raise ValueError("Delivery requires an approval provider")
         self._approve = approve
         self._deliver = deliver
         self._mail = mail
+        self.mail_activation = mail is not None and mail_activation
         self._tick = monotonic
         self._lock = RLock()
         self._pending = {}
 
     @classmethod
-    def for_peer(cls, journal, store, accounts, *, mailer=None):
+    def for_peer(cls, journal, store, accounts, *, mailer=None, mail_activation=False):
         """Compose the Desktop confirmation with its guarded peer adapter."""
-        def mail(token, selected, recipient, *, reset=False):
+        def mail(token, selected, recipient, *, reset=False, activate=False):
+            if activate and journal.local_access_stage(
+                    store, accounts, token, expected=selected) not in ("ready","unapproved"):
+                raise PermissionError()
             approval = journal.approve_peer(store, accounts, token, expected=selected, for_mail=True,
                                             **({"reset":True} if reset else {}))
             # The pinned paired endpoint releases a handoff only after a new
@@ -157,10 +162,21 @@ class SelectionConfirmation:
                     raise PermissionError()
             # The mailer sends only to its configured test inbox. This response
             # is for the authenticated admin, not logs, local storage or URLs.
-            return {"status": status, "code": handoff["code"], "expires_at": handoff["expires_at"]}
+            receipt = {"status": status, "code": handoff["code"], "expires_at": handoff["expires_at"]}
+            if activate and status == "mail_accepted":
+                # No retry: the guarded write or its independent witness may
+                # already have committed. Report only positively acknowledged access.
+                try:
+                    changed = _record_checked_publisher_access(journal, store, accounts, token,
+                                                               expected=selected, enable=True)
+                    receipt["activation"] = "enabled" if changed.enabled else "unconfirmed"
+                except (OSError, ValueError, RuntimeError, SQLiteError):
+                    receipt["activation"] = "unconfirmed"
+            return receipt
 
         return cls(
             mail=(mailer, mail) if mailer is not None else None,
+            mail_activation=mail_activation,
             approve=lambda token, selected: journal.approve_peer(
                 store, accounts, token, expected=selected),
             deliver=lambda token, selected, approval: journal.deliver_peer(
@@ -200,13 +216,17 @@ class SelectionConfirmation:
         return selection.mail_eligible
 
     def commit(self, session, request):
-        if (self._approve is None or type(request) is not dict or set(request) not in ({"confirmation"}, {"confirmation","recipient"}, {"confirmation","review_recipient"})
+        if (self._approve is None or type(request) is not dict or set(request) not in ({"confirmation"}, {"confirmation","recipient"},
+                {"confirmation","review_recipient"}, {"confirmation","recipient","activate"})
                 or type(request["confirmation"]) is not str):
             raise PermissionError()
         permit = request["confirmation"]
         with self._lock:
             item = self._pending.get(permit)
             if item is None or item[0] != session or item[2] <= self._tick():
+                raise PermissionError()
+            if "activate" in request and (request["activate"] is not True
+                    or not self.mail_activation or item[4]):
                 raise PermissionError()
             if "review_recipient" in request:
                 if (self._mail is None or not (self.can_reset(item[1]) if item[4] else self._test_mail_target(item[1]))
@@ -231,6 +251,8 @@ class SelectionConfirmation:
                 if item[3] != recipient or not self.can_reset(item[1]):
                     raise PermissionError()
                 return self._mail[1](session, item[1], recipient, reset=True)
+            if "activate" in request:
+                return self._mail[1](session, item[1], recipient, activate=True)
             return self._mail[1](session, item[1], recipient)
         if item[3] is not None or item[4]:
             raise PermissionError()
@@ -309,24 +331,30 @@ def _available_portal_lock(lock):
         lock.release()
 
 
-def guarded_publisher_access(journal, store, accounts, token, request, *, lock):
-    """A distinct, explicit administrator action; an invitation never enables login."""
+def _record_checked_publisher_access(journal, store, accounts, token, *, expected, enable):
     from portal.haos_peer_transport import read_verified_portal_pointer
     from portal.haos_version_gate import HAOSVersionGate, VersionPointer
 
+    gate = HAOSVersionGate.load(journal.root,role="desktop")
+    pointer = read_verified_portal_pointer()
+    if type(pointer) is not VersionPointer or pointer.role != "portal":
+        raise ValueError("Portal kunne ikke bekræfte den aktuelle version. Adgangen er ikke ændret.")
+    return journal.record_portal_access(store,accounts,token,expected=expected,
+        enable=enable,gate=gate,read_portal=lambda:pointer,deadline=time.monotonic()+6)
+
+
+def guarded_publisher_access(journal, store, accounts, token, request, *, lock):
+    """Manual access decision, including withdrawal, with the same guarded writer."""
     if (type(request) is not dict or set(request) != {"publisher_id","enabled"}
             or type(request["enabled"]) is not bool):
         raise ValueError("Vælg én forkynder og en adgangshandling.")
     expected = select_publisher(store,accounts,token,journal.settings,
                                 {"publisher_id":request["publisher_id"]})
     with _available_portal_lock(lock):
-        gate = HAOSVersionGate.load(journal.root,role="desktop")
-        pointer = read_verified_portal_pointer()
-        if type(pointer) is not VersionPointer or pointer.role != "portal":
-            raise ValueError("Portal kunne ikke bekræfte den aktuelle version. Adgangen er ikke ændret.")
-        changed = journal.record_portal_access(store,accounts,token,expected=expected,
-            enable=request["enabled"],gate=gate,read_portal=lambda:pointer,deadline=time.monotonic()+6)
+        changed = _record_checked_publisher_access(journal, store, accounts, token,
+                                                   expected=expected, enable=request["enabled"])
     return {"status":"enabled" if changed.enabled else "disabled"}
+
 
 def _handle_reviewed_transfer_mail(store, token, request, actual, wake, *,
                                    journal, portal, revalidate, permits, mailer, request_handoff):
@@ -553,7 +581,7 @@ def bind_haos_publisher_selection(server, deployment_root):
                             mailer = mail_settings.mailer()
                         except (OSError,ValueError,TypeError):
                             mailer = None
-                    return SelectionConfirmation.for_peer(journal,store,accounts,mailer=mailer)
+                    return SelectionConfirmation.for_peer(journal,store,accounts,mailer=mailer,mail_activation=True)
 
                 confirm = current_confirmation()
 
@@ -613,6 +641,10 @@ def bind_haos_publisher_selection(server, deployment_root):
             raise PermissionError()
         result = selected.preview() if stage == "disabled" and not reset else confirm.prepare(
             token,selected,reset=reset)
+        if (not reset and stage in ("ready","unapproved") and confirm.mail_activation
+                and selected.mail_eligible
+                and (result.get("review_mail_address") is True or result.get("mail_recipients"))):
+            result["mail_send_activate"] = True
         if can_reset:
             result["reset_action"] = True
         if stage is not None:
