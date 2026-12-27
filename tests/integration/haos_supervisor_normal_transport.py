@@ -430,17 +430,27 @@ with os.fdopen(os.open(root/name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,
             self.restart(PORT)
             self.await_result(PORT, _PORTAL_PEER_HEALTH, seconds=40)
             if portal_import:
-                self.checkpoint = "f31-portal-witness-mode-stayed-off"
+                self.checkpoint = "f31-portal-bootstrap-options-absent"
                 self.run("docker","exec","--user","0:0",self.app(PORT),"python3","-c",
                          "import json,sys; from pathlib import Path;"
-                         "root=Path(sys.argv[1]);"
                          "options=json.loads(Path('/data/options.json').read_bytes());"
-                         "record=json.loads((root/'portal-desktop-witness-setup.json').read_bytes());"
-                         "origin=json.loads((root/'origin-policy'/'origin-policy.json').read_bytes());"
-                         "assert not set(sys.argv[2:])&options.keys() and options.get('public_beta_login') is not True "
-                         "and record['installation']==origin['installation'] and origin['mode']=='off'",
-                         ROOTS[PORT],"accept_desktop_witness_setup","version_origin","version_token",
+                         "assert not set(sys.argv[1:])&options.keys() and options.get('public_beta_login') is not True",
+                         "accept_desktop_witness_setup","version_origin","version_token",
                          "card_version_token","directory_version_token","peer_fingerprint","paired_local_origin")
+                self.checkpoint = "f31-portal-witness-mode-stayed-off"
+                # The deployment and registry deliberately have different identities.
+                # Compare each durable record against its own authority after restart.
+                self.await_result(PORT,
+                         "import sys; from pathlib import Path;"
+                         "from portal.haos_pair_setup import _portal_received_witness;"
+                         "from portal.haos_peer_registry import HAOSPortalPeerRegistry;"
+                         "from portal.haos_origin_policy import PortalOriginPolicy;"
+                         "assert _portal_received_witness({'congregation_peer_transport':True});"
+                         "installation,epoch=HAOSPortalPeerRegistry.from_owned_admin_key().installation_identity();"
+                         "policy=PortalOriginPolicy(Path(sys.argv[1])/'origin-policy',installation=installation,"
+                         "epoch=epoch,eligible=frozenset({'off','local'}),initial='off');"
+                         "assert (policy.path/'origin-policy.json').is_file() and policy._read()['mode']=='off'",
+                         ROOTS[PORT],seconds=12)
                 print("Installed Portal retained its own imported witness and stayed off after restart without bootstrap options.",flush=True)
             self.restart(DESK)
             self.await_result(DESK, _DESKTOP_HTTP_READY, self.versions[DESK], seconds=45)

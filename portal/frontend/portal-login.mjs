@@ -114,13 +114,13 @@ const actionCopies = {
     refresh:'Refresh My territories'}
 };
 const availableCopies = {
-  da:{available:'Ledige kort',availableLoad:'Hent ledige kort',availableRefresh:'Opdater ledige kort',
+  da:{territory:'Distrikt',available:'Ledige kort',availableLoad:'Hent ledige kort',availableRefresh:'Opdater ledige kort',
     availableLoading:'Henter ledige kort…',availableEmpty:'Der er ingen ledige digitale kort.',
     availableError:'Ledige kort kunne ikke hentes sikkert.',availableVisits:'Besøgspunkter',
     coverIllustration:'Illustration',availableCompleted:'Sidst gennemgået', issued:'Udleveret', claim:'Tag kort', claimConfirm:'Bekræft udlevering',
     claimCancel:'Annuller', claimPending:'Afventer kvittering…', claimDone:'Kortet er gemt i Portal. Desktop synkroniserer særskilt.',
     claimUnknown:'Udleveringen kunne ikke bekræftes. Log ind igen, og se Mine distrikter før et nyt forsøg.'},
-  en:{available:'Available territories',availableLoad:'Load available territories',availableRefresh:'Refresh available territories',
+  en:{territory:'Territory',available:'Available territories',availableLoad:'Load available territories',availableRefresh:'Refresh available territories',
     availableLoading:'Loading available territories…',availableEmpty:'No digital territories are available.',
     availableError:'Available territories could not be loaded securely.',availableVisits:'Visit points',
     coverIllustration:'Illustration',availableCompleted:'Last completed', issued:'Assigned', claim:'Take territory', claimConfirm:'Confirm assignment',
