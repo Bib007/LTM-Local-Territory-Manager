@@ -304,7 +304,7 @@ with os.fdopen(os.open(root/name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,
                 print(f"Account witness: {role} startup {outcome}.",flush=True)
 
     def configure_pair(self, account_tokens, card_tokens, directory_tokens, ca, *,
-                       catalog=False, legacy_mail=False):
+                       catalog=False, legacy_mail=False, first_pairing=False):
         """Pair only the two installed normal apps with distinct disposable credentials."""
         roles = {DESK, PORT, "provisioner"}
         if (set(account_tokens) != roles or set(card_tokens) != roles
@@ -338,6 +338,16 @@ with os.fdopen(os.open(root/name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,
         if catalog:
             desktop["fictional_catalog_followup"] = True
             portal["fictional_catalog_followup"] = True
+        if first_pairing:
+            del desktop["peer_fingerprint"]
+            from secrets import token_urlsafe
+            administrator = "Test!" + token_urlsafe(24) + "7"
+            self.checkpoint = "f31-desktop-without-peer-pin"
+            self.options(DESK, dict(desktop, version_setup_key=account_tokens["provisioner"]))
+            self.restart(DESK)
+            self.await_result(DESK, _DESKTOP_HTTP_READY, self.versions[DESK], seconds=45)
+            baseline = self.f31_stage("prepare", administrator, desktop_pin=pins[DESK], portal_pin=pins[PORT])
+            print("F31 installed Desktop saved the reviewed public Portal identity without pairing.", flush=True)
         self.options(PORT,portal)
         self.restart(PORT)
         self.checkpoint = 'portal-pairing-listener'
@@ -360,6 +370,26 @@ with os.fdopen(os.open(root/name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,
             raise
         self.checkpoint = 'remove-one-time-desktop-setup-key'
         self.options(DESK,desktop)
+        if first_pairing:
+            self.checkpoint = "f31-check-first-pair"
+            self.f31_stage("paired", administrator, baseline=baseline)
+            self.restart(PORT)
+            self.await_result(PORT, _PORTAL_PEER_HEALTH, seconds=40)
+            self.restart(DESK)
+            self.await_result(DESK, _DESKTOP_HTTP_READY, self.versions[DESK], seconds=45)
+            self.checkpoint = "f31-check-same-pair-after-restart"
+            if self.paired_credential() != initial:
+                raise ValueError("Maintenance changed the installed first pairing")
+            self.f31_stage("paired", administrator, baseline=baseline)
+            self.checkpoint = "f31-disconnect-disposable-portal"
+            self.run("ha", "apps", "stop", "local_" + SLUGS[PORT], timeout=150)
+            info = json.loads(self.run("ha", "apps", "info", "local_" + SLUGS[PORT],
+                                       "--raw-json").stdout)
+            if info.get("data", {}).get("state") != "stopped":
+                raise ValueError("F31 did not stop the disposable Portal")
+            self.f31_stage("offline", administrator, baseline=baseline)
+            print("F31 installed first pairing preserved the same credential, checked offline and retained ordinary paper.", flush=True)
+            return
         self.checkpoint = 'normal-card-pair-or-origin'
         self._prepare_v2_cards()
         self._provision_private_witness("cards",card_tokens["provisioner"])
@@ -374,6 +404,24 @@ with os.fdopen(os.open(root/name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,
         if self.paired_credential() != initial:
             raise ValueError("Card setup unexpectedly changed the independent account pairing")
         self._verified_account_pair = initial
+
+    def f31_stage(self, action, administrator, **fields):
+        result = self.command(DESK, "python3", "-c", _F31_FIRST_PAIRING, "8788",
+                              data=json.dumps(dict(action=action, administrator=administrator,
+                                                   **fields)).encode(), timeout=55, check=False)
+        if result.returncode:
+            for log in (result.stdout or b"", result.stderr or b""):
+                allowed = re.findall(rb"(?m)^LTM-DESKTOP-CI "
+                    rb"(?:(?:/api/[a-z0-9/-]+ (?:http-[1-5][0-9]{2}|request-failed))|"
+                    rb"(?:f31-[a-z0-9-]+ unexpected-result))$", log)
+                if allowed:
+                    print(allowed[-1].decode("ascii"), flush=True)
+            raise RuntimeError("The installed F31 protected local operation stopped")
+        data = json.loads(result.stdout)
+        if not (type(data) is dict and data.keys() == {"card"}
+                and type(data["card"]) is str and re.fullmatch(r"[a-z0-9-]{8,64}", data["card"])):
+            raise ValueError("Unexpected F31 paper check response")
+        return data["card"]
 
     def verify_legacy_mail_fixture(self, *, expected, legacy):
         from f32_supervisor_mail import LEGACY_OPTIONS
@@ -600,6 +648,67 @@ finally:
         raw = self.command(PORT, "python3", "-c", REQUEST, runtime, HOST, data=payload)
         status, header, response = json.loads(raw.stdout)
         return status, header, base64.b64decode(response, validate=True)
+
+
+_F31_FIRST_PAIRING = DESKTOP_LOOPBACK + r"""
+packet=json.load(sys.stdin)
+assert type(packet) is dict and re.fullmatch(r"Test![a-zA-Z0-9_-]{32}7", packet["administrator"])
+action=packet["action"]
+
+def change(verb,data):
+    profile=call("/api/state")["profile"]
+    result=call("/api/mutate", {"action":verb,"data":data,"profile_snapshot":profile["snapshot"]})
+    expect(result.get("ok") is True,"f31-local-mutation")
+    return result["result"]
+
+def login():
+    expect(call("/api/login",{"name":"TEST HAOS Admin","password":packet["administrator"]})
+           .get("ok") is True,"f31-profile-login")
+
+if action=="prepare":
+    expect(set(packet)=={"action","administrator","desktop_pin","portal_pin"},"f31-prepare-input")
+    expect(call("/api/login",{"password":"ci-fictional-beta10-only"}).get("ok") is True,"f31-bootstrap-login")
+    csrf=csrf_token()
+    expect(call("/api/profiles/activate",{"confirmation":"AKTIVÉR PROFILER","name":"TEST HAOS Admin",
+           "password":packet["administrator"]}).get("ok") is True,"f31-activate")
+    login()
+    csrf=csrf_token()
+    state=call("/api/state")
+    expect(state["settings"]["portal_setup"]["state"]=="disabled","f31-initial-off")
+    baseline=change("card.save",{"number":"TEST-F31-01","name":"Fiktivt papirkort F31","temporary":True})["id"]
+    change("portal.setup.enable",{})
+    change("portal.setup.address",{"origin":"https://betaportal.localterritorymanager.com"})
+    state=call("/api/state")
+    setup=state["settings"]["portal_setup"]
+    expect(state["haos_pairing_state"]=="setup" and setup["desktop_setup_fingerprint"]==packet["desktop_pin"]
+           and setup.get("can_stage_first_pairing") is True,"f31-initial-setup-and-own-identity")
+    expect(call("/api/portal/first-pairing",{"portal_pin":packet["portal_pin"],"confirmed":True})
+           =={"state":"staged"},"f31-explicit-review")
+    expect(call("/api/state")["haos_pairing_state"]=="setup","f31-save-is-not-pairing")
+else:
+    expect(action in ("paired","offline") and set(packet)=={"action","administrator","baseline"},"f31-check-input")
+    login()
+    csrf=csrf_token()
+    baseline=packet["baseline"]
+    state=call("/api/state")
+    expect(state["haos_pairing_state"]=="paired","f31-saved-pair")
+    result=call("/api/portal/connection-test",{})["result"]
+    expect(result.get("transport") in (("verified",) if action=="paired" else ("unreachable","unverified")),
+           "f31-live-connection-verdict")
+    if action=="offline":
+        change("portal.setup.disable",{})
+        expect(call("/api/state")["settings"]["portal_setup"]["state"]=="disabled","f31-operator-off")
+        try:
+            denial=call("/api/portal/connection-test",{})
+        except SystemExit as error:
+            expect(str(error)=="LTM-DESKTOP-CI /api/portal/connection-test http-403","f31-off-probe-denied")
+        else:
+            expect(denial.get("result",{}).get("transport") in ("disabled","not_configured"),
+                   "f31-off-probe-denied")
+state=call("/api/state")
+expect(any(row["id"]==baseline and row["number"]=="TEST-F31-01" for row in state["cards"]),"f31-paper-preserved")
+print(json.dumps({"card":baseline}))
+"""
 
 
 _DESKTOP_OPERATOR = DESKTOP_LOOPBACK + r"""
@@ -1976,6 +2085,7 @@ def main():
     shared = mode == "--shared-group-journey" or catalog
     upgrade = mode == "--active-beta4-upgrade"
     reset = os.environ.get("LTM_F32_NO_NETWORK_MAIL") == "1"
+    first_pairing = mode == "--normal-journey" and os.environ.get("LTM_CI_F31_FIRST_PAIRING") == "1"
     legacy_mail = os.environ.get("LTM_CI_LEGACY_MAIL_MIGRATION") == "1"
     group_change = os.environ.get("LTM_CI_F71_GROUP_CHANGE") == "1"
     reviewed_transfer=os.environ.get("LTM_CI_F71_REVIEWED_TRANSFER")=="1"
@@ -2009,7 +2119,10 @@ def main():
             for value in all_tokens) or len(set(all_tokens)) != 9):
         raise SystemExit("Normal witness roles must be isolated across all three channels")
     try:
-        transport.configure_pair(setup["account"],setup["cards"],setup["directory"],ca,catalog=catalog,legacy_mail=legacy_mail)
+        transport.configure_pair(setup["account"],setup["cards"],setup["directory"],ca,catalog=catalog,
+                                 legacy_mail=legacy_mail,first_pairing=first_pairing)
+        if first_pairing:
+            return
     except Exception:
         print(f"Normal installed setup stopped at: {transport.checkpoint}.", flush=True)
         raise
