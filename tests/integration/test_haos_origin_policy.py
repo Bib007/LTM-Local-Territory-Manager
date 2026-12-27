@@ -25,7 +25,16 @@ class PortalOriginPolicyTest(unittest.TestCase):
         self.assertEqual(policy.apply(dict(mode="public", generation=0, operation=str(uuid4())),
                                       recheck=lambda: True)["mode"], "public")
         self.assertEqual(self.open().status()["generation"], 1)
-        self.assertEqual(self.open(("off", "local")).status()["mode"], "off")
+        reduced = self.open(("off", "local")).status()
+        self.assertEqual(reduced, {"mode":"off", "generation":2, "eligible":["local", "off"]})
+        restored = self.open(initial="public")
+        self.assertEqual(restored.status(), {"mode":"off", "generation":2,
+                                             "eligible":["local", "off", "public"]})
+        with self.assertRaises(PermissionError):
+            restored.apply(dict(mode="public", generation=1, operation=str(uuid4())), recheck=lambda: True)
+        self.assertEqual(restored.status()["mode"], "off")
+        self.assertEqual(restored.apply(dict(mode="local", generation=2, operation=str(uuid4())),
+                                        recheck=lambda: True)["mode"], "local")
         self.assertEqual(stat.S_IMODE((self.path / "origin-policy.json").stat().st_mode), 0o600)
         with self.assertRaises(PermissionError):
             self.open(epoch=str(uuid4())).status()

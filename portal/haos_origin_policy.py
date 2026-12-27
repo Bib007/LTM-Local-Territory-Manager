@@ -4,7 +4,7 @@ import os
 from tempfile import NamedTemporaryFile
 from contextlib import contextmanager
 from threading import Event, Lock, Thread
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from .access_policy import require
 from .haos_invite_mail import _open_private
@@ -65,7 +65,16 @@ class PortalOriginPolicy:
     def status(self):
         _private_directory(self.path)
         with _slot_lock(self.path):
-            return self._status(self._read(migrate=True))
+            value = self._read(migrate=True)
+            if value["mode"] not in self.eligible:
+                # Losing a provisioned origin is a stop, not permission to
+                # reopen it later if the origin becomes eligible again. This
+                # system-only transition can never select an active origin.
+                require(value["generation"] < _MAX_GENERATION)
+                value = dict(self.identity, mode="off", generation=value["generation"] + 1,
+                             operation=str(uuid4()))
+                self._save(value, recheck=lambda: True)
+            return self._status(value)
 
     def apply(self, intent, *, recheck):
         intent = checked_intent(intent)
