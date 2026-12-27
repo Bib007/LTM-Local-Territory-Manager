@@ -1010,10 +1010,13 @@ else:
            "periods":result["periods"],"territory_totals":{key:result["territory_totals"][key]
                for key in ("visit_points","unknown_visit_cards","complete_visit_points","temporary_cards")}}
         binding,_=configured_card_binding("desktop")
-        print(canonical(dict(fictional_only=True,desktop=binding.desktop_id,portal=binding.portal_id,
+        approval=dict(fictional_only=True,desktop=binding.desktop_id,portal=binding.portal_id,
              epoch=binding.epoch_id,revision=1,as_of=today,sha256=sha256(canonical(payload)).hexdigest(),
              valid_until=(now+timedelta(minutes=30)).isoformat(),
-             reviews=["small_cells","complements","prior_releases","visible_group_and_loans"])).decode())
+             reviews=["small_cells","complements","prior_releases","visible_group_and_loans"])
+        service=payload["periods"]["service"]
+        print(canonical(dict(approval=approval,coverage=dict(
+            total=service["territories"],completed=service["completed_territories"]))).decode())
         raise SystemExit(0)
     if action in ("group","statistics"):
         result=call("/api/portal/directory-publish",{"publisher_id":packet["publisher"],
@@ -1948,7 +1951,7 @@ def run_installed_journey(transport, context, staff_context, *, foreign_context=
     staff_handoff=invitation()
     review=operator("statistics-review",chosen["staff"])
     from portal.content_profile import canonical
-    approval = canonical(review)
+    approval = canonical(review["approval"])
     for role in (DESK,PORT):
         transport.checkpoint = "normal-statistics-review-input-" + role
         transport._save_setup_input(role,"directory-statistics-review.json",approval)
@@ -1970,7 +1973,8 @@ def run_installed_journey(transport, context, staff_context, *, foreign_context=
                 staff_context,private_response=response,invitation=staff_handoff,
                 publish_group=lambda:operator("group",chosen["staff"]),
                 review=lambda **fields:operator("proposal-review",chosen["staff"],**fields),
-                beta4=transport.active_upgrade is not None))
+                beta4=transport.active_upgrade is not None,
+                coverage=review["coverage"]))
         except RuntimeError:
             allowed = re.compile(rb"(?m)^LTM-PORTAL-CHECKPOINT (?:auth\.invitation\.verify|groups\.mine) [a-z_]+\.py:[1-9][0-9]{0,4}$")
             result = transport.run("docker","logs","--tail","45",transport.app(PORT),check=False)

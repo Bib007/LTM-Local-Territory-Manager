@@ -598,7 +598,7 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
         page.close()
 
 @contextmanager
-def exercise_normal_staff_views(context,*,private_response,invitation,publish_group,review,beta4=False):
+def exercise_normal_staff_views(context,*,private_response,invitation,publish_group,review,coverage,beta4=False):
     """Normal group staff signs in, sees only their group, and checks a real receipt."""
     exchanges = []
     page=context.new_page()
@@ -643,14 +643,28 @@ def exercise_normal_staff_views(context,*,private_response,invitation,publish_gr
         page.get_by_role("button",name="Group and statistics",exact=True).click()
         phase = "staff-read-statistics"
         page.get_by_role("button",name="Congregation statistics",exact=True).click()
-        page.locator("#portal-congregation dl").wait_for()
+        from playwright.sync_api import expect
+        statistics = page.locator("#portal-congregation dl")
+        expect(statistics).to_be_visible()
+        if not beta4:
+            total, completed = coverage["total"], coverage["completed"]
+            if type(total) is not int or type(completed) is not int or not 0 <= completed <= total or total < 1:
+                raise ValueError("The installed fictional Desktop did not supply valid service-year totals")
+            phase = "staff-verify-installed-coverage"
+            coverage_view = statistics.locator(".congregation-coverage")
+            meter = coverage_view.get_by_role("meter")
+            expect(meter).to_have_attribute("max", str(total))
+            expect(meter).to_have_attribute("value", str(completed))
+            count_label = f"{completed:,} of {total:,} cards completed"
+            expect(coverage_view.get_by_text(count_label, exact=True)).to_be_visible()
+            expect(coverage_view.locator("dd > p").last).to_have_text(re.compile(r".+ – .+"))
+            print("Installed Portal displayed the exact fictional service-year coverage received from Desktop.",flush=True)
         phase = "staff-desktop-publish-group"
         publish_group()
         phase = "staff-read-own-roster"
         page.get_by_role("button",name="My group",exact=True).click()
         # Match the protected group list itself rather than searching the
         # whole page. Require both exact fictional rows without asserting order.
-        from playwright.sync_api import expect
         roster=page.locator("#portal-congregation .group-roster-members")
         expect(roster).to_be_visible()
         expect(roster.get_by_text("TEST-HAOS Helene",exact=True)).to_be_visible()
