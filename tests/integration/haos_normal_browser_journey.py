@@ -476,12 +476,16 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
             updated=page.locator("[data-map-ib]")
             approved_rows=updated.locator("ul > li")
             cases=page.locator("[data-map-ib-cases]")
-            phase = "card-report-fixture-ib-address"
+            phase = "card-report-fixture-ib-address-search"
             address_form=page.locator("[data-map-address]")
             address_form.get_by_role("searchbox").fill("Testvej 2")
+            phase = "card-report-fixture-ib-address-choice"
             address_form.get_by_role("button",name="Fiktiv Testvej 2",exact=True).click()
+            phase = "card-report-fixture-ib-address-date"
             address_form.locator("input[type=date]").fill("2026-12-02")
+            phase = "card-report-fixture-ib-address-submit"
             address_form.get_by_role("button",name="Report selected address",exact=True).click()
+            phase = "card-report-fixture-ib-address-receipt"
             address_form.get_by_text("Received by Portal.",exact=True).wait_for()
             phase = "card-ib-unverified-address-not-approved"
             page.get_by_role("button",name="Reload approved addresses",exact=True).click()
