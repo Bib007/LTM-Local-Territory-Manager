@@ -31,24 +31,33 @@ jobs:
           desktop=d12e4c959ae9a96ffa2002c157eab08c9132c7d7
           portal=8c27f5a4628b1e4d92098b1e025c09c3556dca08
           scratch="$(mktemp -d "$RUNNER_TEMP/ltm6-release.XXXXXX")"
-          test "$(gh api "/repos/$GITHUB_REPOSITORY/pulls/469" --jq .head.sha)" = "$source"
+          proof=b169b665f81d8cd0a5ba464fc019db0eed4b2625
+          test "$(gh api "/repos/$GITHUB_REPOSITORY/pulls/469" --jq .head.sha)" = "$proof"
+          test "$(gh api "/repos/$GITHUB_REPOSITORY/compare/$source...$proof" --jq '[.status,.ahead_by,.commits[0].parents[0].sha,.files[].filename]|map(tostring)|join(" ")')" = "ahead 1 $source tests/integration/test_portal_e67_summary.py"
           ready=false
           for attempt in $(seq 1 32); do
             ready=true
-            for run in 52107499738 52107499746 52107499915 52107499853 52107499944; do
-              read -r sha status result <<< "$(gh api "/repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq '[.head_sha,.status,(.conclusion // "pending")]|join(" ")')"
-              test "$sha" = "$source"
-              if [[ "$status" == completed && "$result" != success ]]; then
-                printf 'Required check %s ended with %s\n' "$run" "$result"
+            for run in 52107499738 52107499915 52107499853; do
+              test "$(gh api "/repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq '[.head_sha,.status,.conclusion]|join(" ")')" = "$source completed success"
+            done
+            rows="$(gh api --method GET "/repos/$GITHUB_REPOSITORY/actions/runs" -f event=pull_request -f head_sha="$proof" --jq '.workflow_runs[]|[.name,.status,(.conclusion // "pending")]|@tsv')"
+            for name in "B12 synthetic WebAuthn passkeys" "G41 fictional rollback marker"; do
+              if [[ "$name" == G41* ]] &&
+                 [[ "$(gh api "/repos/$GITHUB_REPOSITORY/actions/runs/52107499746" --jq '[.head_sha,.status,.conclusion]|join(" ")')" == "$source completed success" ]]; then
+                continue
+              fi
+              check="$(awk -F '\t' -v name="$name" '$1==name { print $2, $3 }' <<< "$rows")"
+              if [[ "$check" == completed* && "$check" != "completed success" ]]; then
+                printf 'Required check %s ended with %s\n' "$name" "$check"
                 exit 1
               fi
-              if [[ "$status" != completed ]]; then ready=false; fi
+              if [[ "$check" != "completed success" ]]; then ready=false; fi
             done
             if $ready; then break; fi
             sleep 15
           done
           $ready
-          test "$(gh api "/repos/$GITHUB_REPOSITORY/pulls/469" --jq .head.sha)" = "$source"
+          test "$(gh api "/repos/$GITHUB_REPOSITORY/pulls/469" --jq .head.sha)" = "$proof"
           test "$(gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact" --jq '[.workflow_run.id,.workflow_run.head_sha,.expired,.digest]|map(tostring)|join(" ")')" = "52107499915 $source false sha256:0fff6ddf49889b1181f46233ad58446ab9043758b7e90fb04e0ba005e12b4593"
           gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact/zip" > "$scratch/checked.zip"
           printf '%s  %s\n' 0fff6ddf49889b1181f46233ad58446ab9043758b7e90fb04e0ba005e12b4593 "$scratch/checked.zip" | sha256sum --check
