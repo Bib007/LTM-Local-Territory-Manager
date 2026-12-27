@@ -756,6 +756,7 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
                                 if checked.get("status") != "verified_read_only":
                                     raise ValueError("Unconfirmed catalog restart")
                                 server.haos_catalog_cold_recovery = "verified_read_only"
+                                server.haos_card_startup = "verified_read_only"
                                 print("LTM-CATALOG-COLD-RECOVERY verified-read-only",flush=True)
                                 return
                             status = probe_desktop_card_startup()
@@ -763,11 +764,16 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
                             if candidate:
                                 server.haos_catalog_cold_recovery = "unverified"
                                 print("LTM-CATALOG-COLD-RECOVERY unverified",flush=True)
+                            server.haos_card_startup = "unverified"
                             print("Kortlagrenes startversion kunne ikke bekræftes. Login fortsætter.", flush=True)
                         else:
                             if status == "verified_baseline":
+                                server.haos_card_startup = "verified_baseline"
                                 print("Begge kortlagres startversion er bekræftet. Kort synkroniseres ikke endnu.",
                                       flush=True)
+                            elif status == "not_configured" and normal_private_beta:
+                                server.haos_card_startup = "not_configured"
+                                print("LTM-CARD-STARTUP not-configured",flush=True)
 
             server.haos_transport_at_startup = "checking"
             threading.Thread(target=observe_peer, name="ltm-haos-startup-probe", daemon=True).start()

@@ -1180,6 +1180,11 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                         or any(value is not None and (type(value) is not int or not 1<=value<=1095) for value in goals.values())):
                     raise UIError('Vælg mellem 1 og 1.095 dage for hvert forsidemål, eller lad feltet stå tomt.')
                 c['dashboard_goal_days']=dict(goals)
+            if 'portal_suggestion_limit' in data:
+                count=data['portal_suggestion_limit']
+                if type(count) is not int or not 0<=count<=15:
+                    raise ValueError('Vælg mellem 0 og 15 kortforslag til Portal.')
+                c['portal_suggestion_limit']=count
             if 'publisher_suggestion_limit' in data:
                 count=data['publisher_suggestion_limit']
                 if type(count) is not int or not 0<=count<=15:raise ValueError('Vælg mellem 0 og 15 forkynderforslag.')

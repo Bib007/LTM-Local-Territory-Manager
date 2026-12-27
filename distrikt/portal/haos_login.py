@@ -8,13 +8,14 @@ from urllib.parse import urlsplit
 
 from .access_policy import AccessDenied, Freshness, require, uuid
 from .account_administration import AccountAdministration
-from .content_transport import ContentTransport, Reply, Route
+from .content_transport import DEVICE_AUTH, ContentTransport, Reply, Route
 from .haos_account_version import _pointer, record_committed_sign_in
 from .haos_version_gate import HAOSVersionGate, VersionPointer
 from .haos_account_store import APPLICATION_ID, SCHEMA_VERSION, HAOSAccountStore
 from .haos_deployment import BETA_ORIGIN
 from .haos_publisher_invitation import HAOSPublisherInvitations
-from .invitations import Decision, _token_digest
+from .invitations import (DEVICE_INVITATION, Decision, DeviceInvitations, _token_digest,
+                          lookup_device_invitation)
 from .passkey_auth import PasskeyAuth
 from .session_security import CommitBounds
 from .storage import _slot_owned
@@ -48,6 +49,7 @@ class _HAOSLoginTransport(ContentTransport):
         auth = PasskeyAuth(db, origin=BETA_ORIGIN, rp_id=BETA_RP,
                            verify_grant=invitations.verify_grant, clock=clock,
                            allow_reviewed_invitation_reset=allow_reviewed_invitation_reset)
+        self._passkeys=auth
         super().__init__(db, authority, origin=BETA_ORIGIN, keys=keys, clock=clock,
                          verify_passkey=auth.complete, verify_recovery=auth.recover,
                          challenge=auth.options, auth_rate=auth.charge,
@@ -74,6 +76,7 @@ class _VersionedLogin(_HAOSLoginTransport):
         self._fictional_session = fictional_session
         self._live_scope = None
         self._transfer_browser = False
+        self._device_invitation_browser = False
         self._transfer_pointer = None
         self._owned_card_lease = None
         self._owned_card_view = None
@@ -275,7 +278,10 @@ class _VersionedLogin(_HAOSLoginTransport):
         require(row is not None)
         return uuid(row[0])
 
-    def _open_live_scope(self, m, ctx, binding, request, final_checks):
+    def _allows_device_invitation(self):
+        return self._device_invitation_browser
+
+    def _open_live_scope(self, m, ctx, binding, request, final_checks, *, evidence=None):
         require(binding.confirmed == 1)
         self._b11._recheck(request,(ctx.kind,),ctx)
         invitation = None
@@ -285,6 +291,14 @@ class _VersionedLogin(_HAOSLoginTransport):
                 WHERE token_hash=? AND redemption_hash IS NULL""",(_token_digest(m["payload"]),)).fetchone()
             require(row is not None)
             invitation = Decision(*row)
+        elif m["operation"] in DEVICE_AUTH:
+            require(self._allows_device_invitation() and not self._fictional_session and ctx.kind=="pre_auth")
+            payload=self._passkeys._context(ctx,evidence,m["operation"],kinds=("pre_auth",))
+            if m["operation"]==DEVICE_INVITATION:
+                invitation=lookup_device_invitation(self._db,payload=payload)
+            else:
+                claim=self._passkeys._device_invitation_binding(ctx,evidence)
+                invitation=lookup_device_invitation(self._db,binding=claim)
         account = uuid(invitation.account_id) if invitation else self._select_scope_account(m,ctx)
         require(ctx.account_id is None or account == ctx.account_id)
         issued = self._checked_utc()
@@ -380,8 +394,10 @@ class _VersionedLogin(_HAOSLoginTransport):
                 and (self._scope_broker is None or ctx.kind != "authenticated")):
             return super()._dispatch(m, *args)
         require(self._db.in_transaction and self._pending_write is None)
+        if m["operation"] in DEVICE_AUTH:
+            require(self._allows_device_invitation() and self._scope_broker is not None)
         if self._scope_broker is not None:
-            self._open_live_scope(m,ctx,binding,request,final_checks)
+            self._open_live_scope(m,ctx,binding,request,final_checks,evidence=evidence)
         before = self._pair()
         self._gate.verify_current(self._pair, deadline=self._deadline)
         require(before == self._pair())
@@ -409,7 +425,16 @@ class _VersionedLogin(_HAOSLoginTransport):
             require(leased.owned_subject is None)
             self._owned_card_view = replace(leased,owned_subject=subject)
             self._owned_card_view._checked_inbox()
-        result = super()._dispatch(m, *args)
+        if m["operation"] in DEVICE_AUTH:
+            self._journal.reserve(m)
+            self._journal.bootstrap(m)
+            ledger=DeviceInvitations(self._db,self._b11._authority,
+                verify_decision=self._verify_live_invitation,clock=self._checked_utc)
+            action=(self._passkeys.start_invited_device if m["operation"]==DEVICE_INVITATION
+                    else self._passkeys.complete_invited_device)
+            result=action(ctx,evidence,ledger),None
+        else:
+            result = super()._dispatch(m, *args)
         require(self._db.in_transaction)
         if (self._scope_broker is not None and not self._fictional_session
                 and m["operation"] == "auth.complete" and result[0].get("kind") == "authenticated"):
@@ -418,7 +443,7 @@ class _VersionedLogin(_HAOSLoginTransport):
         if _pointer(self._db) != before[1]:
             # Invalid codes and failed signatures have already raised. Do not
             # reserve for these denials, rate limiting, or ephemeral sessions.
-            require(m["operation"] in ("auth.invitation.verify", "auth.complete", "auth.recover"))
+            require(m["operation"] in DEVICE_AUTH | {"auth.invitation.verify", "auth.complete", "auth.recover"})
             self._blocked = True
             ticket = self._gate.begin_write(before, deadline=self._deadline)
             self._db.execute("UPDATE haos_account_version SET revision=revision+1 WHERE singleton=1")
@@ -477,7 +502,7 @@ class _VersionedLogin(_HAOSLoginTransport):
 
 @contextmanager
 def open_haos_login(account_store, *, keys=None, verify_desktop_decision, freshness_for, clock=None,
-                    gate=None,read_desktop=None,scope_broker=None,fictional_session=False,_card_lease=None,_card_actions=False,reviewed_read_lease=None,_reviewed_transfer_browser=False):
+                    gate=None,read_desktop=None,scope_broker=None,fictional_session=False,_card_lease=None,_card_actions=False,reviewed_read_lease=None,_reviewed_transfer_browser=False,_reviewed_device_invitation_browser=False):
     """Use the beta RP and fixed account slot with trusted live authority.
 
     Dependencies are local service interfaces, never browser inputs. A
@@ -488,6 +513,8 @@ def open_haos_login(account_store, *, keys=None, verify_desktop_decision, freshn
             and callable(freshness_for))
     require(type(fictional_session) is bool and (not fictional_session or scope_broker is not None))
     require(type(_reviewed_transfer_browser) is bool and (not _reviewed_transfer_browser
+            or (gate is not None and scope_broker is not None and not fictional_session)))
+    require(type(_reviewed_device_invitation_browser) is bool and (not _reviewed_device_invitation_browser
             or (gate is not None and scope_broker is not None and not fictional_session)))
     require(_card_lease is None or (gate is not None and fictional_session))
     require(reviewed_read_lease is None or (not fictional_session and scope_broker is not None and gate is not None))
@@ -515,6 +542,7 @@ def open_haos_login(account_store, *, keys=None, verify_desktop_decision, freshn
         if gate is not None:
             transport.bind_version(gate,read_desktop,scope_broker,fictional_session=fictional_session)
             transport._transfer_browser=_reviewed_transfer_browser
+            transport._device_invitation_browser=_reviewed_device_invitation_browser
             if reviewed_read_lease is not None:
                 transport._bind_reviewed_card_reads(reviewed_read_lease)
             if _card_lease is not None:

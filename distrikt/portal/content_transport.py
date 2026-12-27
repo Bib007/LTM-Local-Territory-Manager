@@ -17,6 +17,7 @@ from .content_replay import ReplayJournal
 from .session_security import (SessionSecurity, Request, VerifiedBinding, CommitBounds,
                                RateLimited, cookie_header, clear_cookie_header, _origin)
 from .invitations import PURPOSE as INVITATION, charge_invitation
+from .invitations import DEVICE_INVITATION, DEVICE_INVITATION_COMPLETE, charge_device_invitation
 from .account_recovery import charge_recovery
 from .storage import APPLICATION_ID, SCHEMA_VERSION
 from .contract_version import fixture_contract, V1
@@ -24,6 +25,7 @@ from .domain_guard import marked
 
 AUTH = frozenset(("bootstrap.confirm", "auth.options", "auth.complete",
                   "auth.recover", "auth.invitation.verify", "session.rotate", "session.logout"))
+DEVICE_AUTH = frozenset((DEVICE_INVITATION,DEVICE_INVITATION_COMPLETE))
 DOMAIN = frozenset(("me", "cards.available", "cards.mine", "cards.detail", "cards.s12",
                     "cards.claim", "loans.retain", "loans.return", "loans.physical.retain",
                     "requests.status", "groups.mine", "groups.proposals", "groups.publisher.propose",
@@ -492,6 +494,9 @@ class ContentTransport:
             # or overwrite prior evidence. No identifying data is logged.
             pass
 
+    def _allows_device_invitation(self):
+        return False
+
     def _dispatch(self, m, ctx, binding, request, evidence, now, final_checks):
         op, payload = m["operation"], m["payload"]
         self._journal.reserve(m)
@@ -662,6 +667,8 @@ class ContentTransport:
                         charge = charge_invitation
                     elif m["operation"] == "auth.recover" and "recovery_token" in m["payload"]:
                         charge = charge_recovery
+                    elif m["operation"]==DEVICE_INVITATION and self._allows_device_invitation():
+                        charge=charge_device_invitation
                     limited = self._otp is not None and m["operation"] in (INVITATION, "auth.recover")
                     if limited or charge is not None:
                         p.require(ctx.kind == "pre_auth" and binding.confirmed == 1)
@@ -700,8 +707,8 @@ class ContentTransport:
                 p.require(type(result) is dict and self._check_message_deadline(m) is keys)
                 response = self._response(m, keys, encryption, result, cookie)
                 self._cleanup()
-                if self._auth_finalize is not None and evidence is not None and m["operation"] in (
-                        "auth.options", "auth.complete", "auth.recover", "auth.invitation.verify"):
+                if self._auth_finalize is not None and evidence is not None and m["operation"] in (DEVICE_AUTH | {
+                        "auth.options", "auth.complete", "auth.recover", "auth.invitation.verify"}):
                     self._auth_finalize(evidence)
                 bounds = [check() for check in final_checks]
                 p.require(self._check_message_deadline(m) is keys)
@@ -772,6 +779,8 @@ class ContentTransport:
             if (evidence is not None and
                     ((evidence.operation in ("auth.invitation.verify","groups.mine")
                       and getattr(self,"_reviewed_card_lease",None) is not None)
+                     or (evidence.operation in ("cards.mine","cards.available") and ctx.kind == "authenticated"
+                         and getattr(self,"_reviewed_card_lease",None) is not None)
                      or (evidence.operation in ("auth.transfer.redeem","auth.transfer.register")
                          and getattr(self,"_transfer_browser",False) is True))):
                 # The normal fictional HAOS service keeps the exact server
@@ -781,7 +790,9 @@ class ContentTransport:
                     "content_transport.py","session_security.py","access_policy.py","account_administration.py",
                     "content_profile.py","domain_guard.py","haos_congregation_views.py",
                     "haos_directory_portal.py","congregation_view_routes.py","storage.py",
-                    "haos_account_version.py","haos_account_store.py","content_replay.py"}
+                    "haos_account_version.py","haos_account_store.py","content_replay.py",
+                    "haos_reviewed_browser_lease.py","haos_reviewed_browser_read.py",
+                    "haos_offer_ack_browser.py","haos_shared_browser_read.py","haos_shared_card_intake.py"}
                 trace = error.__traceback__
                 checkpoint = None
                 while trace is not None:

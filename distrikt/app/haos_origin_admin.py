@@ -4,7 +4,7 @@ from uuid import uuid4
 from haos_publisher_selection import RIGHTS, _available_portal_lock, _reviewed_fictional_workspace
 from portal.access_policy import require
 from portal.haos_deployment import BETA_ORIGIN
-from portal.haos_origin_policy import checked_intent
+from portal.haos_origin_policy import ADOPTION_STATUS, checked_intent
 from portal.haos_peer_transport import configure_paired_origin
 
 
@@ -35,7 +35,15 @@ def bind_origin_admin(server):
         # No request is sent for a disabled configuration or stale login.
         check()
         with _available_portal_lock(server.portal_probe_lock):
-            result = configure_paired_origin(wire,revalidate=check)
+            if wire == {"action":"status"}:
+                result = configure_paired_origin(dict(ADOPTION_STATUS),revalidate=check)
+                if type(result) is not dict:
+                    # An older Portal cannot answer the optional status. A
+                    # read can fall back; a configure request is never replayed.
+                    check()
+                    result = configure_paired_origin(wire,revalidate=check)
+            else:
+                result = configure_paired_origin(wire,revalidate=check)
         if type(result) is not dict:
             raise ValueError("Portal kunne ikke bekræfte adgangstilstanden. Hent status før en ny ændring.")
         return result

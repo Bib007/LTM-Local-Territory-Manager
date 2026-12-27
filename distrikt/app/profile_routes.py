@@ -32,6 +32,62 @@ ERRORS={
 def profile_error(error):
     return ValueError(ERRORS[str(error)]) if str(error) in ERRORS else error
 
+class PortalInvitationQueueBusy(Exception):
+    """No Desktop approval, Portal write or provider submission began."""
+
+
+class PortalInvitationQueue:
+    """Bounded FIFO before taking the shared transport and account locks."""
+    def __init__(self, *, capacity=8, wait_seconds=7):
+        self._changed=threading.Condition()
+        self._pending=[]
+        self._capacity=capacity
+        self._wait_seconds=wait_seconds
+
+    @contextmanager
+    def slot(self, transport_lock, account_lock):
+        ticket=object()
+        deadline=time.monotonic()+self._wait_seconds
+        with self._changed:
+            if len(self._pending)>=self._capacity:
+                raise PortalInvitationQueueBusy()
+            self._pending.append(ticket)
+        transport_acquired=account_acquired=False
+        try:
+            with self._changed:
+                while self._pending[0] is not ticket:
+                    remaining=deadline-time.monotonic()
+                    if remaining<=0:
+                        raise PortalInvitationQueueBusy()
+                    self._changed.wait(remaining)
+            while not account_acquired:
+                remaining=deadline-time.monotonic()
+                if remaining<=0 or not transport_lock.acquire(timeout=remaining):
+                    raise PortalInvitationQueueBusy()
+                transport_acquired=True
+                account_acquired=account_lock.acquire(blocking=False)
+                if not account_acquired:
+                    # Keep the FIFO turn, not the transport lock, while an
+                    # existing administrative request leaves its account scope.
+                    transport_lock.release()
+                    transport_acquired=False
+                    remaining=deadline-time.monotonic()
+                    if remaining<=0 or not account_lock.acquire(timeout=remaining):
+                        raise PortalInvitationQueueBusy()
+                    account_lock.release()
+            if time.monotonic()>=deadline:
+                raise PortalInvitationQueueBusy()
+            yield
+        finally:
+            if account_acquired:
+                account_lock.release()
+            if transport_acquired:
+                transport_lock.release()
+            with self._changed:
+                self._pending.remove(ticket)
+                self._changed.notify_all()
+
+
 class ProfileRuntime:
     def __init__(self,server,accounts):
         self.server=server;self.accounts=accounts

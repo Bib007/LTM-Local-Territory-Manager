@@ -174,6 +174,14 @@ class HAOSAccountStore:
             scripts = _scripts()
             with closing(self._connect()) as db, closing(sqlite3.connect(":memory:")) as expected:
                 _schema_for(expected, scripts)
+                from .invitations import (DEVICE_ATTEMPTS_SCHEMA, DEVICE_INVITATION_SCHEMA,
+                                          device_attempt_table, device_invitation_table)
+
+                if device_invitation_table(db):
+                    expected.execute(DEVICE_INVITATION_SCHEMA)
+                if device_attempt_table(db):
+                    require(device_invitation_table(db))
+                    expected.execute(DEVICE_ATTEMPTS_SCHEMA)
                 if last_sign_in_table(db):
                     expected.execute(_LAST_SIGN_IN)
                 if group_quarantine_table(db):

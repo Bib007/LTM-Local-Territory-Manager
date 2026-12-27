@@ -24,7 +24,9 @@ def command(row,current):
     if module=='cards' and field=='addresses' and (current.get('address_ids') or current.get('geo_addresses')):return None
     if not action or field not in SAVE[action][1]:return None
     data=deepcopy(current)
-    if module=='publishers' and field!='contact_phone':data.pop('contact_phone',None)
+    if module=='publishers':
+        for contact in ('contact_phone','contact_email'):
+            if field!=contact:data.pop(contact,None)
     if module=='notes':
         # Assignment has its own explicit comparison; text review must retain it.
         data.pop('assignee_id',None)

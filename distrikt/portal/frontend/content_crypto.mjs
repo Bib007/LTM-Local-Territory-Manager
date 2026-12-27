@@ -15,6 +15,7 @@ const uuidRE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const uuid4RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const hexRE = /^[0-9a-f]{64}$/;
 const encoder = new TextEncoder(), decoder = new TextDecoder('utf-8', {fatal:true});
+const deviceInvite=['auth.device.invitation.verify','auth.device.invitation.complete'];
 const domain = new Set('me cards.available cards.mine cards.detail cards.s12 cards.claim loans.retain loans.return loans.physical.retain requests.status groups.mine groups.proposals groups.publisher.propose groups.publisher.fixture.receipt groups.publisher.receipt statistics.congregation ib.address.reports ib.note.requests ib.delete.requests ib.date.requests ib.cases ib.cases.mine ib.entries'.split(' '));
 
 function require(ok) { if (!ok) throw new Error('DENIED'); }
@@ -65,9 +66,9 @@ function now() { return Math.floor(Date.now()/1000); }
 function nonce() { return jose.base64url.encode(crypto.getRandomValues(new Uint8Array(32))); }
 export function newIds() { return {request_id:crypto.randomUUID(),operation_id:crypto.randomUUID()}; }
 
-export async function createContentClient(descriptor, trustedFingerprint, {reviewedTransfer=false}={}) {
-  require(typeof reviewedTransfer==='boolean');
-  return createPinnedClient(descriptor, trustedFingerprint, V1, reviewedTransfer);
+export async function createContentClient(descriptor, trustedFingerprint, {reviewedTransfer=false, reviewedDeviceInvitation=false}={}) {
+  require(typeof reviewedTransfer==='boolean' && typeof reviewedDeviceInvitation==='boolean');
+  return createPinnedClient(descriptor, trustedFingerprint, V1, reviewedTransfer, reviewedDeviceInvitation);
 }
 
 // Explicit offline test entry point: never infer this profile from a remote descriptor.
@@ -78,7 +79,7 @@ export async function createFixtureV2ContentClient(descriptor, trustedFingerprin
   return createPinnedClient(descriptor, trustedFingerprint, FIXTURE_V2);
 }
 
-async function createPinnedClient(descriptor, trustedFingerprint, spec, reviewedTransfer=false) {
+async function createPinnedClient(descriptor, trustedFingerprint, spec, reviewedTransfer=false, reviewedDeviceInvitation=false) {
   require(reviewedTransfer===false || (reviewedTransfer===true && spec===V1));
   const [profile, version, endpoint] = spec;
   // A local, independently authenticated descriptor/fingerprint is REQUIRED.
@@ -200,10 +201,11 @@ async function createPinnedClient(descriptor, trustedFingerprint, spec, reviewed
         || (kind!=='authenticated' && (operation==='auth.options'||operation==='auth.complete'))
         || (kind==='pre_auth' && ['auth.recover','auth.invitation.verify'].includes(operation))
         || (kind==='pre_auth' && reviewedTransfer && spec===V1
-          && ['auth.transfer.redeem','auth.transfer.register'].includes(operation)));
+          && ['auth.transfer.redeem','auth.transfer.register'].includes(operation))
+        || (kind==='pre_auth' && reviewedDeviceInvitation && spec===V1 && deviceInvite.includes(operation)));
       busy=true;
       const transition=['auth.complete','auth.recover','auth.invitation.verify','session.rotate','session.logout',
-        'auth.transfer.redeem','auth.transfer.register'].includes(operation);
+        'auth.transfer.redeem','auth.transfer.register',...deviceInvite].includes(operation);
       try {
         const out=await exchange(operation,payload,ids,signal);
         if(out.status==='rejected')return out;

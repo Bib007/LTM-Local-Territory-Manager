@@ -27,6 +27,23 @@ def normalize_contact_phone(phone):
     return phone
 
 
+def normalize_contact_email(email):
+    import re
+    error = 'Angiv en gyldig mailadresse.'
+    if not isinstance(email, str) or len(email) > 254:
+        raise ValueError(error)
+    email = email.strip()
+    if not email:
+        return ''
+    local, sep, domain = email.rpartition('@')
+    atom = r"[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+"
+    label = r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?'
+    if (not sep or len(local) > 64 or not re.fullmatch(atom + r'(?:\.' + atom + ')*', local)
+            or not re.fullmatch(label + r'(?:\.' + label + ')+', domain)):
+        raise ValueError(error)
+    return local + '@' + domain.lower()
+
+
 def normalized(data,old=None):
     from store import clean_text
     result=dict(old or {})
@@ -35,6 +52,7 @@ def normalized(data,old=None):
     result['group_role']=data.get('group_role',result.get('group_role',''))
     result['pioneer']=data.get('pioneer',result.get('pioneer',False))
     if 'contact_phone' in data:result['contact_phone']=normalize_contact_phone(data['contact_phone'])
+    if 'contact_email' in data:result['contact_email']=normalize_contact_email(data['contact_email'])
     if 'exclude_from_suggestions' in data:
         if type(data['exclude_from_suggestions']) is not bool:raise ValueError('Vælg om forkynderen skal udelades fra forslag.')
         result['exclude_from_suggestions']=data['exclude_from_suggestions']

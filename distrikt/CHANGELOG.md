@@ -1,5 +1,61 @@
 # Ændringslog · Distrikt Beta til Home Assistant
 
+## 2.0.0-beta.8 · 2026-12-28
+
+### Dansk
+
+- **Daglig udlevering:** Fysisk er standard. Vælg digital udlevering i samme formular for ét ledigt kort fra kassen. Bekræftede digitale udlån vises som **Ude · Portal** i Distrikter. Kortforslag til papir og Portal overlapper ikke. Klargøring publicerer ikke kort automatisk.
+- **Portal i Desktop:** Forbindelse, invitationer og adgang er samlet i Portal-menuen, øverst under Administration. Under Distrikter er kort, der afventer en kvittering, adskilt fra bekræftede modtagelser og afleveringer.
+- **Privat Portaladgang:** Adgangsstatus viser, når Desktop har overtaget privat adgang. Den offentlige tunnel ændres ikke.
+- **Invitationer:** En almindelig invitation foreslår forkynderens gemte mail. Du kan vælge en anden adresse, som først gemmes efter mailtjenestens accept. Mailen viser menighedens navn og en engangskode, der er nemmere at kopiere. Mailstatus viser, om Desktop har overtaget og ikke længere bruger de gamle HA-mailfelter.
+- **Login:** Passkey-login bruger ét klik, når browseren tillader det. Ellers vises **Videre**. Feltet til gruppeskift vises kun under hjælp.
+- **Hjemmeskærm:** Portal har sit eget appikon på iPhone og Android. Tilføj genvejen igen, hvis en eksisterende genvej bruger det gamle ikon.
+- **Opgradering:** Desktop genbruger en allerede godkendt Beta 10-import fra Beta 7.
+- **Kortlister:** Portal venter nu på et langsommere svar fra Desktop inden for den eksisterende tidsgrænse. Opsætningssiden viser ikke længere linket «Opdatér status».
+- **Fejlsøgning:** Portal skelner mellem en afvist kortliste og et svar, den ikke kan læse. Desktop viser kun Portal-status på forsiden, når opsætningen eller kortforbindelsen kræver opmærksomhed. Portal-menuen viser også, om kortforbindelsen mangler klargøring.
+
+**Kendt problem:** Fejlen i **Mine distrikter** og **Ledige kort** på den eksisterende Beta 7-installation er endnu ikke genskabt. Lokale prøver med fiktive kort bestod; det bekræfter ikke, at eksisterende installationer er rettet. Invitationer til ekstra enheder er ikke slået til i denne udgave.
+
+**Prøv på den godkendte testinstallation:** Brug den eksisterende adgangsnøgle. Tjek begge kortlister, én digital udlevering og aflevering med et fiktivt kort samt én fysisk udlevering. Bekræft at begge HAOS-apps har samme betanummer.
+
+### English
+
+- **Daily assignments:** Paper is the default. Use the same form to assign one available territory from the box digitally. Confirmed digital assignments show as **Out · Portal** in Territories. Paper and Portal suggestions no longer overlap. Preparing a card does not publish it automatically.
+- **Portal in Desktop:** Connection, invitations and access share the Portal menu at the top of Administration. Under Territories, pending receipts are separate from confirmed deliveries and returns.
+- **Private Portal access:** Access status shows when Desktop manages private access. The public tunnel is unchanged.
+- **Invitations:** Ordinary invitations suggest the publisher’s saved email. You can enter a different address, which is saved only after the provider accepts the send. The email shows the congregation and a code that is easier to copy. Mail status shows whether Desktop has taken over and no longer needs the old HA email settings.
+- **Sign-in:** Passkey sign-in uses one click when supported by the browser and falls back to **Continue**. The group transfer form appears only under help.
+- **Home screen:** Portal has its own icon on iPhone and Android. Re-add an existing shortcut if it still shows the old icon.
+- **Upgrade:** Desktop reuses an existing approved Beta 10 import from Beta 7.
+- **Card lists:** Portal now gives a slower Desktop response time to arrive within the existing deadline. The setup page no longer shows the refresh status link.
+- **Troubleshooting:** Portal distinguishes a rejected list from an unreadable response. The Desktop home page only shows Portal setup when it needs attention. The Portal menu also identifies a card connection that still needs setup.
+
+**Known issue:** The **My territories** and **Available cards** problem on the existing Beta 7 installation has not been reproduced. Local fictional card checks passed; this does not verify a fix on existing installations. Invitations for extra devices are not enabled in this release.
+
+**Check on the approved test installation:** Keep your existing passkey. Check both card lists, one fictional digital assignment and return, and one paper assignment. Confirm both HAOS apps show the same beta version.
+
+## 2.0.0-beta.7 · 2026-12-27
+
+### Dansk
+
+- Desktop og Portal har nu samme versionsnummer. Opdatér begge på de eksisterende HAOS-betakanaler.
+- Portal har temaerne System, Lys og Mørk. Temaet huskes i browseren. Kortsider, invitationen og siden ved manglende adgang er gjort mere overskuelige.
+- Det er tydeligere, hvordan man kommer videre med sit personlige startlink. Trinene bruger «Næste» og «Videre», hvor man blot går videre.
+- Desktop viser den fulde modtageradresse, før invitationen sendes. Bekræftet afsendelse og aktivering er samlet i én handling. Adgangen kan stadig trækkes tilbage.
+- Portalopsætningen i Desktop forklarer, hvornår offentlig adgang er klargjort, og hvordan eksisterende mailopsætning overtages.
+
+**Kendt problem:** Mine distrikter og Ledige kort kan stadig fejle efter login på en eksisterende installation. Behold adgangsnøglen og brug Desktop til kortarbejde imens. E67, E68 og E69 afprøves på fysisk mobil efter udgivelsen.
+
+### English
+
+- Desktop and Portal now share one version. Update both apps through the existing HAOS beta channels.
+- Portal offers System, Light and Dark themes and remembers the selection in the browser. Card views, invitations and the no-access page are clearer.
+- The personal start link has clearer recovery instructions. Simple progression uses “Next” and “Continue”.
+- Desktop shows the full recipient address before sending. One confirmed action sends the invitation and enables access. Access can still be withdrawn.
+- Desktop’s Portal settings explain when public access has been provisioned and how to adopt existing mail settings.
+
+**Known issue:** My territories and Available cards can still fail after sign-in on an existing installation. Keep your passkey and use Desktop for territory work in the meantime. Physical mobile checks for E67, E68 and E69 follow publication.
+
 ## 2.0.0-beta.4
 
 - **Portalinvitationer:** Desktop og Portal bruger samme gyldighed for mailinvitationer. En e-mailet engangsinvitation gælder i op til 10 minutter, mens selve den kontrollerede overførsel fortsat skal ske inden for ét minut.

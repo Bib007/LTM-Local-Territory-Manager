@@ -150,6 +150,7 @@ def _matches_operator_proof(stored, record):
         "2.0.0-beta.4":"5c3568664b0e42702cfe2740499088c17b1b95d7",
         "2.0.0-beta.5":"a5aba16d37ea62826fc4d3763dfa392656b62687",
         "2.0.0-beta.6":"b3c84a4d32e2294b10648fa71e585746e9751f37",
+        "2.0.0-beta.7":"7af8bbb97cfdb04e583a39edd520785b0ad17f68",
     }
     allowed = {
         "2.0.0-beta.3":("2.0.0-beta.2",),
@@ -158,6 +159,7 @@ def _matches_operator_proof(stored, record):
         # Earlier releases preserve the original receipt rather than rewriting it.
         "2.0.0-beta.6":("2.0.0-beta.2","2.0.0-beta.3","2.0.0-beta.4","2.0.0-beta.5"),
         "2.0.0-beta.7":("2.0.0-beta.2","2.0.0-beta.3","2.0.0-beta.4","2.0.0-beta.5","2.0.0-beta.6"),
+        "2.0.0-beta.8":("2.0.0-beta.2","2.0.0-beta.3","2.0.0-beta.4","2.0.0-beta.5","2.0.0-beta.6","2.0.0-beta.7"),
     }.get(record["target"], ())
     return any(stored == dict(record,target=target,revision=prior[target]) for target in allowed)
 

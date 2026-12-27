@@ -3,7 +3,7 @@ const Navigation={
  groups:[
   ['',[['Forside','Forside'],['Daglig brug','Udlevering'],['Vagtplan','Vagtplan']]],
   ['Overblik',[['Distriktskort','Distrikter','Alle'],['Kortoversigt','Kortoversigt'],['Forkyndere','Forkyndere'],['Opgaver','Opgaver'],['Opfølgninger','Opfølgninger']]],
-  ['Administration',[['Rapporter og historik','Rapporter','Rapport'],['Kort og adresser','Adresser','Mangler på kort'],['Indstillinger','Indstillinger','general'],['Portal','Portal']]],
+  ['Administration',[['Portal','Portal'],['Rapporter og historik','Rapporter','Rapport'],['Kort og adresser','Adresser','Mangler på kort'],['Indstillinger','Indstillinger','general']]],
   ['Hjælp',[]]
  ],opened:{},settingsSection:'general',
  sidebarKey:'ltm-sidebar-collapsed',sidebarCollapsed:false,sidebarMedia:null,
@@ -111,6 +111,13 @@ const Navigation={
   if(restoreFocus)el('navigationLanguage')?.focus();
   const title=document.querySelector('#app h1[data-ui-title]');if(title){title.textContent=this.title();title.lang=I18n.language();}
   const subtitle=document.querySelector('[data-ui-subtitle]');if(subtitle){subtitle.textContent=Workspace.subtitle(page);subtitle.lang=I18n.language();}
+ },
+ indexFor(pageName){
+  for(const [i,[,items]] of this.groups.entries()){
+   const j=items.findIndex(item=>item[1]===pageName);
+   if(j!==-1)return i+':'+j;
+  }
+  return '';
  },
  title(){return Workspace.title(page);},
  async go(index){const [i,j]=index.split(':').map(Number),item=this.groups[i]?.[1][j];if(!item||(typeof ProfilesUI!=='undefined'&&!ProfilesUI.pageAllowed(item[1])))return;

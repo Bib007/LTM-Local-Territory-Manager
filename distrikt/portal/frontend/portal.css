@@ -603,3 +603,12 @@ h2 { font-size: 1.2rem; line-height: 1.25; margin-bottom: .65rem; }
 @media (max-width: 430px) {
   .haos-header .portal-theme { flex-basis: 100%; justify-content: flex-end; }
 }
+
+.haos-portal .portal-transfer-support { margin-block: .75rem; color: var(--muted); }
+.haos-portal .portal-transfer-support > summary {
+  display: list-item; cursor: pointer; width: fit-content; min-height: 44px;
+  align-content: center;
+}
+.haos-portal .portal-transfer-support > summary:focus-visible {
+  outline: 3px solid var(--accent); outline-offset: 3px;
+}

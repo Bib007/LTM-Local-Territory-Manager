@@ -16,10 +16,10 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes
 
 from .access_policy import require, uuid
-from .haos_deployment import DESKTOP_APP, PORTAL_APP, _unique, beta_app_ids, isolated_owned_login_image
+from .haos_deployment import BETA_ORIGIN, DESKTOP_APP, PORTAL_APP, _unique, beta_app_ids, isolated_owned_login_image
 from .haos_first_publisher import _MAX_HANDOFF_BYTES, decode_publisher_enrollment
 from .haos_version_gate import HAOSVersionGate, VersionPointer
-from .invitations import Decision, PURPOSE, TTL
+from .invitations import DEVICE_INVITATION, Decision, PURPOSE, TTL
 from .peer_pairing import Binding
 from .peer_tls import server_context
 from .storage import _private
@@ -30,8 +30,11 @@ REQUEST = b"GET /internal/peer-transport HTTP/1.0\r\n\r\n"
 VERSION_REQUEST = b"GET /internal/data-version-1 HTTP/1.0\r\n\r\n"
 ENROLLMENT_REQUEST = b"PUT /internal/enrollments-v1 HTTP/1.0\r\n\r\n"
 ENROLLMENT_MAIL_REQUEST = b"PUT /internal/invite-mail-v1 HTTP/1.0\r\n\r\n"
-_ENROLL = (ENROLLMENT_REQUEST, ENROLLMENT_MAIL_REQUEST)
+DEVICE_ENROLLMENT_REQUEST = b"PUT /internal/dev-invites-v1 HTTP/1.0\r\n\r\n"
+_ENROLL = (ENROLLMENT_REQUEST, ENROLLMENT_MAIL_REQUEST, DEVICE_ENROLLMENT_REQUEST)
 ENROLLMENT_STATUS_REQUEST = b"GET /internal/invite-ready-1 HTTP/1.0\r\n\r\n"
+DEVICE_STATUS_REQUEST = b"GET /internal/devkey-ready-1 HTTP/1.0\r\n\r\n"
+_ENROLL_STATUS = (ENROLLMENT_STATUS_REQUEST,DEVICE_STATUS_REQUEST)
 ACCOUNT_SCOPE_REQUEST = b"GET /internal/member-scope-1 HTTP/1.0\r\n\r\n"
 ORIGIN_POLICY_REQUEST = b"PUT /internal/origin-mode-v1 HTTP/1.0\r\n\r\n"
 _ORIGIN_READY = b"LTM-ORIGIN-V1-READY\n"
@@ -506,8 +509,9 @@ def _answer_desktop_scope(link, *, authorize, journal, store, binding, gate, cur
         raw = request["invitation"]
         require(type(raw) is dict and raw.keys() == set(Decision.__dataclass_fields__))
         invitation = Decision(**raw)
-        require((invitation.account_id,invitation.installation_id,invitation.epoch_id,invitation.purpose)
-                == (request["account"],binding.portal_id,binding.epoch_id,PURPOSE)
+        require((invitation.account_id,invitation.installation_id,invitation.epoch_id)
+                == (request["account"],binding.portal_id,binding.epoch_id)
+                and invitation.purpose in (PURPOSE, DEVICE_INVITATION)
                 and uuid(invitation.publisher_id) == invitation.publisher_id
                 and all(type(value) is int and 0 < value < 2**53 for value in
                         (invitation.revision,invitation.sequence,invitation.issued,invitation.expires))
@@ -692,14 +696,17 @@ class _TransportHandler(socketserver.BaseRequestHandler):
         with self.server.tls.wrap_socket(self.request,server_side=True) as link, ExitStack() as tasks:
             deadline = monotonic() + 5
             request = bytes(_read(link, len(REQUEST), deadline))
-            require(request in (REQUEST, VERSION_REQUEST, *_ENROLL, ENROLLMENT_STATUS_REQUEST, ACCOUNT_SCOPE_REQUEST, ORIGIN_POLICY_REQUEST, CATALOG_OWNER_REQUEST, ACCOUNT_ACTIVITY_REQUEST,GROUP_INTENT_WAKE_REQUEST,GROUP_IB_FENCE_REQUEST,GROUP_IB_SCOPE_REQUEST,GROUP_RETIRED_SCOPE,*_GROUP_POST_RETIRE))
+            require(request in (REQUEST, VERSION_REQUEST, *_ENROLL, *_ENROLL_STATUS, ACCOUNT_SCOPE_REQUEST, ORIGIN_POLICY_REQUEST, CATALOG_OWNER_REQUEST, ACCOUNT_ACTIVITY_REQUEST,GROUP_INTENT_WAKE_REQUEST,GROUP_IB_FENCE_REQUEST,GROUP_IB_SCOPE_REQUEST,GROUP_RETIRED_SCOPE,*_GROUP_POST_RETIRE))
 
             def authorize():
                 return self.server.registry.authorize_transport_status(link, local_pin=self.server.local_pin)
 
             authorize()
             receiver = self.server.enrollment_received
-            if request in _ENROLL:
+            if request in (DEVICE_ENROLLMENT_REQUEST,DEVICE_STATUS_REQUEST):
+                require(callable(self.server.device_enrollment_rechecked) and callable(self.server.device_enrollment_handoff)
+                        and callable(self.server.account_pointer))
+            elif request in _ENROLL:
                 # Not enabled by default; readiness is not domain authorization.
                 require(callable(receiver) or callable(self.server.enrollment_rechecked))
             if request == ENROLLMENT_MAIL_REQUEST:
@@ -722,7 +729,7 @@ class _TransportHandler(socketserver.BaseRequestHandler):
             if request in (GROUP_INTENT_WAKE_REQUEST,GROUP_IB_FENCE_REQUEST):
                 schedule=self.server.group_intent_wake if request==GROUP_INTENT_WAKE_REQUEST else self.server.group_ib_fence
                 require(callable(schedule) and callable(self.server.account_pointer))
-            if request in (VERSION_REQUEST, *_ENROLL, ENROLLMENT_STATUS_REQUEST, ACCOUNT_SCOPE_REQUEST,
+            if request in (VERSION_REQUEST, *_ENROLL, *_ENROLL_STATUS, ACCOUNT_SCOPE_REQUEST,
                            ORIGIN_POLICY_REQUEST, CATALOG_OWNER_REQUEST, ACCOUNT_ACTIVITY_REQUEST,GROUP_INTENT_WAKE_REQUEST,GROUP_IB_FENCE_REQUEST,GROUP_IB_SCOPE_REQUEST,GROUP_RETIRED_SCOPE,*_GROUP_POST_RETIRE):
                 from .haos_account_store import HAOSAccountStore
                 from .haos_account_version import portal_account_pointer
@@ -812,16 +819,22 @@ class _TransportHandler(socketserver.BaseRequestHandler):
                 link.sendall(ENROLLMENT_READY)
                 length = int.from_bytes(_read(link, 2, deadline), "big")
                 require(0 < length <= _MAX_HANDOFF_BYTES)
-                enrollment = decode_publisher_enrollment(bytes(_read(link, length, deadline)))
+                raw=bytes(_read(link,length,deadline))
+                device=request==DEVICE_ENROLLMENT_REQUEST
+                if device:
+                    from .haos_first_publisher import decode_device_enrollment
+                    enrollment=decode_device_enrollment(raw)
+                else:
+                    enrollment=decode_publisher_enrollment(raw)
+                    require(enrollment.for_mail==(request==ENROLLMENT_MAIL_REQUEST))
                 registry = self.server.registry
                 decision = enrollment.decision
-                require(enrollment.for_mail == (request == ENROLLMENT_MAIL_REQUEST))
                 authorize()
                 require(enrollment.desktop_id == registry.deployment.installation
                         and registry.installation_identity() == (decision.installation_id, decision.epoch_id)
                         and enrollment.transport_current(time())
                         and portal_pointer() == current)
-                guarded = self.server.enrollment_rechecked
+                guarded = self.server.device_enrollment_rechecked if device else self.server.enrollment_rechecked
                 if guarded is not None:
                     checks = 0
 
@@ -837,13 +850,28 @@ class _TransportHandler(socketserver.BaseRequestHandler):
                         checks += 1
                         return True
 
-                    require(guarded(enrollment, desktop_pointer, recheck, deadline) is True and checks > 0)
+                    result=guarded(enrollment,desktop_pointer,recheck,deadline)
+                    require(checks>0)
+                    if device:
+                        from .haos_invite_mail import HEX,extra_device_link
+                        from .haos_publisher_invitation import PublisherInvitation
+
+                        require(type(result) is PublisherInvitation and result.origin==BETA_ORIGIN
+                                and result.account_id==decision.account_id and not result.reset and not result.reissued
+                                and type(result.code) is str and HEX.fullmatch(result.code) is not None
+                                and type(result.expires_at) is int and time()<result.expires_at<=decision.expires)
+                        handoff_link=extra_device_link(self.server.device_enrollment_handoff(result),decision.account_id)
+                        require(result.code not in handoff_link)
+                    else:
+                        require(result is True)
                 else:
                     require(receiver(enrollment) is True)
                 authorize()
                 require(enrollment.transport_current(time()) and monotonic() < deadline)
                 link.sendall(_enrollment_receipt(decision))
-                if request == ENROLLMENT_MAIL_REQUEST:
+                if device:
+                    _send_scope_frame(link,{"link":handoff_link,"code":result.code,"expires_at":result.expires_at},deadline)
+                elif request == ENROLLMENT_MAIL_REQUEST:
                     handoff = self.server.enrollment_handoff(decision.account_id)
                     authorize()
                     require(enrollment.transport_current(time()) and monotonic() < deadline)
@@ -855,9 +883,12 @@ class _TransportHandler(socketserver.BaseRequestHandler):
 @contextmanager
 def portal_transport_service(*, enrollment_received=None, enrollment_rechecked=None, account_pointer=None,
                              account_scope_requested=None, account_scope_pointer=None,
-                             enrollment_handoff=None, origin_policy_control=None, account_activity=None, catalog_owner_control=None, group_intent_wake=None, group_ib_fence=None, group_ib_fence_receipt=None,post_retirement=None,post_retirement_receipt=None,staged_key_offer=None):
+                             enrollment_handoff=None, origin_policy_control=None, account_activity=None, catalog_owner_control=None, group_intent_wake=None, group_ib_fence=None, group_ib_fence_receipt=None,post_retirement=None,post_retirement_receipt=None,staged_key_offer=None,device_enrollment_rechecked=None,device_enrollment_handoff=None):
     """Optional private receiver must still use its own guarded transaction."""
     require(account_pointer is None or callable(account_pointer))
+    require((device_enrollment_rechecked is None and device_enrollment_handoff is None)
+            or (callable(device_enrollment_rechecked) and callable(device_enrollment_handoff)
+                and callable(account_pointer) and not isolated_owned_login_image()))
     require(staged_key_offer is None or (callable(staged_key_offer) and callable(post_retirement)))
     require((post_retirement is None and post_retirement_receipt is None)
             or (callable(post_retirement) and callable(post_retirement_receipt) and callable(group_intent_wake)))
@@ -889,6 +920,8 @@ def portal_transport_service(*, enrollment_received=None, enrollment_rechecked=N
         server.desktop_ip, server.registry = desktop, registry
         server.enrollment_received = enrollment_received
         server.enrollment_rechecked = enrollment_rechecked
+        server.device_enrollment_rechecked=device_enrollment_rechecked
+        server.device_enrollment_handoff=device_enrollment_handoff
         server.enrollment_handoff = enrollment_handoff
         server.account_pointer = account_pointer
         server.origin_policy_control = origin_policy_control
@@ -971,6 +1004,16 @@ def read_verified_enrollment_pointer():
     return _desktop_exchange(verify_version=True, read_pointer=True, check_enrollment=True)
 
 
+def read_verified_device_invitation_receiver():
+    """Identify the exact peer only after the opt-in additional receiver answers."""
+    return _desktop_exchange(verify_version=True,read_pointer=True,check_device_enrollment=True)
+
+
+def transfer_device_enrollment(export,*,revalidate):
+    require(callable(export) and callable(revalidate) and not isolated_owned_login_image())
+    return _desktop_exchange(export=export,revalidate=revalidate,device_handoff=True)
+
+
 def transfer_publisher_enrollment(export, *, revalidate=None, mail_handoff=False):
     """Pass the pinned peer identity to a trusted local Desktop journal exporter.
 
@@ -997,10 +1040,12 @@ def read_verified_owned_desktop_scope(store, account_id):
     return _desktop_exchange(verify_version=True,owned_membership=(store,account_id))
 
 def configure_paired_origin(body, *, revalidate):
-    from .haos_origin_policy import checked_intent
+    from .haos_origin_policy import ADOPTION_STATUS, checked_intent
 
     require(type(body) is dict and callable(revalidate))
-    if body != {"action":"status"}:
+    if body == ADOPTION_STATUS:
+        require(body["include_local_adoption"] is True)
+    elif body != {"action":"status"}:
         require(body.keys() == {"action","intent"} and body["action"] == "configure")
         checked_intent(body["intent"])
     return _desktop_exchange(verify_version=True, origin_policy=(body,revalidate))
@@ -1046,7 +1091,7 @@ def _request_reviewed_retired_stage(store,wake,*,stage,revalidate):
 
 
 def _desktop_exchange(*, verify_version=False, read_pointer=False, export=None, revalidate=None,
-                      check_enrollment=False, access_store=None, owned_membership=None, mail_handoff=False,
+                      check_enrollment=False, check_device_enrollment=False, access_store=None, owned_membership=None, mail_handoff=False, device_handoff=False,
                       origin_policy=None, activity_request=None, catalog_owner=None, group_wake=None, expected_wake=None, _request_ib_fence=False,_post_retirement=None,
                       _expected_side_plan=False,_expected_target=None):
     from .haos_pair_cli import desktop_module
@@ -1055,11 +1100,14 @@ def _desktop_exchange(*, verify_version=False, read_pointer=False, export=None, 
         require(type(verify_version) is bool and type(read_pointer) is bool
                 and (not read_pointer or verify_version and export is None)
                 and type(check_enrollment) is bool and (not check_enrollment or read_pointer)
+                and type(check_device_enrollment) is bool and (not check_device_enrollment or read_pointer and not check_enrollment)
                 and (access_store is None or verify_version and not read_pointer and export is None)
                 and (owned_membership is None or verify_version and not (read_pointer or check_enrollment)
                      and access_store is None and export is None and isolated_owned_login_image()
                      and type(owned_membership) is tuple and len(owned_membership) == 2)
                 and type(mail_handoff) is bool and (not mail_handoff or export is not None)
+                and type(device_handoff) is bool and (not device_handoff or
+                    (export is not None and not mail_handoff and callable(revalidate)))
                 and (origin_policy is None or verify_version and not (read_pointer or check_enrollment or
                      mail_handoff) and access_store is None and owned_membership is None and export is None
                      and not isolated_owned_login_image())
@@ -1084,7 +1132,7 @@ def _desktop_exchange(*, verify_version=False, read_pointer=False, export=None, 
                      and access_store is None and activity_request is None and origin_policy is None and owned_membership is None
                      and not isolated_owned_login_image() and len(GROUP_INTENT_WAKE_REQUEST)==len(GROUP_IB_FENCE_REQUEST)==len(GROUP_IB_SCOPE_REQUEST)==len(REQUEST)))
                 and len(CATALOG_OWNER_REQUEST) == len(ORIGIN_POLICY_REQUEST) == len(VERSION_REQUEST) == len(ENROLLMENT_MAIL_REQUEST) == len(ENROLLMENT_REQUEST) == len(ENROLLMENT_STATUS_REQUEST)
-                == len(ACCOUNT_SCOPE_REQUEST) == len(ACCOUNT_ACTIVITY_REQUEST) == len(REQUEST))
+                == len(ACCOUNT_SCOPE_REQUEST) == len(ACCOUNT_ACTIVITY_REQUEST) == len(DEVICE_ENROLLMENT_REQUEST) == len(DEVICE_STATUS_REQUEST) == len(REQUEST))
         desktop, portal = _addresses()
         registry = desktop_module("haos_peer_registry").HAOSDesktopPeerRegistry()
         if verify_version or export is not None:
@@ -1107,8 +1155,10 @@ def _desktop_exchange(*, verify_version=False, read_pointer=False, export=None, 
                     kind = ENROLLMENT_REQUEST if export is not None else VERSION_REQUEST if verify_version else REQUEST
                     if mail_handoff:
                         kind = ENROLLMENT_MAIL_REQUEST
-                    if check_enrollment:
-                        kind = ENROLLMENT_STATUS_REQUEST
+                    if device_handoff:
+                        kind = DEVICE_ENROLLMENT_REQUEST
+                    if check_enrollment or check_device_enrollment:
+                        kind = DEVICE_STATUS_REQUEST if check_device_enrollment else ENROLLMENT_STATUS_REQUEST
                     if access_store is not None:
                         kind = (GROUP_RETIRED_SCOPE if _post_retirement is not None else
                                 GROUP_IB_SCOPE_REQUEST if _request_ib_fence else ACCOUNT_SCOPE_REQUEST)
@@ -1122,7 +1172,7 @@ def _desktop_exchange(*, verify_version=False, read_pointer=False, export=None, 
                         kind=(_GROUP_POST_OPCODE[_post_retirement] if _post_retirement is not None else
                               GROUP_IB_FENCE_REQUEST if _request_ib_fence else GROUP_INTENT_WAKE_REQUEST)
                     link.sendall(kind)
-                    if kind in (VERSION_REQUEST,*_ENROLL,ENROLLMENT_STATUS_REQUEST,ACCOUNT_SCOPE_REQUEST,
+                    if kind in (VERSION_REQUEST,*_ENROLL,*_ENROLL_STATUS,ACCOUNT_SCOPE_REQUEST,
                                 ORIGIN_POLICY_REQUEST, CATALOG_OWNER_REQUEST, ACCOUNT_ACTIVITY_REQUEST,GROUP_INTENT_WAKE_REQUEST,GROUP_IB_FENCE_REQUEST,GROUP_IB_SCOPE_REQUEST,GROUP_RETIRED_SCOPE,*_GROUP_POST_RETIRE):
                         current, peer_pointer = _version_check(link, gate=gate, read_local=journal.pointer, role="desktop",
                             authorize=lambda: registry.authorize_transport(link, credential), deadline=deadline)
@@ -1157,14 +1207,20 @@ def _desktop_exchange(*, verify_version=False, read_pointer=False, export=None, 
                             require(result.keys()==keys and result["status"]=="recorded"
                                     and result["proposal_sha256"]==sha256(_pack_catalog_owner_proposal(body)).hexdigest())
                             return result
-                        from .haos_origin_policy import MODES, _MAX_GENERATION
-                        require(result.keys() == {"mode","generation","eligible","active"}
+                        from .haos_origin_policy import ADOPTION_STATUS, MODES, _MAX_GENERATION
+                        fields = {"mode","generation","eligible","active"}
+                        if body == ADOPTION_STATUS:
+                            fields.add("local_adopted")
+                            require(type(result.get("local_adopted")) is bool)
+                        require(result.keys() == fields
                                 and type(result["mode"]) is str and result["mode"] in MODES
                                 and type(result["active"]) is str and result["active"] in (*MODES,"unavailable")
                                 and type(result["generation"]) is int and 0 <= result["generation"] <= _MAX_GENERATION
                                 and type(result["eligible"]) is list and all(type(mode) is str and mode in MODES
                                                                             for mode in result["eligible"])
-                                and "off" in result["eligible"])
+                                and "off" in result["eligible"]
+                                and (result.get("local_adopted") is not True
+                                     or set(result["eligible"]) == {"off","local"}))
                         return result
                     observation = None
                     if kind in (ACCOUNT_SCOPE_REQUEST,GROUP_IB_SCOPE_REQUEST,GROUP_RETIRED_SCOPE):
@@ -1188,7 +1244,12 @@ def _desktop_exchange(*, verify_version=False, read_pointer=False, export=None, 
                         registry.authorize_transport(link, credential)
                         require(journal.pointer() == current)
                         message = export((binding.portal_id, binding.epoch_id), peer_pointer, deadline)
-                        enrollment = decode_publisher_enrollment(message)
+                        if device_handoff:
+                            from .haos_first_publisher import decode_device_enrollment
+                            enrollment=decode_device_enrollment(message)
+                        else:
+                            enrollment=decode_publisher_enrollment(message)
+                            require(enrollment.for_mail==mail_handoff)
                         d = enrollment.decision
                         require(enrollment.for_mail == mail_handoff)
                         require(enrollment.desktop_id == binding.desktop_id
@@ -1249,14 +1310,16 @@ def _desktop_exchange(*, verify_version=False, read_pointer=False, export=None, 
                         journal.record_portal_group_drain_observation(access_store,observation=observation,
                             gate=gate,read_portal=lambda:peer_pointer,deadline=deadline,
                             authorize=lambda:registry.authorize_transport(link,credential))
-                    if mail_handoff:
-                        from .haos_invite_mail import HEX, invitation_link
+                    if mail_handoff or device_handoff:
+                        from .haos_invite_mail import HEX, extra_device_link, invitation_link
 
                         handoff = _read_scope_frame(link, deadline)
                         require(handoff.keys() == {"link","code","expires_at"}
                                 and type(handoff["code"]) is str and HEX.fullmatch(handoff["code"]) is not None
                                 and type(handoff["expires_at"]) is int and time() < handoff["expires_at"] <= d.expires)
-                        invitation_link(handoff["link"], d.account_id)
+                        (extra_device_link if device_handoff else invitation_link)(handoff["link"],d.account_id)
+                        if device_handoff:
+                            require(handoff["code"] not in handoff["link"] and journal.pointer()==current)
                         registry.authorize_transport(link, credential)
                     if owned_membership is not None:
                         owner, account_id = owned_membership
@@ -1281,8 +1344,8 @@ def _desktop_exchange(*, verify_version=False, read_pointer=False, export=None, 
         if owned_membership is not None:
             return membership
         if read_pointer:
-            return peer_pointer
-        if mail_handoff:
+            return ((binding.portal_id,binding.epoch_id),peer_pointer) if check_device_enrollment else peer_pointer
+        if mail_handoff or device_handoff:
             return d.account_id, handoff
         return "verified" if export is None else EnrollmentDelivery.RECEIVED
     except (OSError, ValueError):

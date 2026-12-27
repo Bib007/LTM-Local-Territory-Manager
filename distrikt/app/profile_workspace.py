@@ -25,6 +25,8 @@ NOTICE_FIELDS = ('id','module','record_id','field','at','incoming_actor_id',
 
 
 def can_view_conflict_field(user,module,field):
+    if module=='publishers' and field=='contact_email':
+        return not user.get('desk_only') and {'publishers.view','publishers.manage','publishers.phone'} <= set(user['permissions'])
     if module=='publishers' and field=='contact_phone':
         return not user.get('desk_only') and 'publishers.view' in user['permissions'] and bool({'publishers.phone_view','publishers.phone'} & set(user['permissions']))
     return True

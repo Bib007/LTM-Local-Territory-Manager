@@ -255,3 +255,100 @@ def guarded_publisher_receiver(store, gate, *, freshness_for, on_committed, cloc
         return True
 
     return receive
+
+
+_DEVICE_ENROLLMENT_KIND = "haos-beta-additional-device-1"
+
+
+@dataclass(frozen=True)
+class DeviceEnrollment:
+    """Existing member's additive receipt, never first-login recovery."""
+    desktop_id: str
+    group_id: str
+    role: str
+    decision: Decision
+
+    def checked(self):
+        from .invitations import DEVICE_INVITATION
+
+        d=self.decision
+        uuid(self.desktop_id)
+        uuid(self.group_id)
+        require(type(self.role) is str and self.role in (GROUP_ROLES|{"publisher"})
+                and type(d) is Decision and d.purpose==DEVICE_INVITATION
+                and all(type(value) is int and 0<value<2**53 for value in (d.sequence,d.issued,d.expires))
+                and type(d.revision) is int and 0<d.revision<=MAX_REVISION
+                and 0<d.expires-d.issued<=TTL)
+        for value in (d.account_id,d.publisher_id,d.installation_id,d.epoch_id):
+            uuid(value)
+        return self
+
+    def transport_current(self, stamp):
+        d=self.decision
+        return d.issued<=stamp<min(d.expires,d.issued+ENROLLMENT_SECONDS)
+
+
+def encode_device_enrollment(enrollment):
+    require(type(enrollment) is DeviceEnrollment)
+    d=enrollment.checked().decision
+    packet=dict(vars(d),kind=_DEVICE_ENROLLMENT_KIND,desktop_id=enrollment.desktop_id,
+                group_id=enrollment.group_id,role=enrollment.role)
+    raw=json.dumps(packet,ensure_ascii=True,sort_keys=True,separators=(",",":")).encode("ascii")
+    require(len(raw)<=_MAX_HANDOFF_BYTES)
+    return raw
+
+
+def decode_device_enrollment(raw):
+    require(type(raw) is bytes and 0<len(raw)<=_MAX_HANDOFF_BYTES)
+    data=json.loads(raw.decode("ascii"),object_pairs_hook=_unique)
+    require(type(data) is dict and data.keys()==set(Decision.__dataclass_fields__)|
+            {"kind","desktop_id","group_id","role"} and data.pop("kind")==_DEVICE_ENROLLMENT_KIND)
+    desktop,group,role=(data.pop(key) for key in ("desktop_id","group_id","role"))
+    value=DeviceEnrollment(desktop,group,role,Decision(**data))
+    require(encode_device_enrollment(value)==raw)
+    return value
+
+
+def issue_guarded_device_enrollment(store,gate,enrollment,*,read_desktop,verify_enrollment,
+                                    deadline,clock=None,_owned_db=None):
+    """Issue only against the exact paired decision and committed witness."""
+    from .invitations import (DEVICE_ATTEMPTS_SCHEMA,DEVICE_INVITATION_SCHEMA,DeviceInvitations,
+                              device_attempt_table,device_invitation_table)
+
+    now=clock or (lambda:datetime.now(timezone.utc))
+    require(type(store) is HAOSAccountStore and type(enrollment) is DeviceEnrollment
+            and callable(verify_enrollment))
+    d=enrollment.checked().decision
+    require(enrollment.desktop_id==store.peers.deployment.installation
+            and store.peers.installation_identity()==(d.installation_id,d.epoch_id))
+
+    def verify():
+        stamp=now()
+        require(type(stamp) is datetime and stamp.tzinfo is timezone.utc
+                and enrollment.transport_current(stamp.timestamp())
+                and verify_enrollment(enrollment) is True)
+        return True
+
+    def make_ledger(db):
+        verify()
+        require(not emergency_stopped(db))
+        authority=AccountAdministration(db,freshness_for=_issued_scope(enrollment,verify,now))
+        return DeviceInvitations(db,authority,clock=now,verify_decision=lambda decision:decision==d and verify())
+
+    def preflight(db):
+        make_ledger(db).preflight_issue(d)
+
+    def apply(db):
+        ledger=make_ledger(db)
+        if not device_invitation_table(db):
+            db.execute(DEVICE_INVITATION_SCHEMA)
+        if not device_attempt_table(db):
+            db.execute(DEVICE_ATTEMPTS_SCHEMA)
+        code=ledger.issue_locked(d)
+        verify()
+        return code
+
+    code=guarded_account_change(store,gate,read_desktop=read_desktop,
+                                action=apply,deadline=deadline,preflight=preflight,_owned_db=_owned_db)
+    verify()
+    return PublisherInvitation(BETA_ORIGIN,code,d.account_id,d.expires)

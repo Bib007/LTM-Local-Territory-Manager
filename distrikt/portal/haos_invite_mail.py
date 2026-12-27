@@ -32,6 +32,13 @@ def invitation_link(link, account):
     return link
 
 
+def extra_device_link(link,account):
+    suffix="&setup=extra-device"
+    require(type(link) is str and link.endswith(suffix) and len(link)<=300)
+    invitation_link(link[:-len(suffix)],account)
+    return link
+
+
 @dataclass(frozen=True)
 class InviteContact:
     name: str
@@ -68,31 +75,98 @@ def _mail_contacts(context):
     return people
 
 
-def mail_payload(link, account, recipient, code, *, context=InviteMailContext(), group_transfer=False):
-    require(type(group_transfer) is bool)
-    link = invitation_link(link, account)
+def _ordinary_invitation_parts(link, code, congregation, contacts, *, extra_device=False):
+    da_place = f" i {congregation}" if congregation else ""
+    en_place = f" in {congregation}" if congregation else ""
+    da_intro = f"Du er hermed inviteret til at bruge LTM Portal Beta{da_place}. Her kan du se dine distrikter."
+    en_intro = f"You’re invited to use LTM Portal Beta{en_place}. You can use it to see your territories."
+    da_copy = "Markér hele koden nedenfor, og vælg Kopiér. På mobilen kan du holde fingeren på koden for at markere den."
+    en_copy = "Select the full code below and choose Copy. On a phone, press and hold the code to select it."
+    da_steps = ("Vælg Jeg har en invitation, indsæt hele koden, og vælg Næste. "
+                "Vælg derefter Videre, og opret din adgangsnøgle.")
+    en_steps = ("Choose I have an invitation, paste the full code, and select Next. "
+                "Then select Continue and set up your passkey.")
+    da_next = "Gem dit personlige startlink. Næste gang logger du ind med adgangsnøglen, ikke med koden."
+    en_next = "Save your personal start link. Next time, sign in with your passkey, not the code."
+    title = "Velkommen til LTM Portal"
+    if extra_device:
+        title = "Tilføj en ekstra adgangsnøgle"
+        da_intro = "Du har fået en kode til at tilføje en adgangsnøgle på en anden enhed."
+        en_intro = "You have a code to add a passkey on another device."
+        da_steps = "Åbn linket på den nye enhed. Indsæt hele koden, vælg Næste og derefter Videre."
+        en_steps = "Open the link on the new device. Enter the full code, select Next, then Continue."
+        da_next = "Din gamle nøgle virker stadig. Log ind med den nye nøgle på den nye enhed."
+        en_next = "Your old passkey still works. Use the new passkey to sign in on your new device."
+    da_safety = "Invitationen udløber. Videresend den ikke. Forventede du ikke mailen? Du kan se bort fra den."
+    en_safety = "This invitation expires. Please don’t forward it. If you weren’t expecting it, you can ignore this email."
+    role_en = {"Gruppetilsynsmand": "Group overseer", "Distriktstjener": "Territory servant"}
+    contact_lines = [f"{role} / {role_en[role]}: {name}" + (f" · {phone}" if phone else "")
+                     for role,name,phone in contacts]
+    help_lines = contact_lines or ["Kontakt din administrator. / Please contact your administrator."]
+    text = "\n".join((
+        "Kære bror eller søster,", da_intro, "", "Dear brother or sister,", en_intro, "",
+        "1. Kopiér hele engangskoden / Copy the full one-time code", da_copy, en_copy, "", code, "",
+        "2. Åbn LTM Portal / Open LTM Portal", link, "",
+        "3. Opret din adgangsnøgle / Set up your passkey", da_steps, en_steps, "",
+        da_next, en_next, "", da_safety, en_safety, "",
+        "Har du brug for hjælp? / Need a hand?", *help_lines,
+    ))
+    brand_line = (f'<p style="margin:5px 0 0;color:#e3f1ff;font-size:15px">{escape(congregation)}</p>'
+                  if congregation else "")
+    help_html = "".join(f'<p style="margin:4px 0">{escape(line)}</p>' for line in help_lines)
+    html = f"""<!doctype html><html lang="da"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"></head>
+<body style="margin:0;background:#eef4fa;color:#182e42;font:16px Arial,sans-serif">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:20px 10px">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#ffffff;border:1px solid #d8e5f1;border-radius:16px">
+<tr><td bgcolor="#123554" style="padding:18px 20px;color:#ffffff;border-radius:15px 15px 0 0">
+<strong style="font-size:20px">LTM Portal</strong> <span style="font-size:12px;letter-spacing:1px">BETA</span>{brand_line}</td></tr>
+<tr><td style="padding:20px;line-height:1.5">
+<h1 style="margin:0 0 10px;font-size:25px;line-height:1.2">{escape(title)}</h1>
+<p style="margin:0 0 12px"><strong>Kære bror eller søster,</strong><br>{escape(da_intro)}</p>
+<p lang="en" style="margin:0 0 20px"><strong>Dear brother or sister,</strong><br>{escape(en_intro)}</p>
+<p style="margin:0 0 8px"><strong>1. Kopiér hele engangskoden</strong><br><span lang="en">Copy the full one-time code</span></p>
+<p style="margin:0 0 9px;font-size:14px">{escape(da_copy)}<br><span lang="en">{escape(en_copy)}</span></p>
+<p dir="ltr" style="margin:0 0 18px;padding:12px;background:#edf5ff;color:#102f50;border:1px solid #b9cfe4;border-radius:8px;overflow-wrap:anywhere;word-break:break-all"><code style="font:16px/1.65 monospace;-webkit-user-select:all;user-select:all">{escape(code)}</code></p>
+<p style="margin:0 0 8px"><strong>2. Åbn Portal</strong><br><span lang="en">Open Portal</span></p>
+<table role="presentation" cellpadding="0" cellspacing="0"><tr><td bgcolor="#045bb0" style="border-radius:8px">
+<a href="{escape(link, quote=True)}" style="display:inline-block;padding:12px 18px;background:#045bb0;color:#ffffff;border-radius:8px;font-weight:bold;text-decoration:none">Åbn LTM Portal</a></td></tr></table>
+<p lang="en" style="margin:5px 0 16px;font-size:14px">Open LTM Portal with the button above.</p>
+<p style="margin:0 0 6px"><strong>3. Opret din adgangsnøgle</strong><br>{escape(da_steps)}</p>
+<p lang="en" style="margin:0 0 14px"><strong>Set up your passkey</strong><br>{escape(en_steps)}</p>
+<p style="margin:0 0 6px">{escape(da_next)}</p><p lang="en" style="margin:0">{escape(en_next)}</p>
+</td></tr>
+<tr><td bgcolor="#f3f7fb" style="padding:15px 20px;border-top:1px solid #d8e5f1;font-size:14px;line-height:1.5">
+<p style="margin:0 0 7px"><strong>Har du brug for hjælp? / <span lang="en">Need a hand?</span></strong></p>{help_html}</td></tr>
+<tr><td style="padding:14px 20px;color:#384f64;font-size:13px;line-height:1.5">
+<p style="margin:0 0 5px">{escape(da_safety)}</p><p lang="en" style="margin:0">{escape(en_safety)}</p></td></tr>
+</table></td></tr></table></body></html>"""
+    return html,text
+
+
+def mail_payload(link, account, recipient, code, *, context=InviteMailContext(), group_transfer=False, extra_device=False):
+    require(type(group_transfer) is bool and type(extra_device) is bool and not (group_transfer and extra_device))
+    link = (extra_device_link if extra_device else invitation_link)(link, account)
     require(type(recipient) is str and len(recipient) <= 254 and MAILBOX.fullmatch(recipient))
     require(type(code) is str and HEX.fullmatch(code) is not None)
     contacts = _mail_contacts(context)
     congregation = _mail_label(context.congregation)
-    heading = "Invitation til LTM Portal Beta"
-    intro = (f"Du er inviteret til at bruge LTM Portal Beta i {congregation}."
-             if congregation else "Du er inviteret til at bruge LTM Portal Beta.")
-    title = "Du er inviteret"
-    step_three = ("Vælg Jeg har en invitation, indsæt hele koden, og vælg Næste. "
-                  "Vælg derefter Videre, og opret din adgangsnøgle.")
-    next_time = "Gem dit personlige startlink. Næste gang logger du ind med adgangsnøglen, ikke med koden."
-    after = "Invitationen udløber. Videresend den ikke."
-    unexpected = "Forventede du ikke invitationen? Du kan se bort fra mailen."
-    if group_transfer:
-        heading = "Ny adgangsnøgle til LTM Portal Beta"
-        title = "Opret en ny adgangsnøgle"
-        intro = "Din administrator har godkendt en gruppeflytning i LTM Portal Beta."
-        step_three = ("Indsæt koden under Engangskode til gruppeflytning, og opret din nye adgangsnøgle. "
-                      "Vent på administratorens bekræftelse, før du logger ind.")
-        after = "Brug koden med det samme. Den udløber hurtigt. Videresend den ikke."
-        next_time = ""
-        unexpected = "Forventede du ikke gruppeflytningen? Kontakt din administrator."
+    if not group_transfer:
+        require(code not in link)
+        html,text = _ordinary_invitation_parts(link,code,congregation,contacts,extra_device=extra_device)
+        subject = "Ekstra adgangsnøgle til LTM Portal Beta" if extra_device else "Invitation til LTM Portal Beta"
+        return {"sender": {"name": "LTM Portal Beta", "email": SENDER},
+                "to": [{"email": recipient}],
+                "subject": subject + (f" · {congregation}" if congregation else ""),
+                "htmlContent": html, "textContent": text}
+
+    heading = "Ny adgangsnøgle til LTM Portal Beta"
+    title = "Opret en ny adgangsnøgle"
+    intro = "Din administrator har godkendt en gruppeflytning i LTM Portal Beta."
+    step_three = ("Åbn Hjælp til gruppeflytning. Indsæt koden under Engangskode til gruppeflytning, og opret din nye adgangsnøgle. "
+                  "Vent på administratorens bekræftelse, før du logger ind.")
+    after = "Brug koden med det samme. Den udløber hurtigt. Videresend den ikke."
+    unexpected = "Forventede du ikke gruppeflytningen? Kontakt din administrator."
     contact_text = "\n".join(f"{role}: {name}" + (f" · {phone}" if phone else "")
                                for role,name,phone in contacts)
     help_text = ("Har du brug for hjælp?\n" + contact_text if contacts
@@ -101,7 +175,7 @@ def mail_payload(link, account, recipient, code, *, context=InviteMailContext(),
         intro + "\n\n"
         "1. Kopiér din engangskode: " + code + "\n"
         "2. Åbn LTM Portal: " + link + "\n"
-        "3. " + step_three + "\n\n" + (next_time + "\n\n" if next_time else "") + after + "\n\n" + help_text + "\n\n" + unexpected
+        "3. " + step_three + "\n\n" + after + "\n\n" + help_text + "\n\n" + unexpected
     )
     lines = "".join(f'<p style="margin:5px 0"><strong>{escape(role)}</strong>: {escape(name)}'
                     + (f' · {escape(phone)}' if phone else "") + "</p>"
@@ -109,7 +183,6 @@ def mail_payload(link, account, recipient, code, *, context=InviteMailContext(),
     help_html = (f'<p style="margin:0 0 7px;font-weight:bold">Har du brug for hjælp?</p>{lines}'
                  if contacts else '<p style="margin:0">Har du brug for hjælp? Kontakt din administrator.</p>')
     html_step = escape(step_three)
-    next_time_html = (f'<p style="margin:11px 0 0">{escape(next_time)}</p>' if next_time else "")
     html = f"""<!doctype html><html lang="da"><meta charset="utf-8">
 <body style="margin:0;background:#f0f6fc;color:#15304a;font:16px Arial,sans-serif">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:24px 12px">
@@ -125,7 +198,7 @@ def mail_payload(link, account, recipient, code, *, context=InviteMailContext(),
 <table role="presentation" cellpadding="0" cellspacing="0"><tr><td bgcolor="#045bb0" style="border-radius:8px">
 <a href="{escape(link, quote=True)}" style="display:inline-block;padding:13px 22px;background:#045bb0;color:#fff;border-radius:8px;font-weight:bold;text-decoration:none">Åbn LTM Portal</a></td></tr></table>
 <p style="margin:11px 0 0">3. {html_step}</p>
-{next_time_html}
+
 <p style="margin:14px 0 0;color:#43566a;font-size:14px">{escape(after)}</p>
 </td></tr><tr><td style="padding:17px 26px;background:#f5f9fe;border-top:1px solid #dce5ef;font-size:14px">{help_html}</td></tr>
 <tr><td style="padding:13px 26px;color:#53687d;font-size:13px">{escape(unexpected)}</td></tr>
@@ -204,14 +277,14 @@ class BetaInviteMail:
             finally:
                 os.close(fd)
 
-    def send(self, handoff, account, recipient, *, context=InviteMailContext(), group_transfer=False):
+    def send(self, handoff, account, recipient, *, context=InviteMailContext(), group_transfer=False, extra_device=False):
         try:
             self.authorize(recipient)
             key = self._key
             code = handoff.get("code")
             require(type(code) is str and HEX.fullmatch(code) is not None)
             require(type(handoff["expires_at"]) is int and self.clock() + 15 < handoff["expires_at"])
-            data = mail_payload(handoff["link"], account, recipient, code, context=context, group_transfer=group_transfer)
+            data = mail_payload(handoff["link"], account, recipient, code, context=context, group_transfer=group_transfer, extra_device=extra_device)
             self._reserve(int(self.clock()), sha256(code.encode("ascii")).hexdigest())
         except (OSError, ValueError):
             return "mail_not_sent"

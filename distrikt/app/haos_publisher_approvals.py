@@ -28,6 +28,24 @@ _ACCESS = """CREATE TABLE portal_access (
     actor TEXT NOT NULL
 ) STRICT"""
 
+_DEVICE_APPROVALS = """CREATE TABLE portal_device_approvals (
+    sequence INTEGER PRIMARY KEY CHECK(sequence>0),
+    local_id TEXT NOT NULL REFERENCES people(local_id),
+    account_id TEXT NOT NULL, publisher_id TEXT NOT NULL,
+    portal_id TEXT NOT NULL, epoch_id TEXT NOT NULL,
+    revision INTEGER NOT NULL CHECK(revision>0), purpose TEXT NOT NULL,
+    group_id TEXT NOT NULL, role TEXT NOT NULL,
+    actor TEXT NOT NULL, actor_revision INTEGER NOT NULL CHECK(actor_revision>0),
+    issued INTEGER NOT NULL CHECK(issued>0), expires INTEGER NOT NULL CHECK(expires>issued)
+) STRICT"""
+
+
+def _device_approvals_table(db):
+    row=db.execute("SELECT sql FROM sqlite_schema WHERE name='portal_device_approvals' AND type='table'").fetchone()
+    require(row is None or row==(_DEVICE_APPROVALS,))
+    return row is not None
+
+
 _RESET_APPROVAL = """CREATE TABLE portal_reset_approval (
     sequence INTEGER PRIMARY KEY REFERENCES approvals(sequence),
     revision INTEGER NOT NULL CHECK(revision>1)
@@ -419,6 +437,128 @@ class DesktopPublisherApprovals:
         require(after == (committed,before[1]))
         gate.finish_write(ticket,after,deadline=deadline)
         return result
+
+    def _plan_device_invitation(self,db,actual):
+        from portal.invitations import MAX_DEVICE_INVITATIONS
+
+        require(actual.fictional_workspace is True and actual.mail_eligible and self._access_table(db))
+        now=int(self.clock())
+        seq,high=db.execute("SELECT sequence,high_water FROM state WHERE singleton=1").fetchone()
+        require(now>=high)
+        account=db.execute("""SELECT p.account_id,p.publisher_id,p.group_id,x.revision,
+            (SELECT sequence FROM approvals WHERE local_id=p.local_id AND guarded=1 ORDER BY sequence DESC LIMIT 1)
+            FROM people p JOIN portal_access x USING(local_id)
+            WHERE p.local_id=? AND p.group_name=? AND x.enabled=1""",(actual.publisher_id,actual.group)).fetchone()
+        require(account is not None and account[4] is not None and _approved_role(db,account[4])==actual.portal_role)
+        require(not _group_intent_table(db) or db.execute(
+            "SELECT 1 FROM portal_group_intent WHERE local_id=?",(actual.publisher_id,)).fetchone() is None)
+        if _device_approvals_table(db):
+            count,=db.execute("""SELECT count(*) FROM portal_device_approvals
+                WHERE local_id=? AND revision=? AND expires>?""",(actual.publisher_id,account[3],now)).fetchone()
+            require(count<MAX_DEVICE_INVITATIONS)
+        return now,seq,account[:4]
+
+    def approve_device_invitation(self,store,accounts,token,*,expected,portal_identity,gate,read_portal,deadline):
+        """One reviewed Desktop decision; separate from initial invite and reset."""
+        from portal.access_policy import uuid
+        from portal.invitations import DEVICE_INVITATION,Decision,TTL
+
+        require(type(expected) is PublisherSelection and type(portal_identity) is tuple and len(portal_identity)==2)
+        portal_id,epoch_id=map(uuid,portal_identity)
+        with verified_selection(store,accounts,token,self.settings,{"publisher_id":expected.publisher_id}) as actual:
+            require(actual==expected)
+            with self._open() as db:
+                _,seq,account=self._plan_device_invitation(db,actual)
+
+                def append():
+                    now,current,current_account=self._plan_device_invitation(db,actual)
+                    require((current,current_account)==(seq,account))
+                    ident,publisher,group,revision=account
+                    decision=Decision(ident,publisher,portal_id,epoch_id,revision,DEVICE_INVITATION,seq+1,now,now+TTL)
+                    if not _device_approvals_table(db):
+                        db.execute(_DEVICE_APPROVALS)
+                    db.execute("""INSERT INTO portal_device_approvals VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        (decision.sequence,actual.publisher_id,ident,publisher,portal_id,epoch_id,revision,
+                         decision.purpose,group,actual.portal_role,actual.actor,actual.actor_revision,now,decision.expires))
+                    db.execute("UPDATE state SET sequence=? WHERE singleton=1",(decision.sequence,))
+                    db.execute("DELETE FROM portal_device_approvals WHERE local_id=? AND expires<=?",
+                               (actual.publisher_id,now))
+                    return decision
+
+                decision=self._guarded_access_change(db,gate,read_portal,deadline,append)
+                require(int(self.clock())<decision.expires)
+                return decision
+
+    def _device_invitation_receipt(self,db,store,decision):
+        """Same exact receipt, current member, role and generation; no email or code."""
+        from portal.invitations import DEVICE_INVITATION, Decision
+
+        require(type(decision) is Decision and decision.purpose==DEVICE_INVITATION
+                and _device_approvals_table(db) and self._access_table(db)
+                and decision.issued<=int(self.clock())<decision.expires)
+        config=store.require("settings","config")
+        require(config.get("portal_opt_in") is True
+                and config.get("portal_browser_origin")==self.settings.browser_origin)
+        row=db.execute("""SELECT d.local_id,d.group_id,d.role,p.group_name
+            FROM portal_device_approvals d JOIN people p USING(local_id) JOIN portal_access x USING(local_id)
+            WHERE d.sequence=? AND d.account_id=? AND d.publisher_id=? AND d.portal_id=?
+              AND d.epoch_id=? AND d.revision=? AND d.purpose=? AND d.issued=? AND d.expires=?
+              AND d.account_id=p.account_id AND d.publisher_id=p.publisher_id AND d.group_id=p.group_id
+              AND x.enabled=1 AND x.revision=d.revision""",
+            (decision.sequence,decision.account_id,decision.publisher_id,decision.installation_id,
+             decision.epoch_id,decision.revision,decision.purpose,decision.issued,decision.expires)).fetchone()
+        require(row is not None)
+        local=store.get("publishers",row[0])
+        require(local is not None and local.get("group")==row[3] and reviewed_portal_role(store,local)==row[2]
+                and (not _group_intent_table(db) or db.execute(
+                   "SELECT 1 FROM portal_group_intent WHERE local_id=?",(row[0],)).fetchone() is None))
+        return row
+
+    def verify_device_invitation(self,store,decision,*,portal_identity,gate,read_portal,deadline):
+        from portal.invitations import DEVICE_INVITATION, Decision
+
+        require(type(decision) is Decision and decision.purpose==DEVICE_INVITATION
+                and portal_identity==(decision.installation_id,decision.epoch_id))
+        access=self.read_portal_access(store,account_id=decision.account_id,gate=gate,
+                                       read_portal=read_portal,deadline=deadline,invitation=decision)
+        require(access is not None and access.enabled is True)
+        return True
+
+    def device_enrollment_payload(self,store,decision,*,portal_identity,gate,read_portal,deadline):
+        from portal.haos_first_publisher import DeviceEnrollment, encode_device_enrollment
+
+        with store.lock:
+            self.verify_device_invitation(store,decision,portal_identity=portal_identity,gate=gate,
+                                          read_portal=read_portal,deadline=deadline)
+            with self._open() as db:
+                _,group,role,_=self._device_invitation_receipt(db,store,decision)
+                enrollment=DeviceEnrollment(self.settings.installation,group,role,decision).checked()
+                require(enrollment.transport_current(self.clock()))
+                return encode_device_enrollment(enrollment)
+
+    def deliver_device_invitation(self,store,accounts,token,*,expected,decision):
+        """One paired handoff, with no automatic resend on an ambiguous reply."""
+        from portal.haos_peer_transport import transfer_device_enrollment
+        from portal.invitations import DEVICE_INVITATION,Decision
+
+        require(type(expected) is PublisherSelection and type(decision) is Decision
+                and decision.purpose==DEVICE_INVITATION)
+        gate=HAOSVersionGate.load(self.root,role="desktop")
+
+        def confirm(near,deadline):
+            with verified_selection(store,accounts,token,self.settings,{"publisher_id":expected.publisher_id}) as actual:
+                require(actual==expected and near.role=="desktop" and monotonic()<deadline)
+                with self._open() as db:
+                    row=self._device_invitation_receipt(db,store,decision)
+                    require(row[0]==actual.publisher_id and self._pointer(db)==near)
+            return True
+
+        def export(identity,far,deadline):
+            with verified_selection(store,accounts,token,self.settings,{"publisher_id":expected.publisher_id}) as actual:
+                require(actual==expected)
+                return self.device_enrollment_payload(store,decision,portal_identity=identity,gate=gate,
+                                                      read_portal=lambda:far,deadline=deadline)
+        return transfer_device_enrollment(export,revalidate=confirm)
 
     def local_access_summary(self, store, accounts, token, *, expected):
         """Show recorded Desktop decisions, not remote sign-in activity."""
@@ -848,8 +988,8 @@ class DesktopPublisherApprovals:
 
     def read_portal_access(self, store, *, account_id, gate, read_portal, deadline, invitation=None):
         """Read witnessed membership and, when requested, the exact original invitation."""
-        from portal.access_policy import uuid
-        from portal.invitations import Decision, PURPOSE
+        from portal.access_policy import AccessDenied, uuid
+        from portal.invitations import DEVICE_INVITATION, Decision, PURPOSE
 
         require(invitation is None or (type(invitation) is Decision and invitation.account_id == account_id))
         require(uuid(account_id) == account_id and type(gate) is HAOSVersionGate and callable(read_portal))
@@ -878,7 +1018,16 @@ class DesktopPublisherApprovals:
                 return self._pointer(db),portal
 
             gate.verify_current(snapshot,deadline=deadline)
-            if invitation is not None:
+            if invitation is not None and invitation.purpose == DEVICE_INVITATION:
+                if not current or (invitation.publisher_id,invitation.revision) != (publisher,revision):
+                    return None
+                try:
+                    _,approved_group,approved_role,_=self._device_invitation_receipt(db,store,invitation)
+                except AccessDenied:
+                    return None
+                if (approved_group,approved_role)!=(group,role):
+                    return None
+            elif invitation is not None:
                 original = db.execute("""SELECT sequence,issued,expires
                     FROM approvals WHERE local_id=? AND guarded=1 ORDER BY sequence DESC LIMIT 1
                     """,(local_id,)).fetchone()
@@ -1098,6 +1247,10 @@ class DesktopPublisherApprovals:
         if _group_pending_remap_table(db):
             check.update(b"portal-group-pending-remap-1\0")
             for row in db.execute("SELECT * FROM portal_group_pending_remap ORDER BY local_id"):
+                check.update(json.dumps(row,separators=(",", ":")).encode()+b"\n")
+        if _device_approvals_table(db):
+            check.update(b"portal-device-approval-1\0")
+            for row in db.execute("SELECT * FROM portal_device_approvals ORDER BY sequence"):
                 check.update(json.dumps(row,separators=(",", ":")).encode()+b"\n")
         return VersionPointer("desktop", version, check.hexdigest())
 
