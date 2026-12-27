@@ -144,20 +144,77 @@ def _ordinary_invitation_parts(link, code, congregation, contacts, *, extra_devi
     return html,text
 
 
-def mail_payload(link, account, recipient, code, *, context=InviteMailContext(), group_transfer=False, extra_device=False):
+def invitation_presentation(value):
+    """Validate the final operator-selected wording without changing authorization."""
+    require(type(value) is dict and value.keys() == {"language", "greeting"}
+            and type(value["language"]) is str and value["language"] in ("da", "en")
+            and type(value["greeting"]) is str and value["greeting"] in ("neutral", "brother", "sister"))
+    return value["language"], value["greeting"]
+
+
+def _localized_invitation_parts(link, code, congregation, contacts, presentation):
+    language, greeting = invitation_presentation(presentation)
+    da = language == "da"
+    title = "Invitation til LTM Portal Beta" if da else "Invitation to LTM Portal Beta"
+    if congregation:
+        title += " · " + congregation
+    suffix = ((" i " if da else " in ") + congregation) if congregation else ""
+    hello = ({"neutral": "Kære bror eller søster,", "brother": "Kære bror,", "sister": "Kære søster,"}
+             if da else {"neutral": "Dear brother or sister,", "brother": "Dear brother,", "sister": "Dear sister,"})[greeting]
+    intro = (f"Du er inviteret til LTM Portal Beta{suffix}. Her kan du se dine distrikter." if da else
+             f"You’re invited to LTM Portal Beta{suffix}. Here you can see your territories.")
+    button = "Åbn LTM Portal" if da else "Open LTM Portal"
+    code_label = "Kopiér hele engangskoden:" if da else "Copy the full one-time code:"
+    steps = ("Vælg Jeg har en invitation, indsæt koden, og vælg Næste. Vælg derefter Videre, og opret din adgangsnøgle."
+             if da else "Choose I have an invitation, paste the code, and select Next. Select Continue, then set up your passkey.")
+    save = ("Gem dit personlige startlink. Brug adgangsnøglen næste gang, ikke engangskoden." if da else
+            "Save your personal start link. Next time, sign in with your passkey, not the one-time code.")
+    safety = ("Koden udløber. Videresend ikke mailen." if da else "The code expires. Please don’t forward this email.")
+    roles = {"Gruppetilsynsmand": "Group overseer", "Distriktstjener": "Territory servant"}
+    help_lines = [f"{role if da else roles[role]}: {name}" + (f" · {phone}" if phone else "")
+                  for role, name, phone in contacts]
+    if not help_lines:
+        help_lines = ["Kontakt din administrator, hvis du har brug for hjælp." if da else
+                      "Contact your administrator if you need help."]
+    text = "\n\n".join((hello, intro, code_label + "\n" + code, button + ": " + link,
+                        steps, save, safety, "\n".join(help_lines)))
+    help_html = "".join(f"<p>{escape(line)}</p>" for line in help_lines)
+    html = f"""<!doctype html><html lang="{language}"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"></head>
+<body style="background:#eef4fa;color:#182e42;font:16px Arial,sans-serif;line-height:1.55">
+<table role="presentation" width="100%"><tr><td align="center">
+<table role="presentation" width="100%" style="max-width:560px;background:#fff;border-radius:16px">
+<tr><td style="background:#123554;color:#fff;padding:18px;border-radius:16px 16px 0 0">
+<strong>LTM Portal · BETA</strong><br>{escape(congregation)}</td></tr>
+<tr><td style="padding:20px"><h1 style="font-size:23px">{escape(title)}</h1>
+<p><strong>{escape(hello)}</strong><br>{escape(intro)}</p><p>{escape(code_label)}</p>
+<p style="padding:12px;background:#edf5ff;border:1px solid #b9cfe4;border-radius:8px;overflow-wrap:anywhere;word-break:break-all">
+<code style="-webkit-user-select:all;user-select:all">{escape(code)}</code></p>
+<p><a href="{escape(link, quote=True)}" style="display:inline-block;padding:11px 16px;background:#045bb0;color:#fff;border-radius:8px;text-decoration:none">{escape(button)}</a></p>
+<p>{escape(steps)}</p><p>{escape(save)}</p><p>{escape(safety)}</p>{help_html}
+</td></tr></table></td></tr></table></body></html>"""
+    return title, html, text
+
+
+def mail_payload(link, account, recipient, code, *, context=InviteMailContext(), group_transfer=False, extra_device=False, presentation=None):
     require(type(group_transfer) is bool and type(extra_device) is bool and not (group_transfer and extra_device))
     link = (extra_device_link if extra_device else invitation_link)(link, account)
     require(type(recipient) is str and len(recipient) <= 254 and MAILBOX.fullmatch(recipient))
     require(type(code) is str and HEX.fullmatch(code) is not None)
     contacts = _mail_contacts(context)
     congregation = _mail_label(context.congregation)
+    require(presentation is None or not (group_transfer or extra_device))
     if not group_transfer:
         require(code not in link)
-        html,text = _ordinary_invitation_parts(link,code,congregation,contacts,extra_device=extra_device)
-        subject = "Ekstra adgangsnøgle til LTM Portal Beta" if extra_device else "Invitation til LTM Portal Beta"
+        if presentation is not None:
+            subject,html,text = _localized_invitation_parts(link,code,congregation,contacts,presentation)
+        else:
+            html,text = _ordinary_invitation_parts(link,code,congregation,contacts,extra_device=extra_device)
+            subject = "Ekstra adgangsnøgle til LTM Portal Beta" if extra_device else "Invitation til LTM Portal Beta"
+            subject += f" · {congregation}" if congregation else ""
         return {"sender": {"name": "LTM Portal Beta", "email": SENDER},
                 "to": [{"email": recipient}],
-                "subject": subject + (f" · {congregation}" if congregation else ""),
+                "subject": subject,
                 "htmlContent": html, "textContent": text}
 
     heading = "Ny adgangsnøgle til LTM Portal Beta"
@@ -277,14 +334,14 @@ class BetaInviteMail:
             finally:
                 os.close(fd)
 
-    def send(self, handoff, account, recipient, *, context=InviteMailContext(), group_transfer=False, extra_device=False):
+    def send(self, handoff, account, recipient, *, context=InviteMailContext(), group_transfer=False, extra_device=False, presentation=None):
         try:
             self.authorize(recipient)
             key = self._key
             code = handoff.get("code")
             require(type(code) is str and HEX.fullmatch(code) is not None)
             require(type(handoff["expires_at"]) is int and self.clock() + 15 < handoff["expires_at"])
-            data = mail_payload(handoff["link"], account, recipient, code, context=context, group_transfer=group_transfer, extra_device=extra_device)
+            data = mail_payload(handoff["link"], account, recipient, code, context=context, group_transfer=group_transfer, extra_device=extra_device, presentation=presentation)
             self._reserve(int(self.clock()), sha256(code.encode("ascii")).hexdigest())
         except (OSError, ValueError):
             return "mail_not_sent"

@@ -1,5 +1,23 @@
 # Ændringslog · LTM Portal til Home Assistant
 
+## 2.0.0-beta.9 · 2026-12-28
+
+### Dansk
+- Vælg dansk eller engelsk og hilsenen bror, søster eller den neutrale hilsen, før du sender en almindelig invitation. Modtageren vises stadig før afsendelse.
+- Antallet af Portal-kortforslag kan ændres fra både Menighedstilpasning og Portal. Begge steder bruger samme indstilling.
+- Du kan lægge alle de viste kortforslag klar i én handling. Kortene offentliggøres ikke, før de er gennemgået særskilt.
+- Kortversionens logkode skelner mellem afvist adgang, konflikt mellem versionerne og manglende eller ugyldigt svar. Fejlen på eksisterende installationer er genskabt, men endnu ikke løst.
+
+**Mangler stadig:** Flere adgangsnøgler og redigering i Min konto er ikke slået til. Frit mailfelt kræver fortsat Desktop-mailopsætning. Hjemmeskærmsgenvej og genlogin efter browserens genindlæsning er ikke rettet i denne beta.
+
+### English
+- Choose Danish or English and a brother, sister or neutral greeting before sending a regular invitation. The recipient is still shown before sending.
+- The Portal suggestion count can be changed in both Congregation settings and Portal. Both use the same setting.
+- Prepare all displayed territory suggestions in one action. Territories are not published until separately reviewed.
+- Card-version diagnostics distinguish an access refusal, a version conflict and a missing or invalid response. The failure on an existing installation was reproduced but is not yet fixed.
+
+**Still open:** Extra passkeys and passkey editing in My account are not enabled. Entering a different address still requires Desktop-managed mail. Home-screen launch and sign-in after a browser reload are unchanged in this beta.
+
 ## 2.0.0-beta.8 · 2026-12-28
 
 ### Dansk

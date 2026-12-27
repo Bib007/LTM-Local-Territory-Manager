@@ -621,7 +621,8 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                 if not self.server.profiles.enabled or not self.profile_user or self.server.haos_publisher_confirm is None:
                     raise PermissionError()
                 queue=self.server.haos_publisher_confirm_queued
-                if callable(queue) and data.keys() in ({"confirmation","recipient"},{"confirmation","recipient","activate"}):
+                from haos_publisher_selection import is_invitation_mail_submit
+                if callable(queue) and is_invitation_mail_submit(data):
                     if (type(data["confirmation"]) is not str or len(data["confirmation"])!=32
                             or type(data["recipient"]) is not str or len(data["recipient"])>254
                             or ("activate" in data and data["activate"] is not True)):

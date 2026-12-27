@@ -493,22 +493,30 @@ def _save_portal_card_plan(store, accounts, root, token, request):
     from portal.access_policy import require
     from portal.haos_deployment import BETA_ORIGIN
 
-    require(type(request) is dict and request.keys() == {"card_id","planned"}
-            and type(request["card_id"]) is str and len(request["card_id"]) in (32,36)
-            and type(request["planned"]) is bool and _fictional_source(store,root)
+    require(type(request) is dict and _fictional_source(store,root)
             and store._desktop_outbox is None)
-    card_id, planned = request["card_id"],request["planned"]
+    if request.keys() == {"card_id","planned"}:
+        ids = [request["card_id"]]
+    else:
+        require(request.keys() == {"card_ids","planned"} and request["planned"] is True)
+        ids = request["card_ids"]
+    planned = request["planned"]
+    require(type(planned) is bool and type(ids) is list and 1 <= len(ids) <= _CARD_PLAN_LIMIT
+            and all(type(card_id) is str and len(card_id) in (32,36) for card_id in ids)
+            and len(set(ids)) == len(ids))
     with accounts.authorized_session(token) as operator, store.transaction():
         require(not operator["desk_only"] and set(_CARD_PLAN_RIGHTS) <= operator["permissions"])
         config = store.require("settings","config")
         require(config.get("portal_opt_in") is True and config.get("portal_browser_origin") == BETA_ORIGIN)
         current = _planned_portal_cards(config)
         if planned:
-            _eligible_card(store,card_id)
-            card = store.require("cards",card_id)
-            require(card.get("geo_polygon") and not card.get("haos_portal_hold") and not _paper_fence(root,card_id))
-            require(card_id in current or len(current) < _CARD_PLAN_LIMIT)
-        next_ids = sorted({*current,card_id} if planned else set(current)-{card_id})
+            require(len(set(current).union(ids)) <= _CARD_PLAN_LIMIT)
+            for card_id in ids:
+                _eligible_card(store,card_id)
+                card = store.require("cards",card_id)
+                require(card.get("geo_polygon") and not card.get("haos_portal_hold")
+                        and not _paper_fence(root,card_id))
+        next_ids = sorted(set(current).union(ids) if planned else set(current).difference(ids))
         if next_ids != current:
             store.put("settings",dict(config,**{_CARD_PLAN_KEY:next_ids}))
     return {"status":"planned_locally" if planned else "removed"}

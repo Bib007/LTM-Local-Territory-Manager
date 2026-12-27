@@ -140,6 +140,12 @@ class BetaDataVersion:
         if op != "verify" and (request["side"] != self.role or type(request["ticket"]) is not str
                                or not _TICKET.fullmatch(request["ticket"])):
             return False
+        def unconfirmed(reason):
+            # Operator log only. Never include a URL, response body, token, or pointer.
+            if self.channel == "cards" and op == "verify":
+                print(f"LTM-CARD-VERSION {self.role} {reason}", flush=True)
+            return False
+
         body = json.dumps(request, separators=(",", ":"), ensure_ascii=True).encode("ascii")
         connection = HTTPSConnection(self._host, 443, timeout=3, context=self._tls)
         try:
@@ -150,11 +156,22 @@ class BetaDataVersion:
                 "Connection": "close",
             })
             with connection.getresponse() as response:
-                if response.status != 200 or response.getheader("Content-Type") != "application/json":
-                    return False
+                if response.status != 200:
+                    reason = {401: "witness-access-refused", 403: "witness-access-refused",
+                              404: "witness-route-missing", 409: "witness-pair-conflict",
+                              429: "witness-rate-limit"}.get(response.status,"witness-http-unconfirmed")
+                    return unconfirmed(reason)
+                if response.getheader("Content-Type") != "application/json":
+                    return unconfirmed("witness-response-format")
                 raw = response.read(129)
-                return len(raw) <= 128 and json.loads(raw) == {"state": _EXPECTED[op]}
-        except (OSError, HTTPException, ValueError):
-            return False
+                if len(raw) > 128:
+                    return unconfirmed("witness-response-format")
+                if json.loads(raw) != {"state": _EXPECTED[op]}:
+                    return unconfirmed("witness-state-unconfirmed")
+                return True
+        except ValueError:
+            return unconfirmed("witness-response-format")
+        except (OSError, HTTPException):
+            return unconfirmed("witness-connection-failed")
         finally:
             connection.close()
