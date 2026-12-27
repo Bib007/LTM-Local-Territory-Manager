@@ -68,6 +68,12 @@ class MobileIbLayout(unittest.TestCase):
                                 self.assertEqual(page.evaluate("()=>document.documentElement.scrollWidth"),width)
                     page.set_viewport_size(dict(width=320,height=650))
                     rows = page.locator('[data-map-ib] li')
+                    # Touch controls must keep their actual usable height even
+                    # while the long saved address wraps on a phone viewport.
+                    sizes = rows.nth(0).locator('button,input[type=date]').evaluate_all(
+                        '(controls)=>controls.map(el=>el.getBoundingClientRect().height)')
+                    self.assertGreaterEqual(len(sizes), 2)
+                    self.assertTrue(all(height >= 44 for height in sizes))
                     rows.nth(0).locator("input").fill("2026-01-10")
                     rows.nth(1).locator("input").fill("2026-01-11")
                     rows.nth(0).get_by_role("button", name="Request date change").click()

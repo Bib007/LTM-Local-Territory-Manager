@@ -26,10 +26,15 @@ jobs:
           python -m pip check
           npm --prefix portal install --ignore-scripts --no-audit --no-fund
           portal/node_modules/.bin/esbuild portal/frontend/content_crypto.mjs --bundle --platform=browser --format=esm --outfile="$RUNNER_TEMP/b62-content.js"
-          python -m playwright install --with-deps chromium
+          python -m playwright install --with-deps chromium webkit
           sudo apt-get install -y --no-install-recommends libnss3-tools
       - name: B10/B11/B62/B12 and portal smoke regression
         run: PORTAL_SHELL_BROWSER=1 PORTAL_PRIVATE_DNS_LAUNCHER=1 PORTAL_PRIVATE_DNS_BROWSER=1 B62_BROWSER_BUNDLE="$RUNNER_TEMP/b62-content.js" python -m unittest discover -s tests/integration -p 'test_portal*.py' -v
+      - name: E68 mobile IB layout and interaction in Chromium and WebKit
+        env:
+          PORTAL_SHELL_BROWSER: '1'
+          PORTAL_TEST_WEBKIT: '1'
+        run: python -m unittest discover -s tests/integration -p 'test_portal_e68_layout.py' -v
       - name: A05 exact regression
         run: |
           python shared/contracts/v1/validate.py | tee "$RUNNER_TEMP/a05.log"
