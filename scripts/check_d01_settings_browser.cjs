@@ -38,11 +38,19 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   await beta.addCookies([fixture.admin]);
   await beta.addInitScript(()=>localStorage.setItem('ltm-language','en'));
   await beta.route('**/*',r=>new URL(r.request().url()).origin===fixture.origin?r.continue():r.abort());
-  await beta.route('**/api/state',async route=>{
-   const response=await route.fetch(), data=await response.json();
+  const withHaosState=data=>{
    data.haos_deployment_state='configured';
-   data.settings.portal_setup={state:'setup',origin:'https://betaportal.localterritorymanager.com',can_preview_publisher:true};
+   if(data.settings.portal_setup?.state==='setup')Object.assign(data.settings.portal_setup,{origin:'https://betaportal.localterritorymanager.com',can_preview_publisher:true});
    data.publishers=[...data.publishers,{id:'test-invite',name:'TEST-Publisher',group:'TEST-PORTAL'}];
+   return data;
+  };
+  await beta.route('**/api/state',async route=>{
+   const response=await route.fetch();
+   await route.fulfill({response,json:withHaosState(await response.json())});
+  });
+  await beta.route('**/api/mutate',async route=>{
+   const response=await route.fetch(), data=await response.json();
+   if(data.state)withHaosState(data.state);
    await route.fulfill({response,json:data});
   });
   const mail='approved@example.test', permit='reviewed-fictional-permit', code='a'.repeat(64);
@@ -65,6 +73,20 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   assert.equal(await portal.getByRole('heading',{name:'Invitations',exact:true}).count(),0);
   await portal.locator('.mobileMenu').click();
   await portal.locator('#nav [data-navigation="2:3"]').click();
+  await portal.locator('#portalEnableForm').waitFor();
+  assert.equal(await portal.locator('#portalAddressForm,#portalPublisherPreviewForm,#portalBrevoKey').count(),0);
+  const activated=portal.waitForResponse(r=>r.url().endsWith('/api/mutate')&&r.request().postDataJSON()?.action==='portal.setup.enable');
+  await portal.locator('#portalEnableForm button').click();
+  assert.ok((await activated).ok(),'Activate Portal through the existing protected Desktop mutation');
+  await portal.getByRole('heading',{name:'Invitations',exact:true}).waitFor();
+  const paused=portal.waitForResponse(r=>r.url().endsWith('/api/mutate')&&r.request().postDataJSON()?.action==='portal.setup.disable');
+  await portal.locator('#portalDisableForm button').click();
+  assert.ok((await paused).ok(),'Pause only local Portal setup through the existing protected mutation');
+  await portal.locator('[data-portal-admin-page] #portalEnableForm').waitFor();
+  assert.equal(await portal.locator('#portalAddressForm,#portalPublisherPreviewForm,#portalBrevoKey').count(),0);
+  const resumed=portal.waitForResponse(r=>r.url().endsWith('/api/mutate')&&r.request().postDataJSON()?.action==='portal.setup.enable');
+  await portal.locator('#portalEnableForm button').click();
+  assert.ok((await resumed).ok(),'Resume local Portal setup from the same page');
   await portal.getByRole('heading',{name:'Invitations',exact:true}).waitFor();
   await portal.getByLabel('Publisher for Portal').selectOption('test-invite');
   await portal.getByRole('button',{name:'Review selection',exact:true}).click();

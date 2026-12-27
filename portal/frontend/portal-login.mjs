@@ -6,11 +6,12 @@ import {collectPasskey} from './passkey.mjs';
 const words = {
   da: {
     title:'Log ind på Portal', login:'Log ind med adgangsnøgle', invite:'Jeg har en invitation',
-    inviteHelp:'Brug koden fra din invitation. Du vælger derefter en adgangsnøgle på enheden.',
+    inviteHelp:'Første gang skal du indtaste koden fra din invitation. Den bruges kun til at oprette din adgangsnøgle.',
     token:'Invitationskode', otp:'Engangskode', verify:'Kontrollér invitation',
     ready:'Fortsæt på denne enhed', logout:'Log ud af testen',
     preparing:'Forbereder sikker forbindelse…', checking:'Kontrollerer adgangsnøgle…',
     prepared:'Klar til at åbne enhedens dialog for adgangsnøgler.',
+    setupHelp:'Vælg Fortsæt på denne enhed. Din enhed kan bede dig bruge skærmlåsen. Næste gang logger du ind med adgangsnøglen, ikke med koden.',
     readyEnroll:'Invitation bekræftet. Du skal nu oprette en adgangsnøgle.',
     invalid:'Kontrollér, at hele koden er indtastet.',
     denied:'Adgangen kunne ikke bekræftes. Koden kan være forkert eller udløbet. Bed om en ny invitation.',
@@ -26,11 +27,12 @@ const words = {
   },
   en: {
     title:'Sign in to Portal', login:'Sign in with a passkey', invite:'I have an invitation',
-    inviteHelp:'Enter the code from your invitation. You will then choose a passkey on this device.',
+    inviteHelp:'For your first sign-in, enter the code from your invitation. It is only used to set up your passkey.',
     token:'Invitation code', otp:'One-time code', verify:'Verify invitation',
     ready:'Continue on this device', logout:'Sign out of the test',
     preparing:'Preparing a secure connection…', checking:'Checking the passkey…',
     prepared:'Ready to open the passkey prompt on this device.',
+    setupHelp:'Select Continue on this device. Your device may ask you to use its screen lock. Next time, sign in with your passkey, not the code.',
     readyEnroll:'Invitation verified. Now create a passkey.',
     invalid:'Check that you entered the full code.',
     denied:'Access could not be verified. The code may be incorrect or expired. Ask for a new invitation.',
@@ -278,6 +280,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       <input id="portal-invitation-code" type="password" autocapitalize="none" spellcheck="false" maxlength="${otpId ? '8' : '64'}" ${otpId ? 'inputmode="numeric"' : ''} required>
       <button type="submit" data-auth-copy="verify"></button>
     </form>
+    <p id="portal-invitation-setup-help" data-auth-copy="setupHelp" hidden></p>
     <button type="button" data-auth-continue data-auth-copy="ready" hidden></button>
     ${autoLoadAvailable ? '' : '<button type="button" data-auth-logout data-auth-copy="logout" hidden></button>'}
     ${autoLoadAvailable ? `<nav class="haos-territory-nav" hidden>
@@ -293,7 +296,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
         <label><span data-account-language-label></span><select data-account-language>
           <option value="da" lang="da">Dansk</option><option value="en" lang="en">English</option>
         </select></label></section>` : ''}
-      <section class="territory-account-card"><h3 data-account-shortcut-title></h3><p data-account-shortcut></p></section>
+      <section class="territory-account-card territory-account-guidance"><h3 data-account-shortcut-title></h3><p data-account-shortcut></p></section>
       <button type="button" data-auth-logout data-auth-copy="logout" hidden></button>
     </section><p data-claim-navigation-result role="status" hidden></p>` : ''}
     ${mountProposal ? '<section class="mine-territories" data-proposal hidden></section>' : ''}
@@ -374,8 +377,8 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
           data-map-loan-actions aria-labelledby="territory-detail-actions-title" hidden>
         <h3 id="territory-detail-actions-title"></h3>
         <div class="territory-loan-choices">
-          ${returnOnly ? '' : '<button type="button" data-map-loan="retain"></button>'}
           <button type="button" data-map-loan="return"></button>
+          ${returnOnly ? '' : '<button type="button" data-map-loan="retain"></button>'}
         </div>
       </section>` : ''}
     </section>` : ''}
@@ -601,6 +604,10 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     login.disabled = invite.disabled = stage !== 'idle';
     form.querySelector('button').disabled = input.disabled = stage !== 'idle';
     next.hidden = stage !== 'ready';
+    const settingUp = stage === 'ready' && note === 'readyEnroll';
+    root.querySelector('#portal-invitation-setup-help').hidden = !settingUp;
+    if (settingUp) next.setAttribute('aria-describedby','portal-invitation-setup-help');
+    else next.removeAttribute('aria-describedby');
     logout.hidden = stage !== 'confirmed' || (mobileNav && territoryTab!=='account');
     if (mobileNav) {
       const nav=navCopy[lang];

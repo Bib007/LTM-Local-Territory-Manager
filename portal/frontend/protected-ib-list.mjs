@@ -90,6 +90,7 @@ export function mountProtectedIbList(root, {read, edit=null, language='da', allo
         const editor=doc.createElement('div'), label=doc.createElement('label');
         const feedback=doc.createElement('p');
         feedback.setAttribute('role','status');
+        feedback.tabIndex=-1;
         feedback.className='portalIbFeedback';
         editor.className='portalIbEdit';
         input.type='date';input.autocomplete='off';input.setAttribute('aria-label',t.date);
@@ -116,7 +117,11 @@ export function mountProtectedIbList(root, {read, edit=null, language='da', allo
           const version=generation;
           if(deleting?!window.confirm(t.confirm):change.disabled) return;
           if(version!==generation || blocked || stale()) return;
+          const focused=doc.activeElement===(deleting?remove:change);
           entry.state='pending';update();
+          // The submitting button becomes disabled. Keep keyboard context
+          // in the current row, without stealing focus once the request settles.
+          if(focused) feedback.focus({preventScroll:true});
           try {
             const result=await edit(deleting?'ib.delete.requests':'ib.date.requests',{
               entry_ref:entry.ref,idempotency_key:crypto.randomUUID(),...(deleting?{}:{new_date:input.value})});

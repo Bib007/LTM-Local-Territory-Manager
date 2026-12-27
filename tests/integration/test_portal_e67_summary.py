@@ -156,6 +156,7 @@ class AvailableInitialViewTests(unittest.TestCase):
                                 self.assertEqual(nav.evaluate("el=>getComputedStyle(el).position"),"fixed")
                                 self.assertAlmostEqual(nav.evaluate("el=>el.getBoundingClientRect().bottom"),780)
                                 self.assertGreaterEqual(mine_tab.bounding_box()["height"],44)
+                                self.assertEqual(mine_tab.evaluate("el=>getComputedStyle(el).color"),"rgb(40, 102, 78)")
                                 self.assertEqual(page.evaluate("document.documentElement.scrollWidth"),390)
                                 self.assertFalse(page.locator("[data-available]").is_visible())
                                 page.get_by_role("button",name="Ledige kort",exact=True).click()
@@ -163,6 +164,9 @@ class AvailableInitialViewTests(unittest.TestCase):
                                 page.get_by_role("button",name="Min konto",exact=True).click()
                                 page.get_by_role("heading",name="Min konto",exact=True).wait_for()
                                 self.assertTrue(page.locator("[data-auth-logout]").is_visible())
+                                guidance = page.locator(".territory-account-guidance")
+                                self.assertTrue(guidance.is_visible())
+                                self.assertEqual(guidance.evaluate("el=>getComputedStyle(el).backgroundColor"),"rgb(246, 247, 243)")
                                 mine_tab.click()
                             else:
                                 self.assertNotIn("cards.available", page.evaluate("requests"))
@@ -177,7 +181,7 @@ class AvailableInitialViewTests(unittest.TestCase):
                                 loan_id:'00000000-0000-4000-8000-000000000023',
                                 card_revision:1, loan_revision:1, cycle_revision:1,
                                 projection_revision:1, auth_revision:1, generation:1,
-                                issued_date:'2026-12-25'
+                                issued_date:'2026-12-25',visit_count:0,last_completed_date:'2026-12-17'
                             }]}""")
                             refresh.click()
                             card = page.get_by_text("Distrikt T81", exact=True)
@@ -188,6 +192,12 @@ class AvailableInitialViewTests(unittest.TestCase):
                                 self.assertFalse(page.locator("[data-auth-login]").is_visible())
                                 self.assertFalse("cards.detail" in page.evaluate("requests"))
                                 self.assertEqual(visual_card.locator("svg,canvas,img").count(), 0)
+                                for width in (390,1024):
+                                    page.set_viewport_size({"width":width,"height":780})
+                                    self.assertEqual(visual_card.locator(".territory-list-cover").bounding_box()["height"],115)
+                                    self.assertEqual(visual_card.locator(".territory-list-body").evaluate(
+                                        "el=>getComputedStyle(el).padding"),"12px")
+                                page.set_viewport_size({"width":390,"height":780})
                             else:
                                 page.get_by_text("Udleveret: 2026-12-25", exact=True).wait_for()
                             card_map = page.get_by_role("button", name="Vis kort · Distrikt T81")
@@ -212,12 +222,24 @@ class AvailableInitialViewTests(unittest.TestCase):
                                 for width in (320,1024):
                                     page.set_viewport_size({"width":width,"height":780})
                                     self.assertEqual(page.evaluate("document.documentElement.scrollWidth"),width)
+                                    facts = cover.locator("[data-map-facts] .territory-card-facts")
+                                    self.assertEqual(facts.locator("dd").all_text_contents(),
+                                                     ["0","2026-12-17","2026-12-25"])
+                                    self.assertTrue(facts.evaluate("""el => {
+                                        const bounds = [...el.children].map(x => x.getBoundingClientRect());
+                                        return getComputedStyle(el).display === 'grid' &&
+                                            bounds.every(b => b.top === bounds[0].top && Math.abs(b.width - bounds[0].width) < 1) &&
+                                            el.scrollWidth === el.clientWidth;
+                                    }"""))
                                 page.get_by_role("button",name="Stor visning",exact=True).click()
                                 dialog = page.locator("dialog[data-map-dialog][open]")
                                 self.assertTrue(dialog.locator("[data-map-viewport]").is_visible())
                                 page.get_by_role("button",name="Luk stor visning",exact=True).click()
                                 self.assertTrue(cover.locator("[data-map-viewport]").is_visible())
                                 detail_actions = page.get_by_role("region",name="Hvad vil du gøre med kortet?")
+                                controls = detail_actions.locator("[data-map-loan]")
+                                self.assertEqual(controls.evaluate_all("xs=>xs.map(x=>x.dataset.mapLoan)"),["return","retain"])
+                                self.assertLess(controls.nth(0).bounding_box()["y"], controls.nth(1).bounding_box()["y"])
                                 retain_detail = detail_actions.get_by_role("button",name="Meld gennemgået og behold kort")
                                 self.assertGreaterEqual(retain_detail.bounding_box()["height"],44)
                                 retain_detail.click()
@@ -283,7 +305,9 @@ class AvailableInitialViewTests(unittest.TestCase):
                                 available_tab = page.get_by_role("button",name="Ledige kort",exact=True)
                                 available_tab.click()
                                 page.locator("[data-available-load]").click()
-                                page.get_by_role("button",name="Tag kort · Distrikt T81",exact=True).click()
+                                take = page.get_by_role("button",name="Tag kort · Distrikt T81",exact=True)
+                                self.assertEqual(take.evaluate("el=>getComputedStyle(el).backgroundColor"),"rgb(40, 102, 78)")
+                                take.click()
                                 page.get_by_role("button",name="Bekræft udlevering",exact=True).click()
                                 receipt = page.get_by_text("Kortet er gemt i Portal. Desktop synkroniserer særskilt.",exact=True)
                                 receipt.wait_for()

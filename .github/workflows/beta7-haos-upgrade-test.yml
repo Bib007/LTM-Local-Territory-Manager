@@ -1,0 +1,56 @@
+name: Beta 7 synthetic HAOS upgrade (disposable)
+on:
+  push:
+    branches: [test/beta7-haos-upgrade-20261227]
+
+permissions:
+  contents: read
+
+jobs:
+  synthetic-upgrade:
+    if: github.repository == 'Bib007/LTM-Local-Territory-Manager' && github.ref == 'refs/heads/test/beta7-haos-upgrade-20261227'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - name: Upgrade the populated fictional pair on a fresh hosted runner
+        shell: bash
+        env:
+          LTM_CI_JOURNEY: primary
+          LTM_ACTIVE_BETA4_EXPECTED_VERSIONS: 2.0.0-beta.7/0.1.12
+        run: |
+          set -euo pipefail
+          source tests/integration/haos_beta7_sandbox_context.sh
+          beta7_synthetic_upgrade_context
+          baseline=5c3568664b0e42702cfe2740499088c17b1b95d7
+          published=5688ecdf30246b84d232e7d203a4204c69a5a2df
+          git fetch --no-tags --depth=1 origin \
+            27da3ae7e89c2cfdc64ac6f8c4e764ee80eaa620 188bc0d6fe06d0f57c3c76773da1f2433ae828c5 \
+            356e1562ac6d6f42236d19b4a0eb80d26a5e2590 66f3a22101b0360886640bda275f8b873a513076 \
+            "$baseline" "$published"
+          npm --prefix portal install --ignore-scripts --no-audit --no-fund
+          npm --prefix scripts/g41-fictional-marker ci --ignore-scripts --no-audit --no-fund
+          python3 -m pip install --only-binary=:all: -r portal/requirements.txt playwright==1.65.3 greenlet==3.5.6
+          python3 -m playwright install --with-deps chromium
+          bundle="$RUNNER_TEMP/beta7-synthetic-content.mjs"
+          portal/node_modules/.bin/esbuild portal/frontend/content_crypto.mjs --bundle --platform=browser --format=esm --outfile="$bundle"
+          git worktree add --detach "$RUNNER_TEMP/ltm-beta4-source" "$baseline"
+          beta4_bundle="$RUNNER_TEMP/ltm-beta4-published-content.mjs"
+          git show "$published:ltm_portal_fixture_preview/content.mjs" > "$beta4_bundle"
+          export LTM_ACTIVE_BETA4_BASELINE="$RUNNER_TEMP/ltm-beta4-checked-packages"
+          (
+            cd "$RUNNER_TEMP/ltm-beta4-source"
+            python3 scripts/build_normal_haos_beta1.py --expected-revision "$baseline" \
+              --portal-bundle "$beta4_bundle" --expected-bundle-sha256 "$(sha256sum "$beta4_bundle" | cut -d ' ' -f1)" \
+              --output "$LTM_ACTIVE_BETA4_BASELINE"
+          )
+          bash tests/integration/haos_supervisor_portal_update.sh --private-fictional "$bundle" --active-beta4-upgrade

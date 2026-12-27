@@ -207,12 +207,14 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
                                 check_other_account, beta4_before_upgrade=False, revoke_access=None, group_action=None,
                                 reviewed_transfer=None,replacement_context=None,take_reviewed_handoff=None,
                                 review_probe=False,read_closed_history=None,expired_group_mail=False,
-                                exercise_mobile_map=False):
+                                exercise_mobile_map=False,upgraded_card_startup=None):
     """Normal private login, claim, restart and return; exact Desktop receipt is required."""
     from playwright.sync_api import expect
 
     if not all(map(callable, (private_response, issue_card_in_desktop, restart_apps, read_desktop_receipt,review_ib,check_other_account))):
         raise ValueError("The isolated installed app transport and operator are required")
+    if beta4_before_upgrade != callable(upgraded_card_startup):
+        raise ValueError("The active upgrade requires the successor Desktop startup observer")
     if revoke_access is not None and (beta4_before_upgrade or not callable(revoke_access)):
         raise ValueError("Revocation requires the mounted normal Desktop browser")
     if group_action is not None and (revoke_access is None or not callable(group_action)):
@@ -387,6 +389,29 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
             confirm()
             if keys() != credential:
                 raise ValueError("The restarted app did not use the same passkey")
+            if beta4_before_upgrade:
+                phase = "card-upgrade-first-automatic-lists"
+                missing = []
+                try:
+                    expect(page.locator("[data-mine-list]").get_by_role(
+                        "button", name=f"View map · {name}", exact=True)).to_be_visible(timeout=15000)
+                except AssertionError:
+                    missing.append("mine")
+                try:
+                    # Available is hidden on entry. Read the completed status
+                    # without selecting the tab or clicking a refresh/retry.
+                    expect(page.locator("[data-available-status]")).to_have_text(
+                        "No digital territories are available.", timeout=15000)
+                except AssertionError:
+                    missing.append("available")
+                startup = upgraded_card_startup()
+                if missing:
+                    print("Installed upgraded Portal failed first automatic lists: " +
+                          ", ".join(missing) + ".", flush=True)
+                    raise ValueError("Installed upgraded Portal did not load both initial card lists")
+                phase = "card-upgrade-desktop-startup-verification"
+                if startup != "verified":
+                    raise ValueError("Installed upgraded Desktop did not verify both card baselines at startup")
             if exercise_mobile_map and not beta4_before_upgrade:
                 phase = "card-installed-account-tabs"
                 _exercise_installed_account_tabs(page)

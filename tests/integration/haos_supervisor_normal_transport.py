@@ -701,6 +701,15 @@ finally:
 
         return request
 
+    def upgraded_desktop_card_startup(self):
+        """Read only fixed, redacted messages from the verified successor process."""
+        if self.active_upgrade is None or self.expected_revision == _BETA4_REVISION:
+            raise ValueError("No active upgrade to observe")
+        result = self.run("docker", "logs", self.app(DESK), check=False)
+        status = _card_startup_observation(result)
+        print(f"Installed upgraded Desktop card startup: {status}.", flush=True)
+        return status
+
     def restart_pair(self):
         self.checkpoint = 'paired-restart'
         if self.active_upgrade is None:
@@ -714,7 +723,11 @@ finally:
                 raise ValueError("No exact successor revision after the active upgrade")
             self.expected_revision = revision
             self.versions = _VERSIONS
-            if self.versions != {DESK: "2.0.0-beta.6", PORT: "0.1.11"}:
+            from os import environ
+
+            expected = environ.get("LTM_ACTIVE_BETA4_EXPECTED_VERSIONS", "2.0.0-beta.6/0.1.11")
+            if (expected not in ("2.0.0-beta.6/0.1.11", "2.0.0-beta.7/0.1.12")
+                    or expected != f"{self.versions[DESK]}/{self.versions[PORT]}"):
                 raise ValueError("Unexpected successor package versions")
         self._browser_runtime = self._checked_origin()
         if self.paired_credential() != self._verified_account_pair:
@@ -2241,7 +2254,8 @@ def run_installed_journey(transport, context, staff_context, *, foreign_context=
                 expired_group_mail=transfer_context is not None and os.environ.get("LTM_CI_F71_EXPIRED_MAIL")=="1",
                 review_probe=transfer_context is not None and os.environ.get("LTM_CI_F71_REVIEW_PROBE")=="1",
                 read_closed_history=(lambda:operator("read-transfer-history",chosen["publisher"])) if closed_history else None,
-                exercise_mobile_map=os.environ.get("LTM_CI_E67_MOBILE_MAP")=="1")
+                exercise_mobile_map=os.environ.get("LTM_CI_E67_MOBILE_MAP")=="1",
+                upgraded_card_startup=transport.upgraded_desktop_card_startup if transport.active_upgrade else None)
         except RuntimeError:
             if transfer_context is not None:
                 logs=transport.run("docker","logs","--tail","45",transport.app(PORT),timeout=10,check=False)
@@ -2332,6 +2346,19 @@ def _require_catalog_result(result, *, expansion):
                     "paper_without_portal","catalog_both_returned","both_paper_fences"}
     if type(result) is not dict or set(result)!=expected or any(result[key] is not True for key in expected):
         raise RuntimeError("The installed catalog result did not match its selected scenario")
+
+
+def _card_startup_observation(result):
+    if result.returncode:
+        return "unknown"
+    states = {
+        "Begge kortlagres startversion er bekræftet. Kort synkroniseres ikke endnu.".encode(): "verified",
+        "Kortlagrenes startversion kunne ikke bekræftes. Login fortsætter.".encode(): "unverified",
+    }
+    # Match whole lines; never emit the surrounding container logs.
+    outcomes = {states[line] for stream in (result.stdout, result.stderr)
+                for line in (stream or b"").splitlines() if line in states}
+    return next(iter(outcomes)) if len(outcomes) == 1 else "unknown"
 
 
 def _safe_journey_checkpoint(checkpoint):

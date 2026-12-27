@@ -478,6 +478,15 @@ h2 { font-size: 1.2rem; line-height: 1.25; margin-bottom: .65rem; }
   padding: .3rem .68rem; font-size: clamp(1.45rem,6.6vw,1.9rem); line-height: 1.15;
 }
 .haos-portal .territory-detail-cover > :is([data-map-facts],[data-map-status],[data-map-retry]) { margin-inline: .85rem; }
+/* Keep the compact date/fact strip in one row on phones.
+   Only facts already available for this card occupy a column. */
+.haos-portal .territory-detail-cover .territory-card-facts {
+  display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0,1fr);
+  gap: clamp(.25rem,1.5vw,.5rem); margin-block: .35rem .75rem;
+}
+.haos-portal .territory-detail-cover .territory-card-fact {
+  padding-inline: clamp(.25rem,1.6vw,.5rem); overflow-wrap: anywhere;
+}
 .haos-portal .territory-detail-cover > [data-map-retry] { margin-block: .45rem .85rem; }
 .haos-portal .reviewed-portal-cards .territory-detail-cover > [data-map-body] > [data-map-viewport] {
   height: clamp(15rem,45dvh,25.625rem);
@@ -538,3 +547,37 @@ h2 { font-size: 1.2rem; line-height: 1.25; margin-bottom: .65rem; }
 }
 .portal-pairing [data-approve] { background: var(--accent); color: var(--accent-ink); min-height: 48px; }
 .portal-pairing [data-approve]:disabled { opacity: .6; }
+
+/* Signed-in card layout: apply presentation only, preserving data and controls. */
+.haos-portal #portal-login.reviewed-portal-cards[data-auth-state="confirmed"] {
+  --publisher-green: #28664e;
+  --publisher-muted: #60716c;
+  --publisher-line: #d8e0da;
+  --publisher-soft: #f6f7f3;
+  --line: var(--publisher-line);
+  --muted: var(--publisher-muted);
+  color: #18342f;
+}
+.haos-portal .reviewed-portal-cards .territory-list-cover {
+  aspect-ratio: auto;
+  height: 115px;
+  min-height: 0;
+}
+.haos-portal .reviewed-portal-cards .territory-list-body { padding: 12px; }
+.haos-portal #portal-login.reviewed-portal-cards :is(
+  [data-claim-index], [data-map-loan="return"]
+) { color: white; border-color: var(--publisher-green); background: var(--publisher-green); }
+.haos-portal #portal-login.reviewed-portal-cards :is(
+  [data-claim-index], [data-map-loan="return"]
+):hover { filter: brightness(.94); }
+.haos-portal .reviewed-portal-cards .territory-detail-actions .territory-loan-choices {
+  grid-template-columns: minmax(0,1fr);
+}
+.haos-portal .reviewed-portal-cards .territory-account-guidance {
+  background: var(--publisher-soft);
+  border: 0;
+}
+.haos-portal #portal-login.reviewed-portal-cards [data-portal-account] [data-auth-logout] { width: 100%; }
+.haos-portal #portal-login.reviewed-portal-cards .haos-territory-nav button[aria-current="page"] {
+  background: none; color: var(--publisher-green); font-weight: 800;
+}

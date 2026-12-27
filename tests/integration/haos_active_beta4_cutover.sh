@@ -3,10 +3,18 @@
 # its browser confirms an active fictional loan, and with exact package inputs.
 active_beta4_cutover() (
   set -euo pipefail
-  [[ $# == 5 && ${name:-} =~ ^ltm-supervisor-[0-9]+-[0-9]+$  ]] || return 1
+  [[ $# == 7 && ${name:-} =~ ^ltm-supervisor-[0-9]+-[0-9]+$  ]] || return 1
   [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted &&
-     ${GITHUB_EVENT_NAME:-} == pull_request ]] || return 1
+     ( ${GITHUB_EVENT_NAME:-} == pull_request || ${GITHUB_EVENT_NAME:-} == push ) ]] || return 1
+  if [[ ${GITHUB_EVENT_NAME:-} == push ]]; then
+    beta7_synthetic_upgrade_context || return 1
+  fi
   local newer_desktop=$1 newer_portal=$2 desktop_container=$3 portal_container=$4 copy_helper=$5
+  local desktop_version=$6 portal_version=$7
+  case "$desktop_version/$portal_version" in
+    2.0.0-beta.6/0.1.11|2.0.0-beta.7/0.1.12) ;;
+    *) return 1 ;;
+  esac
   local desk=local_distrikt_beta port=local_ltm_portal_fixture_preview
   local app slug wanted desk_mount port_mount desk_inode port_inode cold
   [[ $desktop_container =~ ^(addon|app)_local_distrikt_beta$ &&
@@ -50,18 +58,18 @@ active_beta4_cutover() (
   cold=$(docker exec "$name" mktemp -d /mnt/supervisor/ltm-beta4-active.XXXXXXXX) || return 1
   [[ $cold =~ ^/mnt/supervisor/ltm-beta4-active[.][a-zA-Z0-9]{8}$ ]] || return 1
   docker exec -i "$name" bash -s -- "$desk_mount" "$port_mount" "$cold/checked" < "$copy_helper" || return 1
-  slug=distrikt; app=$desk; wanted=2.0.0-beta.6
+  slug=distrikt; app=$desk; wanted=$desktop_version
   replace_store_source "$newer_desktop" config.yaml || return 1
   wait_for 45 update_visible 2.0.0-beta.4 || return 1
-  slug=ltm_portal_fixture_preview; app=$port; wanted=0.1.11
+  slug=ltm_portal_fixture_preview; app=$port; wanted=$portal_version
   replace_store_source "$newer_portal" config.json || return 1
   wait_for 45 update_visible 0.1.9 || return 1
   ha apps update "$port" || return 1
   ha apps update "$desk" || return 1
   ha apps start "$port" || return 1
   ha apps start "$desk" || return 1
-  wait_for 45 running_at "$port" 0.1.11 || return 1
-  wait_for 45 running_at "$desk" 2.0.0-beta.6 || return 1
+  wait_for 45 running_at "$port" "$portal_version" || return 1
+  wait_for 45 running_at "$desk" "$desktop_version" || return 1
   [[ $(app_mount "$(running_container "$desk")" /data) == "$desk_mount" &&
      $(app_mount "$(running_container "$port")" /config) == "$port_mount" &&
      $(docker exec "$name" stat -c '%d:%i' "$desk_mount/ltm-deployment") == "$desk_inode" &&

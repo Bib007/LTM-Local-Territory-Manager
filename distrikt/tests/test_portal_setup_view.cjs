@@ -64,7 +64,7 @@ vm.runInNewContext(app.slice(app.indexOf('async function testPortalConnection(')
     release({ok:true,result:{transport:'verified'}});
     await request;
     assert.equal(button.disabled,false);
-    assert.match(output.textContent,/Online ved seneste test.*Testen ændrer ikke synkroniseringen/);
+    assert.match(output.textContent,/Portal svarede Desktop sikkert.*Testen ændrer ikke synkroniseringen/);
     assert.equal(calls,1);
     const timer=[...scheduled.values()][0];
     assert.ok(timer.delay>0&&timer.delay<=300000);
@@ -100,7 +100,7 @@ vm.runInNewContext(app.slice(app.indexOf('async function testPortalConnection(')
     await stale;
     assert.match(output.textContent,/Tester Portalforbindelsen/);
 })().catch(error => { console.error(error); process.exitCode = 1; });
-for(const [last_probe,copy] of [['verified','Online ved seneste test. Forbindelsen er bekræftet.'],
+for(const [last_probe,copy] of [['verified','Seneste test: Portal svarede Desktop sikkert.'],
     ['unverified','Forbindelsen kunne ikke bekræftes ved seneste test.'],
     ['unreachable','Midlertidigt offline ved seneste test. Portal svarede ikke.'],
     ['fixture_quarantined','Seneste test nåede Portal. Synkronisering er stadig slået fra.']]){
@@ -138,11 +138,21 @@ scope.portalPublisherPreview=()=>'<form id="portalPublisherPreviewForm"></form>'
 scope.portalFixtureProposalInbox=()=>''; // Normal admin work does not depend on fixture state.
 vm.runInNewContext(adminRenderer,scope);
 scope.state={settings:{portal_setup:{state:'setup',origin:'https://example.test',can_test_connection:true,can_preview_publisher:true}}};
+const administrativeState=scope.state.settings.portal_setup;
+scope.state.settings.portal_setup={...administrativeState,state:'disabled',can_manage_origin:true,can_manage_invite_mail:true};
+assert.match(scope.portalAdminPage(), /data-portal-admin-page[\s\S]*portalEnableForm/);
+assert.doesNotMatch(scope.portalAdminPage(), /portalAddressForm|portalDisableForm|data-portal-origin-policy|data-portal-mail-setting|portalPublisherPreviewForm/);
+const settingsShortcut=show(scope.state.settings,{location:'settings'});
+assert.match(settingsShortcut,/data-navigation="2:3"/);
+assert.doesNotMatch(settingsShortcut,/portalEnableForm/);
+scope.state.settings.portal_setup=administrativeState;
 const admin=scope.portalAdminPage();
 assert.match(admin, /Forbind Desktop og Portal/);
 assert.match(admin, /Invitationer og adgang/);
 assert.match(admin, /portalAddressForm/);
-assert.match(admin, /data-portal-connection-test/);
+assert.match(admin, /data-portal-connection-test aria-describedby="portalConnectionTestScope"/);
+assert.match(admin, /Test forbindelsen mellem Desktop og Portal/);
+assert.match(admin, /Den tjekker ikke invitationer, login eller om Portal kan hente Mine distrikter, Ledige kort eller Min gruppe/);
 assert.doesNotMatch(admin,/data-use-provisioned-portal-origin/);
 scope.state.settings.portal_setup.provisioned_origin='https://betaportal.localterritorymanager.com';
 assert.match(scope.portalAdminPage(),/data-use-provisioned-portal-origin/);
@@ -182,8 +192,11 @@ assert.match(scope.portalAdminPage(),/portalFirstPairingForm/);
 assert.match(scope.portalAdminPage(),/portal_pin_confirmed" type="checkbox" required/);
 
 assert.doesNotMatch(scope.portalAdminPage(),/data-first-pairing-reviewed/);
+assert.match(scope.portalAdminPage(), /<ol aria-label="Trin for første parring">\s*<li data-first-pairing-step="review" aria-current="step">.*<\/li>\s*<li data-first-pairing-step="portal">.*godkend parringen dér\.<\/li>\s*<li>.*genstarte Desktop/);
 scope.state.settings.portal_setup.first_pairing_reviewed=true;
 assert.match(scope.portalAdminPage(),/data-first-pairing-reviewed[^>]*>.*Appsene er ikke parret endnu/);
+assert.match(scope.portalAdminPage(), /data-first-pairing-step="portal" aria-current="step"/);
+assert.doesNotMatch(scope.portalAdminPage(), /data-first-pairing-step="review" aria-current/);
 assert.doesNotMatch(show(scope.state.settings),/data-desktop-pairing-identity|data-first-pairing-reviewed/);
 for (const state of ['paired','failed']) {
     scope.state.haos_pairing_state=state;

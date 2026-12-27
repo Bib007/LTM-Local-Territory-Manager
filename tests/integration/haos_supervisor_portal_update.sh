@@ -3,9 +3,15 @@
 # This is not Home Assistant OS hardware, the remote Store, or the user's HA.
 set -euo pipefail
 umask 077
+source tests/integration/haos_beta7_sandbox_context.sh
 [[ ( $# == 2 || ( $# == 3 && ( $3 == --fresh-profile || $3 == --paired-full || $3 == --candidate-startup ||  $3 == --candidate-pair || $3 == --paired-targeted || $3 == --paired-owned-login || $3 == --paired-owned-cards || $3 == --existing-desktop || $3 == --existing-portal || $3 == --normal-journey || $3 == --shared-group-journey || $3 == --catalog-journey || $3 == --active-beta4-upgrade ) ) ) &&
    $1 == --private-fictional && ${GITHUB_ACTIONS:-} == true &&
-   ${RUNNER_ENVIRONMENT:-} == github-hosted && ${GITHUB_EVENT_NAME:-} == pull_request ]] || exit 64
+   ${RUNNER_ENVIRONMENT:-} == github-hosted ]] || exit 64
+sandbox_upgrade=
+if [[ ${GITHUB_EVENT_NAME:-} != pull_request ]]; then
+  [[ ${3:-} == --active-beta4-upgrade ]] && beta7_synthetic_upgrade_context || exit 64
+  sandbox_upgrade=1
+fi
 bundle=$2
 fresh_profile=${3:-}
 targeted_profile=
@@ -30,7 +36,7 @@ if [[ $fresh_profile == --paired-targeted ]]; then
   targeted_profile=--targeted-first-card
   fresh_profile=--paired-full
 elif [[ $fresh_profile == --candidate-startup || $fresh_profile == --candidate-pair || $fresh_profile == --paired-owned-login || $fresh_profile == --paired-owned-cards || $fresh_profile == --existing-desktop || $fresh_profile == --existing-portal || $fresh_profile == --normal-journey || $fresh_profile == --shared-group-journey || $fresh_profile == --catalog-journey || $fresh_profile == --active-beta4-upgrade ]]; then
-  [[ ${GITHUB_HEAD_REF:-} == feature/ltm2-haos-congregation-beta ]] || exit 64
+  [[ ${GITHUB_HEAD_REF:-} == feature/ltm2-haos-congregation-beta || -n $sandbox_upgrade ]] || exit 64
   subject=$(git log -1 --format=%s)
   [[ $subject == "[supervisor-ci] ${fresh_profile#--} "* ||
      ( $fresh_profile == --shared-group-journey && ${LTM_CI_JOURNEY:-} == shared-receipt &&
@@ -159,10 +165,17 @@ if [[ -n $normal ]]; then
     --expected-bundle-sha256 "$(sha256sum "$bundle" | cut -d' ' -f1)" --output "$temp/normal-packages"
   normal_stage="$temp/normal-packages"
   if [[ -n $active_upgrade ]]; then
-    [[ $normal_desktop_version == 2.0.0-beta.6 && $normal_portal_version == 0.1.11 ]]
+    successor_versions=${LTM_ACTIVE_BETA4_EXPECTED_VERSIONS:-2.0.0-beta.6/0.1.11}
+    case "$successor_versions" in
+      2.0.0-beta.6/0.1.11|2.0.0-beta.7/0.1.12) ;;
+      *) exit 64 ;;
+    esac
+    successor_desktop_version=${successor_versions%/*}
+    successor_portal_version=${successor_versions#*/}
+    [[ $normal_desktop_version == "$successor_desktop_version" && $normal_portal_version == "$successor_portal_version" ]]
     mkdir "$temp/successor-portal" "$temp/successor-desktop"
-    (umask 022; tar -xzf "$normal_stage/LTM-Portal-0.1.11-HAOS.tar.gz" -C "$temp/successor-portal")
-    (umask 022; tar -xzf "$normal_stage/LTM-Desktop-2.0.0-beta.6-HAOS.tar.gz" -C "$temp/successor-desktop")
+    (umask 022; tar -xzf "$normal_stage/LTM-Portal-$successor_portal_version-HAOS.tar.gz" -C "$temp/successor-portal")
+    (umask 022; tar -xzf "$normal_stage/LTM-Desktop-$successor_desktop_version-HAOS.tar.gz" -C "$temp/successor-desktop")
     normal_stage="${LTM_ACTIVE_BETA4_BASELINE:?}"
     normal_desktop_version=2.0.0-beta.4
     normal_portal_version=0.1.9
@@ -1139,7 +1152,7 @@ with urlopen("http://127.0.0.1:8099/health",timeout=2) as reply:
         fi
       done
       [[ -n $desktop_before_app ]]
-      LTM_ACTIVE_BETA4_SUCCESSOR="$revision" PYTHONPATH=.:distrikt/app \
+      LTM_ACTIVE_BETA4_EXPECTED_VERSIONS="$successor_versions" LTM_ACTIVE_BETA4_SUCCESSOR="$revision" PYTHONPATH=.:distrikt/app \
         python3 tests/integration/haos_supervisor_normal_transport.py \
           "$name" "$first_revision" "$temp/normal-witness" "$backup_sha" "$fresh_profile" &
       passkey_browser=$!
@@ -1151,7 +1164,7 @@ with urlopen("http://127.0.0.1:8099/health",timeout=2) as reply:
       [[ $(cat "$temp/normal-witness/active-beta4-request") == active-fictional-loan ]]
       active_beta4_cutover "$temp/successor-desktop/distrikt" \
         "$temp/successor-portal/ltm_portal_fixture_preview" "$desktop_before_app" "$portal_before" \
-        tests/integration/haos_active_beta4_copy.sh
+        tests/integration/haos_active_beta4_copy.sh "$successor_desktop_version" "$successor_portal_version"
       printf '%s\n' "$revision" > "$temp/normal-witness/upgrade-verified.tmp"
       mv -T -- "$temp/normal-witness/upgrade-verified.tmp" "$temp/normal-witness/active-beta4-complete"
       wait "$passkey_browser"
