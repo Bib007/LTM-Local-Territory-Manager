@@ -207,7 +207,7 @@ class AvailableInitialViewTests(unittest.TestCase):
                                 sheet.wait_for()
                                 self.assertTrue(cover.locator("[data-map-viewport]").is_visible())
                                 self.assertTrue(cover.locator(".territory-map-openers [data-map-google]").is_visible())
-                                self.assertTrue(sheet.get_by_role("heading",name="Distriktsformular · S-12").is_visible())
+                                self.assertTrue(sheet.get_by_role("heading",name="S-12-forside",exact=True).is_visible())
                                 self.assertNotIn("cards.s12",page.evaluate("requests"))
                                 for width in (320,1024):
                                     page.set_viewport_size({"width":width,"height":780})
