@@ -167,6 +167,143 @@ def portal_setup_fingerprint():
 
 
 DESKTOP_PAIR_DRAFT = "portal_setup_staged_pair"
+_DESKTOP_WITNESS_DRAFT = "first-pairing-witness.json"
+_WITNESS_TOKEN_FIELDS = frozenset({
+    "version_token", "version_setup_key", "card_version_token", "directory_version_token",
+})
+
+
+def _witness_values(value):
+    require(type(value) is dict and value.keys() == _WITNESS_TOKEN_FIELDS)
+    require(all(type(token) is str and _TOKEN.fullmatch(token) for token in value.values())
+            and len(set(value.values())) == len(_WITNESS_TOKEN_FIELDS))
+    return dict(value)
+
+
+def _can_stage_witness(options):
+    return (options.get("congregation_peer_transport") is True
+            and not options.get("peer_fingerprint")
+            and options.get("version_origin", "") in ("", "https://" + _version_host())
+            and not any(options.get(key) for key in _WITNESS_TOKEN_FIELDS))
+
+
+def can_stage_desktop_witness(options):
+    return not isolated_owned_login_image() and _can_stage_witness(options)
+
+
+def desktop_witness_ready(options):
+    try:
+        return load_desktop_witness(options) is not options
+    except (OSError, ValueError):
+        return False
+
+
+def stage_desktop_witness(options, request):
+    """Stage reviewed first-pairing inputs outside the editable Desktop profile.
+
+    Only the local authenticated administrator adapter may call this boundary.
+    No token appears in its result, and staging never contacts a service.
+    Existing Supervisor setup, including a partially existing one, takes precedence.
+    """
+    from .storage import _slot_lock
+
+    require(not isolated_owned_login_image() and _can_stage_witness(options))
+    require(type(request) is dict and request.keys() == _WITNESS_TOKEN_FIELDS | {"confirmed"}
+            and request["confirmed"] is True)
+    tokens = _witness_values({key: request[key] for key in _WITNESS_TOKEN_FIELDS})
+    _safe_ancestors(DESKTOP)
+    _private(DESKTOP, directory=True)
+    with _slot_lock(DESKTOP):
+        own = desktop_setup_fingerprint()
+        require(type(own) is str and pin(own) == own)
+        expiry = int(time.time()) + 3600
+        data = {"desktop_pin":own,"version_origin":"https://" + _version_host(),
+                "expires_at":expiry,"tokens":tokens}
+        _save(DESKTOP / _DESKTOP_WITNESS_DRAFT,
+              json.dumps(data,sort_keys=True,separators=(",",":")).encode("ascii"))
+    return {"state":"staged"}
+
+
+def load_desktop_witness(options):
+    """Merge staged inputs only into the same, unpaired Desktop bootstrap."""
+    from .haos_invite_mail import _open_private
+    from .storage import _slot_lock
+
+    if isolated_owned_login_image() or not _can_stage_witness(options):
+        return options
+    target = DESKTOP / _DESKTOP_WITNESS_DRAFT
+    if not os.path.lexists(target):
+        return options
+    _safe_ancestors(DESKTOP)
+    _private(DESKTOP, directory=True)
+    with _slot_lock(DESKTOP):
+        own = desktop_setup_fingerprint()
+        if own is None:
+            return options
+        with os.fdopen(_open_private(target),"rb") as stream:
+            raw = stream.read(1025)
+        require(0 < len(raw) <= 1024)
+        value = json.loads(raw)
+        require(type(value) is dict and value.keys() == {"desktop_pin", "version_origin", "expires_at", "tokens"})
+        now = int(time.time())
+        if (value["desktop_pin"] != own or value["version_origin"] != "https://" + _version_host()
+                or type(value["expires_at"]) is not int or not now < value["expires_at"] <= now + 3600):
+            return options
+        return dict(options, version_origin=value["version_origin"], **_witness_values(value["tokens"]))
+
+
+def _remove_desktop_witness_draft():
+    """Remove only the private staging file; caller holds the role lock."""
+    from .haos_invite_mail import _open_private
+
+    target = DESKTOP / _DESKTOP_WITNESS_DRAFT
+    try:
+        fd = _open_private(target)
+    except FileNotFoundError:
+        return
+    try:
+        info = os.fstat(fd)
+        selected = target.lstat()
+        require((info.st_dev, info.st_ino) == (selected.st_dev, selected.st_ino)
+                and stat.S_IMODE(info.st_mode) == 0o600)
+        target.unlink()
+    finally:
+        os.close(fd)
+    fd = os.open(DESKTOP, os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def discard_desktop_witness(options, request):
+    """Allow a new review after expiry without ever returning a credential."""
+    from .storage import _slot_lock
+
+    require(not isolated_owned_login_image() and _can_stage_witness(options)
+            and type(request) is dict and request.keys() == {"confirmed"}
+            and request["confirmed"] is True)
+    _safe_ancestors(DESKTOP)
+    _private(DESKTOP, directory=True)
+    with _slot_lock(DESKTOP):
+        require(desktop_setup_fingerprint() is not None)
+        _remove_desktop_witness_draft()
+    return {"state":"not_staged"}
+
+
+def retire_desktop_witness(options):
+    """On successful paired startup, retire the first-pairing-only input."""
+    from .storage import _slot_lock
+
+    if (isolated_owned_login_image() or not _can_stage_witness(options)
+            or not os.path.lexists(DESKTOP / _DESKTOP_WITNESS_DRAFT)):
+        return
+    _safe_ancestors(DESKTOP)
+    _private(DESKTOP, directory=True)
+    with _slot_lock(DESKTOP):
+        current = HAOSDeployment.load(DESKTOP, role="desktop")
+        require(current is not None and current.data_version_origin == "https://" + _version_host())
+        _remove_desktop_witness_draft()
 
 
 def can_stage_desktop_pairing(options):
@@ -212,6 +349,13 @@ def load_desktop_pairing_draft(options, config):
     except (ValueError, PermissionError):
         return options
     return dict(options, peer_fingerprint=current["portal_pin"], version_origin=current["version_origin"])
+
+
+def desktop_startup_pairing_options(options, config):
+    """Use private reviewed inputs only on an opted-in normal Desktop start."""
+    if config.get("portal_opt_in") is not True:
+        return options
+    return load_desktop_pairing_draft(load_desktop_witness(options), config)
 
 
 def _send(sock, data):

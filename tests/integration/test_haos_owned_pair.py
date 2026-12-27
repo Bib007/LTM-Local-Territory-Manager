@@ -74,6 +74,101 @@ class HAOSOwnedPairTests(fixture.PairingTests):
                 public.return_value = identity
                 self.assertIs(haos_pair_setup.load_desktop_pairing_draft(switches, config), switches)
 
+    def test_desktop_witness_stage_is_private_bound_expiring_and_legacy_safe(self):
+        own = "ab" * 32
+        switches = {"congregation_peer_transport":True}
+        values = {key:letter*43 for key,letter in zip(sorted(haos_pair_setup._WITNESS_TOKEN_FIELDS),"abcd")}
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            with patch.object(haos_pair_setup,"DESKTOP",root), patch.object(
+                    haos_pair_setup,"desktop_setup_fingerprint",return_value=own) as identity, patch.object(
+                    haos_pair_setup,"isolated_owned_login_image",return_value=False), patch.object(
+                    haos_pair_setup,"_version_host",return_value="fixture.invalid"), patch.object(
+                    haos_pair_setup.time,"time",return_value=1000) as clock:
+                self.assertIs(haos_pair_setup.load_desktop_witness(switches),switches)
+                for request in (dict(values,confirmed=False), dict(values,confirmed=True,host="elsewhere"),
+                                dict.fromkeys(values,"x"*43) | {"confirmed":True}):
+                    with self.assertRaises(PermissionError):
+                        haos_pair_setup.stage_desktop_witness(switches,request)
+                reviewed = dict(values,confirmed=True)
+                self.assertEqual(haos_pair_setup.stage_desktop_witness(switches,reviewed),{"state":"staged"})
+                draft = root / haos_pair_setup._DESKTOP_WITNESS_DRAFT
+                self.assertEqual(draft.stat().st_mode & 0o777, 0o600)
+                self.assertEqual(haos_pair_setup.load_desktop_witness(switches),
+                                 dict(switches,version_origin="https://fixture.invalid",**values))
+                peer = "ef"*32
+                combined = dict(switches,version_origin="https://fixture.invalid",**values)
+                cfg = {"portal_opt_in": True, haos_pair_setup.DESKTOP_PAIR_DRAFT:
+                       haos_pair_setup.desktop_pairing_draft(combined,{"portal_pin":peer,"confirmed":True})}
+                self.assertEqual(haos_pair_setup.desktop_startup_pairing_options(switches,cfg),
+                                 dict(combined,peer_fingerprint=peer))
+                self.assertIs(haos_pair_setup.desktop_startup_pairing_options(
+                    switches,dict(cfg,portal_opt_in=False)),switches)
+                self.assertEqual(haos_pair_setup.desktop_startup_pairing_options(
+                    switches,{"portal_opt_in":True}),combined)
+                for override in (dict(version_token="e"*43), dict(peer_fingerprint="ef"*32),
+                                 dict(version_origin="https://elsewhere.invalid")):
+                    configured = dict(switches,**override)
+                    self.assertIs(haos_pair_setup.load_desktop_witness(configured),configured)
+                    with self.assertRaises(PermissionError):
+                        haos_pair_setup.stage_desktop_witness(configured,reviewed)
+                with self.assertRaises(FileExistsError):
+                    haos_pair_setup.stage_desktop_witness(switches,reviewed)
+                identity.return_value=None
+                self.assertIs(haos_pair_setup.load_desktop_witness(switches),switches)
+                identity.return_value="cd"*32
+                self.assertIs(haos_pair_setup.load_desktop_witness(switches),switches)
+                identity.return_value=own
+                clock.return_value=4600
+                self.assertIs(haos_pair_setup.load_desktop_witness(switches),switches)
+                clock.return_value=1000
+                draft.chmod(0o644)
+                with self.assertRaises(PermissionError):
+                    haos_pair_setup.load_desktop_witness(switches)
+
+    def test_desktop_witness_explicit_reset_and_paired_retirement_only_remove_stage(self):
+        switches = {"congregation_peer_transport": True}
+        values = {key:letter*43 for key,letter in zip(sorted(haos_pair_setup._WITNESS_TOKEN_FIELDS),"abcd")}
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            with patch.object(haos_pair_setup,"DESKTOP",root), patch.object(
+                    haos_pair_setup,"desktop_setup_fingerprint",return_value="ab"*32) as identity, patch.object(
+                    haos_pair_setup,"isolated_owned_login_image",return_value=False), patch.object(
+                    haos_pair_setup,"_version_host",return_value="fixture.invalid"), patch.object(
+                    haos_pair_setup.time,"time",return_value=1000) as clock, patch.object(
+                    haos_pair_setup.HAOSDeployment,"load",return_value=None) as deployment:
+                current_marker = root / "existing-runtime-marker"
+                current_marker.write_text("unchanged", encoding="ascii")
+                stage = root / haos_pair_setup._DESKTOP_WITNESS_DRAFT
+                haos_pair_setup.stage_desktop_witness(switches,dict(values,confirmed=True))
+                clock.return_value=4600
+                self.assertIs(haos_pair_setup.load_desktop_witness(switches),switches)
+                with self.assertRaises(PermissionError):
+                    haos_pair_setup.discard_desktop_witness(switches,{"confirmed":False})
+                with self.assertRaises(PermissionError):
+                    haos_pair_setup.retire_desktop_witness(switches)
+                self.assertTrue(stage.is_file())
+                stage.chmod(0o644)
+                with self.assertRaises(PermissionError):
+                    haos_pair_setup.discard_desktop_witness(switches,{"confirmed":True})
+                stage.chmod(0o600)
+                self.assertEqual(haos_pair_setup.discard_desktop_witness(switches,{"confirmed":True}),
+                                 {"state":"not_staged"})
+                self.assertFalse(stage.exists())
+                haos_pair_setup.stage_desktop_witness(switches,dict(values,confirmed=True))
+                identity.return_value=None
+                with self.assertRaises(PermissionError):
+                    haos_pair_setup.discard_desktop_witness(switches,{"confirmed":True})
+                from types import SimpleNamespace
+                deployment.return_value=SimpleNamespace(data_version_origin="https://other.invalid")
+                with self.assertRaises(PermissionError):
+                    haos_pair_setup.retire_desktop_witness(switches)
+                deployment.return_value=SimpleNamespace(data_version_origin="https://fixture.invalid")
+                haos_pair_setup.retire_desktop_witness(switches)
+                haos_pair_setup.retire_desktop_witness(switches)
+                self.assertFalse(stage.exists())
+                self.assertEqual(current_marker.read_text(encoding="ascii"),"unchanged")
+
     def test_initial_pairing_review_persists_only_public_setup_for_the_same_local_store(self):
         from contextlib import closing
         from distrikt.app.store import Store

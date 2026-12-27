@@ -338,16 +338,29 @@ with os.fdopen(os.open(root/name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,
         if catalog:
             desktop["fictional_catalog_followup"] = True
             portal["fictional_catalog_followup"] = True
+        local_witness_setup = first_pairing and os.environ.get("LTM_CI_F31_DESKTOP_WITNESS") == "1"
+        desktop_startup = None
         if first_pairing:
             del desktop["peer_fingerprint"]
             from secrets import token_urlsafe
             administrator = "Test!" + token_urlsafe(24) + "7"
             self.checkpoint = "f31-desktop-without-peer-pin"
-            self.options(DESK, dict(desktop, version_setup_key=account_tokens["provisioner"]))
+            desktop_startup = dict(desktop, version_setup_key=account_tokens["provisioner"])
+            witness = {}
+            if local_witness_setup:
+                fields = {"version_token", "version_setup_key", "card_version_token", "directory_version_token"}
+                witness = {"witness": {key: desktop_startup[key] for key in fields}}
+                desktop_startup = {key:value for key,value in desktop_startup.items()
+                                   if key not in fields | {"version_origin"}}
+                desktop = dict(desktop_startup)
+            self.options(DESK, desktop_startup)
             self.restart(DESK)
             self.await_result(DESK, _DESKTOP_HTTP_READY, self.versions[DESK], seconds=45)
-            baseline = self.f31_stage("prepare", administrator, desktop_pin=pins[DESK], portal_pin=pins[PORT])
+            baseline = self.f31_stage("prepare", administrator, desktop_pin=pins[DESK],
+                                      portal_pin=pins[PORT], **witness)
             print("F31 installed Desktop saved the reviewed public Portal identity without pairing.", flush=True)
+            if local_witness_setup:
+                print("Desktop privately staged and cleared fictional witness inputs without showing their values.", flush=True)
         self.options(PORT,portal)
         if os.environ.get("LTM_CI_ORIGIN_ADOPTION")=="1":
             # Pair setup stores these role-specific inputs under the installed
@@ -365,7 +378,8 @@ with os.fdopen(os.open(root/name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,
         self.restart(PORT)
         self.checkpoint = 'portal-pairing-listener'
         self.await_result(PORT,SETUP_READY,seconds=25)
-        self.options(DESK,dict(desktop,version_setup_key=account_tokens["provisioner"]))
+        if not local_witness_setup:
+            self.options(DESK,desktop_startup or dict(desktop,version_setup_key=account_tokens["provisioner"]))
         self.restart(DESK)
         self.checkpoint = 'normal-account-pair'
         initial = self.paired_credential()
@@ -386,6 +400,19 @@ with os.fdopen(os.open(root/name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,
         if first_pairing:
             self.checkpoint = "f31-check-first-pair"
             self.f31_stage("paired", administrator, baseline=baseline)
+            if local_witness_setup:
+                self.checkpoint = "f31-check-private-witness-stage-retired"
+                code = ("import os,sys; from pathlib import Path; "
+                        "sys.exit(int(os.path.lexists(Path(sys.argv[1])/'first-pairing-witness.json')))")
+                self.command(DESK, "python3", "-c", code, ROOTS[DESK])
+                self.checkpoint = "f31-supervisor-witness-keys-absent"
+                self.run("docker","exec","--user","0:0",self.app(DESK),"python3","-c",
+                         "import json,sys; from pathlib import Path;"
+                         "options=json.loads(Path('/data/options.json').read_bytes());"
+                         "assert not set(sys.argv[1:])&options.keys()",
+                         "version_origin","version_token","version_setup_key","card_version_token",
+                         "directory_version_token","peer_fingerprint")
+                print("Desktop paired without Supervisor witness credentials and retired its temporary inputs.", flush=True)
             self.restart(PORT)
             self.await_result(PORT, _PORTAL_PEER_HEALTH, seconds=40)
             self.restart(DESK)
@@ -688,7 +715,9 @@ def login():
            .get("ok") is True,"f31-profile-login")
 
 if action=="prepare":
-    expect(set(packet)=={"action","administrator","desktop_pin","portal_pin"},"f31-prepare-input")
+    private_setup = "witness" in packet
+    expect(set(packet)=={"action","administrator","desktop_pin","portal_pin"} |
+           ({"witness"} if private_setup else set()),"f31-prepare-input")
     expect(call("/api/login",{"password":"ci-fictional-beta10-only"}).get("ok") is True,"f31-bootstrap-login")
     csrf=csrf_token()
     expect(call("/api/profiles/activate",{"confirmation":"AKTIVÉR PROFILER","name":"TEST HAOS Admin",
@@ -702,8 +731,31 @@ if action=="prepare":
     change("portal.setup.address",{"origin":"https://betaportal.localterritorymanager.com"})
     state=call("/api/state")
     setup=state["settings"]["portal_setup"]
-    expect(state["haos_pairing_state"]=="setup" and setup["desktop_setup_fingerprint"]==packet["desktop_pin"]
-           and setup.get("can_stage_first_pairing") is True,"f31-initial-setup-and-own-identity")
+    expect(state["haos_pairing_state"]=="setup" and setup["desktop_setup_fingerprint"]==packet["desktop_pin"],
+           "f31-initial-setup-and-own-identity")
+    if private_setup:
+        expect(setup.get("can_stage_first_pairing_witness") is True
+               and setup.get("first_pairing_witness_ready") is False
+               and "can_stage_first_pairing" not in setup,"f31-witness-absent")
+        route = "/api/portal/first-pairing"
+        witness = packet["witness"]
+        expect(type(witness) is dict and set(witness)=={"version_token","version_setup_key",
+               "card_version_token","directory_version_token"}
+               and all(re.fullmatch(r"[a-zA-Z0-9_-]{43}",value) for value in witness.values()),
+               "f31-witness-fixture")
+        payload = dict(witness,action="stage_witness",confirmed=True)
+        expect(call(route,payload)=={"state":"staged"},"f31-witness-stage")
+        after = call("/api/state")
+        expect(after["haos_pairing_state"]=="setup"
+               and after["settings"]["portal_setup"].get("first_pairing_witness_ready") is True
+               and all(value not in json.dumps(after) for value in witness.values()),"f31-witness-not-exposed")
+        expect(call(route,{"action":"discard_witness","confirmed":True})=={"state":"not_staged"},
+               "f31-witness-clear")
+        expect(call("/api/state")["settings"]["portal_setup"].get("first_pairing_witness_ready") is False,
+               "f31-witness-reset-not-ready")
+        expect(call(route,payload)=={"state":"staged"},"f31-witness-stage-after-clear")
+        setup = call("/api/state")["settings"]["portal_setup"]
+    expect(setup.get("can_stage_first_pairing") is True,"f31-peer-review-enabled")
     expect(call("/api/portal/first-pairing",{"portal_pin":packet["portal_pin"],"confirmed":True})
            =={"state":"staged"},"f31-explicit-review")
     saved=call("/api/state")

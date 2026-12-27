@@ -76,6 +76,8 @@ class Server(ThreadingHTTPServer):
         self.haos_pairing_fingerprint=None
         self.haos_stage_first_pairing=None
         self.haos_first_pairing_reviewed=None
+        self.haos_first_pairing_witness=None
+        self.haos_first_pairing_witness_ready=None
         self.haos_transport_at_startup=None
         self.haos_data_version_at_startup=None
         self.haos_invitation_at_startup=None
@@ -196,7 +198,13 @@ class Server(ThreadingHTTPServer):
                         fingerprint = self.haos_pairing_fingerprint()
                         if fingerprint is not None:
                             setup['desktop_setup_fingerprint'] = fingerprint
-                            if callable(self.haos_stage_first_pairing):
+                            witness_ready = False
+                            if callable(self.haos_first_pairing_witness) and callable(self.haos_first_pairing_witness_ready):
+                                witness_ready = self.haos_first_pairing_witness_ready() is True
+                                setup['can_stage_first_pairing_witness'] = True
+                                setup['first_pairing_witness_ready'] = witness_ready
+                            if callable(self.haos_stage_first_pairing) and (
+                                    not callable(self.haos_first_pairing_witness) or witness_ready):
                                 setup['can_stage_first_pairing'] = True
                                 if callable(self.haos_first_pairing_reviewed):
                                     setup['first_pairing_reviewed'] = self.haos_first_pairing_reviewed() is True
@@ -564,7 +572,8 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                     raise PermissionError()
                 return self.send(self.server.haos_publisher_preview(self.profile_token(), data))
             if self.path=='/api/portal/first-pairing':
-                stage = self.server.haos_stage_first_pairing
+                action = data.get("action")
+                stage = self.server.haos_stage_first_pairing if action is None else self.server.haos_first_pairing_witness
                 user = self.profile_user
                 if (not self.server.profiles.enabled or not user or user.get("desk_only")
                         or not {"settings.manage", "users.manage", "roles.manage"} <= user["permissions"]
@@ -572,6 +581,16 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                         or (self.server.store.get("settings", "config") or {}).get("portal_opt_in") is not True
                         or self.headers.get("Origin") != f"http://127.0.0.1:{self.server.server_port}"):
                     raise PermissionError()
+                if action is not None:
+                    if type(action) is not str or action not in ("stage_witness", "discard_witness"):
+                        raise PermissionError()
+                    try:
+                        result = stage(action,{key:value for key,value in data.items() if key != "action"})
+                    except (OSError, ValueError, TypeError):
+                        return self.send({'error':'De private forbindelsesoplysninger blev ikke ændret.'},status=409)
+                    if result not in ({"state":"staged"},{"state":"not_staged"}):
+                        raise PermissionError()
+                    return self.send(result)
                 return self.send(stage(data))
             if self.path=='/api/portal/origin-policy':
                 admin = getattr(self.server,'haos_origin_admin',None)

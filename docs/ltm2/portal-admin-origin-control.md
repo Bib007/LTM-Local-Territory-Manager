@@ -22,6 +22,23 @@ that already configured public address; resetting or changing credentials is
 not available through this control. A Portal with no provisioned paired
 origin is not remotely commissioned by the control.
 
+## First Desktop pairing
+
+For a fresh, unpaired Desktop with no existing Supervisor peer pin or
+credential fields, a current administrator can enter the four separate
+version-service inputs on the protected local Desktop loopback page.
+This creates a one-hour, installation-bound private draft. It does not
+contact the service, pair the apps, or enable public access. The draft
+can be cleared and credentials are not displayed again. The operator
+reviews Portal's public fingerprint separately. Startup applies the
+review only while Portal is enabled for that Desktop; a completed
+pairing retires the draft rather than retaining the one-time setup key.
+
+Existing or partially configured Supervisor credentials still take
+precedence. Portal's side of first-time installation remains separately
+provisioned. Desktop does not edit Portal's Supervisor settings or
+commission a public tunnel.
+
 ## Trust, persistence and acceptance
 
 1. Preserve installation pins, version service credentials, HAOS mount and

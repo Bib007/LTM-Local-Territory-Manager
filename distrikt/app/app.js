@@ -1955,8 +1955,9 @@ function portalSetupSettings(cfg,{location='legacy'}={}){
   &&/^[a-f0-9]{64}$/.test(setup.desktop_setup_fingerprint)?`<section class="settingsSection" data-desktop-pairing-identity>
   <h3>${ui('Første parring')}</h3><p class="hint">${ui('Brug dette offentlige fingeraftryk, når Portal skal godkende Desktop. Kontrollér Portalens eget fingeraftryk separat. Visningen ændrer ikke parringen.')}</p>
   <p><code style="overflow-wrap:anywhere">${esc(setup.desktop_setup_fingerprint)}</code></p>
+  ${portalFirstPairingWitness(setup)}
   ${setup.first_pairing_reviewed===true?`<p class="hint" data-first-pairing-reviewed>${ui('Fingeraftrykket er gemt til næste opstart. Kontrollér, at Portal er klar, før du genstarter Desktop. Appsene er ikke parret endnu.')}</p>`:''}
-  ${setup.can_stage_first_pairing===true?(securePortalMailEntry()?`<form id="portalFirstPairingForm">
+  ${setup.can_stage_first_pairing===true?(securePortalMailEntry()?`<form id="portalFirstPairingForm" method="post">
    <label for="portalPeerPin">${ui('Portalens offentlige fingeraftryk')}</label>
    <input id="portalPeerPin" name="portal_pin" type="text" minlength="64" maxlength="64" pattern="[a-f0-9]{64}" required autocomplete="off" spellcheck="false">
    <label><input name="portal_pin_confirmed" type="checkbox" required> ${ui('Jeg har kontrolleret fingeraftrykket i Portalens egen visning.')}</label>
@@ -2060,6 +2061,64 @@ function securePortalMailEntry(){
  return window.isSecureContext===true&&window.location.protocol==='http:'&&
   window.location.hostname==='127.0.0.1';
 }
+const portalWitnessFields=Object.freeze({
+ version_token:'Versionsnøgle til Desktop',
+ version_setup_key:'Engangsnøgle til første parring',
+ card_version_token:'Versionsnøgle til kort',
+ directory_version_token:'Versionsnøgle til konti'
+});
+function portalFirstPairingWitness(setup){
+ if(setup.can_stage_first_pairing_witness!==true)return '';
+ if(!securePortalMailEntry())return `<p class="hint">${ui('Brug den beskyttede lokale Desktop-adresse til at indtaste de private forbindelsesnøgler.')}</p>`;
+ const ready=setup.first_pairing_witness_ready===true;
+ return `<div class="settingsField" data-first-pairing-witness>
+  <h4>${ui('Private forbindelsesnøgler')}</h4>
+  <p class="hint">${ui(ready?'Nøglerne er klar til første parring. De vises ikke igen.':'Brug de fire særskilte nøgler fra versionstjenestens opsætning. Kladden udløber efter en time, og gemning starter ikke parringen.')}</p>
+  ${ready?'':Object.entries(portalWitnessFields).map(([field,label])=>`<label class="settingsField">${ui(label)}
+   <input type="password" maxlength="43" autocomplete="new-password" spellcheck="false" autocapitalize="none" inputmode="text" data-pairing-key="${field}"></label>`).join('')}
+  <label><input type="checkbox" data-pairing-keys-confirm> ${ui('Jeg bekræfter ændringen af den private kladde.')}</label>
+  ${ready?'':`<button type="button" data-pairing-keys-action="stage_witness">${ui('Gem private nøgler midlertidigt')}</button>`}
+  <button type="button" data-pairing-keys-action="discard_witness">${ui('Ryd kladden til første parring')}</button>
+  <p role="status" data-pairing-keys-result></p>
+ </div>`;
+}
+document.addEventListener('click',async event=>{
+ const button=event.target.closest('[data-pairing-keys-action]');
+ const panel=button?.closest('[data-first-pairing-witness]');
+ if(!panel||!securePortalMailEntry()||!panel.querySelector('[data-pairing-keys-confirm]')?.checked)return;
+ const action=button.dataset.pairingKeysAction;
+ if(action!=='stage_witness'&&action!=='discard_witness')return;
+ const result=panel.querySelector('[data-pairing-keys-result]');
+ const payload={action,confirmed:true};
+ const inputs=[...panel.querySelectorAll('[data-pairing-key]')];
+ if(action==='stage_witness'){
+  for(const field of Object.keys(portalWitnessFields)){
+   const input=inputs.find(item=>item.dataset.pairingKey===field);
+   if(!input||!(/^[A-Za-z0-9_-]{43}$/).test(input.value)){
+    result.textContent=I18n.text('Indtast alle fire private nøgler.');return;
+   }
+   payload[field]=input.value;
+  }
+  if(new Set(Object.keys(portalWitnessFields).map(field=>payload[field])).size!==4){
+   result.textContent=I18n.text('De fire private nøgler skal være forskellige.');return;
+  }
+ }
+ for(const input of inputs)input.value='';
+ panel.querySelector('[data-pairing-keys-confirm]').checked=false;
+ const buttons=[...panel.querySelectorAll('[data-pairing-keys-action]')];
+ for(const item of buttons)item.disabled=true;
+ try{
+  const response=await(await api('/api/portal/first-pairing',payload)).json();
+  if(response.state!==(action==='stage_witness'?'staged':'not_staged'))throw new Error();
+  await refresh();
+  saved(action==='stage_witness'?'Den private kladde er gemt.':'Den private kladde er ryddet.');
+ }catch{
+  result.textContent=I18n.text('Kontrollér status, før du prøver igen. Ingen nøgler vises her.');
+ }finally{
+  for(const field of Object.keys(portalWitnessFields))delete payload[field];
+  for(const item of buttons)item.disabled=false;
+ }
+});
 function portalMailSettings(setup){
  if(!setup?.can_manage_invite_mail)return '';
  return `<section class="panel portalAdminMail" aria-labelledby="portal-admin-mail">
@@ -2727,7 +2786,7 @@ case 'remove-address':target.closest('[data-address-row]').remove();scheduleCard
 case 'stop':openDialog(`<h2>${ui('Luk den lokale app?')}</h2><p>${ui('Alle gemte registreringer beholdes. Startfilen åbner appen igen.')}</p><div class="actions"><button data-action="confirm-stop">${ui('Luk appen')}</button><button data-action="close">${ui('Annuller')}</button></div>`);break;
 case 'confirm-stop':await saveQueue;await api('/api/shutdown',{});el('app').innerHTML=`<section class="panel"><h1>${ui('Appen er lukket')}</h1><p>${ui('Dine gemte registreringer er bevaret. Åbn appens startfil for at starte igen.')}</p></section>`;closeDialog();saved('Appen er lukket');break;
 }}catch(e){toast(e);}});
-document.addEventListener('submit',async e=>{const form=e.target;if(!['cardForm','issueForm','finishForm','publisherForm','publisherMergeForm','areaForm','noteForm','visitForm','ibForm','settingsForm','ibMatchSettings','overdueTemplatesForm','historySettingsForm','externalDataForm','portalEnableForm','portalDisableForm','portalAddressForm','driveTransparencyForm','profileModeForm','printForm','completionForm','deleteLoanForm'].includes(form.id))return;e.preventDefault();if(form.dataset.saving==='yes'||!form.reportValidity())return;if(form.id!=='cardForm'&&FormDrafts.unchanged(form)){FormDrafts.idle();if(form.id!=='settingsForm'&&!WriteGuard.uncertain&&!WriteGuard.needsReview&&!WriteGuard.loginExpired){if(form.id!=='ibForm'||!IBUI.restoreReturn(IBUI.currentReturn()))closeDialog();}return;}const areaColorPicker=form.id==='areaForm'?form.querySelector('[name=map_color]'):null;const resetAreaColors=!!(areaColorPicker&&typeof areaColorPicker.value==='string'&&form.dataset.id&&areaColorPicker.value.toLowerCase()!==(form.dataset.originalColor||'#477596'));if(resetAreaColors&&!window.confirm(I18n.text('Farven ændres på alle kort i området, også dem med en tidligere særskilt farve. Vil du fortsætte?')))return;const settingsSignature=page==='Indstillinger'&&SettingsViewDrafts.baselines.has(form)?SettingsViewDrafts.signature(form):null;const confirmedSignature=FormDrafts.forms.has(form)?FormDrafts.signature(form):null;const generation=openDialog.generation,origin=page;form.dataset.saving='yes';const submitButton=form.querySelector('button:not([type=button])');if(submitButton)submitButton.disabled=true;const fd=new FormData(form),fields=Object.fromEntries(fd);try{switch(form.id){
+document.addEventListener('submit',async e=>{const form=e.target;if(!['cardForm','issueForm','finishForm','publisherForm','publisherMergeForm','areaForm','noteForm','visitForm','ibForm','settingsForm','ibMatchSettings','overdueTemplatesForm','historySettingsForm','externalDataForm','portalEnableForm','portalDisableForm','portalAddressForm','portalFirstPairingForm','driveTransparencyForm','profileModeForm','printForm','completionForm','deleteLoanForm'].includes(form.id))return;e.preventDefault();if(form.dataset.saving==='yes'||!form.reportValidity())return;if(form.id!=='cardForm'&&FormDrafts.unchanged(form)){FormDrafts.idle();if(form.id!=='settingsForm'&&!WriteGuard.uncertain&&!WriteGuard.needsReview&&!WriteGuard.loginExpired){if(form.id!=='ibForm'||!IBUI.restoreReturn(IBUI.currentReturn()))closeDialog();}return;}const areaColorPicker=form.id==='areaForm'?form.querySelector('[name=map_color]'):null;const resetAreaColors=!!(areaColorPicker&&typeof areaColorPicker.value==='string'&&form.dataset.id&&areaColorPicker.value.toLowerCase()!==(form.dataset.originalColor||'#477596'));if(resetAreaColors&&!window.confirm(I18n.text('Farven ændres på alle kort i området, også dem med en tidligere særskilt farve. Vil du fortsætte?')))return;const settingsSignature=page==='Indstillinger'&&SettingsViewDrafts.baselines.has(form)?SettingsViewDrafts.signature(form):null;const confirmedSignature=FormDrafts.forms.has(form)?FormDrafts.signature(form):null;const generation=openDialog.generation,origin=page;form.dataset.saving='yes';const submitButton=form.querySelector('button:not([type=button])');if(submitButton)submitButton.disabled=true;const fd=new FormData(form),fields=Object.fromEntries(fd);try{switch(form.id){
 case 'cardForm':clearTimeout(autosaveTimer);await saveCard(true);break;
 case 'issueForm':{
  const extra=fd.getAll('additional_card_id');

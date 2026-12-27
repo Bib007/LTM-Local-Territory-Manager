@@ -388,3 +388,46 @@ test('private origin adoption is reviewed, sent as off, and not offered for publ
  assert.equal(adoption.hidden,true);
  assert.equal(adoption.disabled,true);
 });
+
+require('node:test')('first pairing secrets are blank, local-only and cleared before sending', async () => {
+    const calls = [], handlers = [], status = {textContent:''}, confirm = {checked:true};
+    const fields = ['version_token','version_setup_key','card_version_token','directory_version_token'];
+    const inputs = fields.map((field,i)=>({dataset:{pairingKey:field},value:'abcd'[i].repeat(43)}));
+    const button={dataset:{pairingKeysAction:'stage_witness'},disabled:false,closest:()=>panel};
+    const panel={
+        querySelector:s=>s.includes('confirm')?confirm:status,
+        querySelectorAll:s=>s.includes('action')?[button]:inputs
+    };
+    const env={
+        window:{isSecureContext:false,location:{protocol:'http:',hostname:'ha.local'}},
+        document:{addEventListener:(type,fn)=>{if(type==='click')handlers.push(fn);}},
+        ui:s=>s,I18n:{text:s=>s},saved:()=>{},refresh:async()=>{},
+        api:async (url,body)=>{
+            assert.ok(inputs.every(i=>i.value===''));
+            assert.equal(url,'/api/portal/first-pairing');
+            calls.push(JSON.parse(JSON.stringify(body)));
+            return {json:async()=>({state:body.action==='stage_witness'?'staged':'not_staged'})};
+        }
+    };
+    vm.runInNewContext(app.slice(app.indexOf('function securePortalMailEntry('),app.indexOf('function portalMailSettings(')),env);
+    const setup={can_stage_first_pairing_witness:true};
+    assert.doesNotMatch(env.portalFirstPairingWitness(setup), /type="password"/);
+    await handlers[0]({target:{closest:()=>button}});
+    assert.deepEqual(calls,[]);
+    env.window={isSecureContext:true,location:{protocol:'http:',hostname:'127.0.0.1'}};
+    const mark=env.portalFirstPairingWitness(setup);
+    assert.equal((mark.match(/type="password"/g)||[]).length,4);
+    assert.doesNotMatch(mark, /\bvalue=|\bname=/);
+    confirm.checked=false;
+    await handlers[0]({target:{closest:()=>button}});
+    assert.deepEqual(calls,[]);
+    confirm.checked=true;
+    await handlers[0]({target:{closest:()=>button}});
+    assert.deepEqual(calls[0],{action:'stage_witness',confirmed:true,...Object.fromEntries(fields.map((f,i)=>[f,'abcd'[i].repeat(43)]))});
+    assert.equal(confirm.checked,false);
+    assert.doesNotMatch(env.portalFirstPairingWitness({...setup,first_pairing_witness_ready:true}), /type="password"/);
+    button.dataset.pairingKeysAction='discard_witness';
+    confirm.checked=true;
+    await handlers[0]({target:{closest:()=>button}});
+    assert.deepEqual(calls[1],{action:'discard_witness',confirmed:true});
+});

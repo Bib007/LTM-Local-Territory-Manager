@@ -495,6 +495,44 @@ class ProfilesIntegrationTests(unittest.TestCase):
         self.assertEqual(error.exception.code, 403)
         self.assertEqual(calls, [request])
 
+    def test_first_pairing_witness_accepts_only_reviewed_local_administrator_and_returns_no_inputs(self):
+        path = "/api/portal/first-pairing"
+        request = {"action":"stage_witness","confirmed":True,"version_token":"a"*43}
+        calls = []
+        self.server.haos_pairing_state = "setup"
+        self.server.haos_pairing_fingerprint = lambda: "bc"*32
+        self.server.haos_stage_first_pairing = lambda _data: {"state":"staged"}
+        self.server.haos_first_pairing_witness = (
+            lambda action, fields: calls.append((action,fields)) or {"state":"staged"})
+        self.server.haos_first_pairing_witness_ready = lambda: bool(calls)
+        reader,_,_ = self.reader(["cards.view","settings.manage","users.manage"])
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self.value(path,request,self.admin)
+        self.assertEqual(error.exception.code,403)
+        self.change(self.admin,self.state(self.admin),"portal.setup.enable",{})
+        setup = self.state(self.admin)["settings"]["portal_setup"]
+        self.assertTrue(setup["can_stage_first_pairing_witness"])
+        self.assertFalse(setup["first_pairing_witness_ready"])
+        self.assertNotIn("can_stage_first_pairing",setup)
+        self.assertNotIn("can_stage_first_pairing_witness",self.state(reader)["settings"].get("portal_setup",{}))
+        for session, extra in ((reader,None),(self.admin,{"Origin":"https://elsewhere.invalid"}),
+                               (self.admin,{"X-Distrikt-Token":"wrong"})):
+            with self.assertRaises(urllib.error.HTTPError) as error:
+                self.request(path,request,session,extra)
+            self.assertEqual(error.exception.code,403)
+        self.assertEqual(calls,[])
+        self.assertEqual(self.value(path,request,self.admin),{"state":"staged"})
+        self.assertEqual(calls,[("stage_witness",{"confirmed":True,"version_token":"a"*43})])
+        setup = self.state(self.admin)["settings"]["portal_setup"]
+        self.assertTrue(setup["first_pairing_witness_ready"])
+        self.assertTrue(setup["can_stage_first_pairing"])
+        self.assertNotIn("a"*43,json.dumps(setup))
+        self.server.haos_pairing_state = "paired"
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self.value(path,dict(action="discard_witness",confirmed=True),self.admin)
+        self.assertEqual(error.exception.code,403)
+        self.assertEqual(len(calls),1)
+
     def test_f31_origin_policy_http_admits_only_current_admin_with_portal_enabled(self):
         calls = []
         uri = '/api/portal/origin-policy'
