@@ -470,8 +470,6 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
                 code=take_reviewed_handoff(fields["account"][0])
                 failure_text="The action could not be confirmed. Ask the owner to check its status before trying again."
                 if expired_group_mail:
-                    from time import sleep
-
                     phase="f71-reviewed-expire-unused-code"
                     sleep(62)  # Actual group invitation TTL is 60 seconds; no test clock in the apps.
                     replacement.bring_to_front()
@@ -480,6 +478,8 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
                     expect(refused.get_by_text(failure_text,exact=True)).to_be_visible(timeout=16000)
                     expect(refused.get_by_role("button",name="Create new passkey",exact=True)).to_be_hidden()
                     replacement_visit()
+                    phase="f71-reviewed-resume-desktop"
+                    reviewed_transfer("resume")
                     phase="f71-reviewed-send-replacement"
                     reviewed_transfer("handoff")  # Full new recipient review + send in ordinary UI.
                     new_code=take_reviewed_handoff(fields["account"][0])

@@ -644,12 +644,16 @@ def bind_haos_publisher_selection(server, deployment_root):
             if callable(group_intent) and not reset:
                 try:
                     target=journal.quarantined_target_review_label(store,accounts,token,local_id=selected.publisher_id)
+                    resumed=(journal.reviewed_target_resume_label(store,accounts,token,local_id=selected.publisher_id)
+                             if target is None else None)
                     if target is not None:
                         result["group_transfer_target_review"]=target
-                        if confirm._mail is not None:
-                            mailer=confirm._mail[0]
-                            result["group_transfer_mail"]={"reviewed_address":mailer.reviewed_address,
-                                                            "recipients":mailer.choices()}
+                    if resumed is not None:
+                        result["group_transfer_resume_target"]=resumed
+                    if (target is not None or resumed is not None) and confirm._mail is not None:
+                        mailer=confirm._mail[0]
+                        result["group_transfer_mail"]={"reviewed_address":mailer.reviewed_address,
+                                                        "recipients":mailer.choices()}
                 except PermissionError:
                     pass
             return result

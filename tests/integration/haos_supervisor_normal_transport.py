@@ -1411,7 +1411,7 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
         expect(page.locator("[data-portal-ib-review]")).to_be_hidden()
 
     def reviewed(action):
-        if not reviewed_transfer or action not in ("prepare","handoff","publish","restart-read","probe"):
+        if not reviewed_transfer or action not in ("prepare","handoff","resume","publish","restart-read","probe"):
             raise ValueError("The reviewed disposable transfer is not selected")
 
         def step(selector,status):
@@ -1554,6 +1554,18 @@ def check_f71_in_installed_desktop(transport, context, *, administrator, staff, 
                 ("review","target_review_only"),("save","target_review_recorded"),
                 ("prepare","target_recovery_prepared")):
                 step("[data-group-intent-"+selector+"]",status)
+        elif action=="resume":
+            # No saved page state or review permit may survive reload. A
+            # fresh selected publisher shows only the already reviewed case.
+            page.reload(wait_until="domcontentloaded")
+            open_admin()
+            saved=select(publisher)
+            if (saved.get("publisher_id"),saved.get("group"),saved.get("access_stage"),
+                    saved.get("group_transfer_resume_target"))!=(publisher,"TEST-NORD","disabled","TEST-SYD"):
+                raise ValueError("Desktop did not restore the retired and already reviewed group transfer")
+            expect(page.locator("[data-group-intent-review]")).to_be_hidden()
+            expect(page.locator("[data-group-transfer-mail]")).to_be_visible(timeout=16000)
+            expect(page.locator("[data-group-mail-send]")).to_be_hidden()
         elif action=="handoff":
             # Use the normal owner action only once the recipient browser is ready.
             # The earlier negative checks must not consume the code's lifetime.

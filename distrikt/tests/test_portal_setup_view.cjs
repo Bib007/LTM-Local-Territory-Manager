@@ -292,3 +292,30 @@ test('IB inbox scopes replies to the selected review and does not retry an uncer
  assert.match(output.textContent,/gemt og kvitteret/);
  assert.equal(approve.hidden,true);
 });
+
+test('resuming a reviewed group transfer shows controls for the same disabled person only',()=>{
+ const begin=app.indexOf('function showPortalGroupIntent(');
+ const end=app.indexOf('// This exact refusal',begin);
+ assert.ok(begin>=0&&end>begin);
+ const controls=new Map(), get=key=>{
+  if(!controls.has(key))controls.set(key,{hidden:true,dataset:{},replaceChildren(...children){this.children=children;}});
+  return controls.get(key);
+ };
+ const panel={hidden:true,dataset:{},querySelector:get};
+ const form={elements:{publisher_id:{value:'member-A'}},querySelector:()=>panel};
+ const ctx={I18n:{text:String},portalGroupMailOptions:new WeakMap(),document:{createElement:()=>({})}};
+ vm.runInNewContext(app.slice(begin,end),ctx);
+ const resume={group_transfer_resume_target:'Syd',access_stage:'disabled',publisher_id:'member-A',
+   group_transfer_mail:{reviewed_address:true,recipients:[]}};
+ ctx.showPortalGroupIntent(form,{...resume,publisher_id:'member-B'});
+ ctx.showPortalGroupIntent(form,{...resume,access_stage:'enabled'});
+ assert.equal(panel.hidden,true);
+ ctx.showPortalGroupIntent(form,resume);
+ assert.equal(panel.dataset.phase,'resume');
+ assert.equal(get('[data-group-intent-review]').hidden,true);
+ assert.equal(get('[data-group-transfer-mail]').hidden,false);
+ assert.equal(get('[data-group-transfer-mail]').dataset.publisher,'member-A');
+ assert.equal(get('[data-group-mail-send]').hidden,true);
+ assert.deepEqual(get('[data-group-intent-target]').children.map(option=>option.value),['Syd']);
+ assert.match(get('[data-group-intent-hint]').textContent,/adgangen er stadig spærret/);
+});

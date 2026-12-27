@@ -623,6 +623,24 @@ class DesktopPublisherApprovals:
                     return None
                 return row[1]
 
+    def reviewed_target_resume_label(self,store,accounts,token,*,local_id):
+        """Show the already reviewed local case after reload, without granting access."""
+        with verified_selection(store,accounts,token,self.settings,{"publisher_id":local_id},
+                                extra_rights=frozenset(("publishers.manage",))) as selected:
+            require(selected.fictional_workspace is True and selected.portal_role=="publisher")
+            with self._open() as db:
+                if not (_group_retirement_table(db) and self._access_table(db) and _group_target_table(db)):
+                    return None
+                row=db.execute("""SELECT i.old_group,i.old_group_id,i.target_group,t.group_id,t.label
+                    FROM portal_group_intent i JOIN portal_group_retirement r USING(local_id)
+                    JOIN portal_access a USING(local_id) JOIN portal_group_target_review t USING(local_id)
+                    WHERE local_id=? AND a.enabled=0 AND a.revision=r.access_revision
+                        AND t.access_revision=r.access_revision AND t.label=i.target_group""",(local_id,)).fetchone()
+                if row is None or row[0]!=selected.group:
+                    return None
+                require(row[3]!=row[1] and row[3]==_resolve_reviewed_target(db,store,row[4]))
+                return row[2]
+
     def review_quarantined_group_target(self, store, accounts, token, *, local_id, gate, read_portal, deadline, review=None):
         """Resolve and explicitly record a target, without changing either group."""
         require(type(gate) is HAOSVersionGate and callable(read_portal))

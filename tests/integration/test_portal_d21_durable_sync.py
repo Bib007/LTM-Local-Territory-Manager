@@ -808,6 +808,7 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
             self.assertEqual(guarded_group_intent(journal,ordinary,admins,token,
                 dict(target_request,review=review),lock=route_lock)["status"],"target_review_recorded")
         self.assertIsNone(journal.quarantined_target_review_label(ordinary,admins,token,local_id=local))
+        self.assertEqual(journal.reviewed_target_resume_label(ordinary,admins,token,local_id=local),self.transfer_target_label)
         desktop_pointer=journal.pointer()
         checked,_=paired(GroupRetirementQuery(query,with_reviewed_target=True))
         self.assertEqual(checked.target_group_id,target_group_id)

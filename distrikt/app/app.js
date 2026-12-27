@@ -1351,6 +1351,7 @@ function hidePortalGroupIntent(form){
  panel.hidden=true;
  delete panel.dataset.phase;
  panel.disabled=false;
+ panel.querySelector('[data-group-intent-review]').hidden=false;
  panel.querySelector('[data-group-intent-save]').hidden=true;
  panel.querySelector('[data-group-intent-wake]').hidden=true;
  panel.querySelector('[data-group-intent-ib-fence]').hidden=true;
@@ -1363,10 +1364,13 @@ function hidePortalGroupIntent(form){
 function showPortalGroupIntent(form,result){
  const panel=form.querySelector('[data-group-intent]');
  const storedTarget=result.group_transfer_target_review;
- const confirmedTarget=typeof storedTarget==='string';
- const targets=confirmedTarget?[storedTarget]:result.group_transfer_intent_targets;
+ const resumedTarget=result.group_transfer_resume_target;
+ const resumed=typeof resumedTarget==='string'&&typeof storedTarget!=='string'
+   &&result.access_stage==='disabled'&&result.publisher_id===form.elements.publisher_id.value;
+ const confirmedTarget=typeof storedTarget==='string'||resumed;
+ const targets=confirmedTarget?[resumed?resumedTarget:storedTarget]:result.group_transfer_intent_targets;
  if(!panel||!Array.isArray(targets)||!targets.length)return;
- panel.dataset.phase=confirmedTarget?'target':'intent';
+ panel.dataset.phase=resumed?'resume':confirmedTarget?'target':'intent';
  const mail=result.group_transfer_mail;
  if(confirmedTarget&&mail&&typeof mail.reviewed_address==='boolean'&&Array.isArray(mail.recipients)
    &&mail.recipients.every(value=>typeof value==='string')&&(mail.reviewed_address||mail.recipients.length)){
@@ -1375,11 +1379,21 @@ function showPortalGroupIntent(form,result){
    const option=document.createElement('option');option.value=value;return option;
   }));
  }
- panel.querySelector('[data-group-intent-hint]').textContent=confirmedTarget
-   ?I18n.text('Godkend målgruppen for den spærrede konto. Det åbner ikke adgangen.')
+ panel.querySelector('[data-group-intent-hint]').textContent=resumed
+   ?I18n.text('Fortsæt den gemte gruppeflytning. Portal kontrollerer hvert trin, og adgangen er stadig spærret.')
+   :confirmedTarget?I18n.text('Godkend målgruppen for den spærrede konto. Det åbner ikke adgangen.')
    :I18n.text('Gem et flytteønske. Det ændrer ikke gruppen eller Portal-adgangen.');
- panel.querySelector('[data-group-intent-review]').textContent=confirmedTarget
+ const review=panel.querySelector('[data-group-intent-review]');
+ review.hidden=resumed;
+ review.textContent=confirmedTarget
    ?I18n.text('Kontrollér den spærrede kontos målgruppe'):I18n.text('Kontrollér flytteønsket');
+ if(resumed){
+  const next=panel.querySelector(portalGroupMailOptions.has(panel)?'[data-group-transfer-mail]':'[data-group-intent-handoff]');
+  for(const control of [next,panel.querySelector('[data-group-intent-prepare]'),
+     panel.querySelector('[data-group-intent-key-offer]')]){
+   control.dataset.publisher=result.publisher_id;control.hidden=false;
+  }
+ }
  panel.querySelector('[data-group-intent-save]').textContent=confirmedTarget
    ?I18n.text('Godkend målgruppen'):I18n.text('Gem flytteønsket');
  const select=panel.querySelector('[data-group-intent-target]');
@@ -1511,7 +1525,8 @@ document.addEventListener('click',async event=>{
     'Adgangen er åbnet i den godkendte målgruppe. Brug den nye adgangsnøgle til at logge ind.'
    ][post]);
    if(post===3){
-    panel.querySelector('[data-group-transfer-mail]').hidden=true;
+    const mailPanel=panel.querySelector('[data-group-transfer-mail]');
+    if(mailPanel)mailPanel.hidden=true;
     portalGroupMailApproval.delete(panel);
    }
    const mail=post===1&&portalGroupMailOptions.has(panel)?panel.querySelector('[data-group-transfer-mail]'):null;
