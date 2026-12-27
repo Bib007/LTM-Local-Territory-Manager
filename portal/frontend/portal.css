@@ -433,8 +433,16 @@ h2 { font-size: 1.2rem; line-height: 1.25; margin-bottom: .65rem; }
   padding: .8rem; margin-block: .6rem;
 }
 .haos-portal .reviewed-portal-cards .territory-account-card h3 { margin: 0 0 .25rem; }
-.haos-portal .reviewed-portal-cards .territory-account-card summary {
-  display: list-item; padding-block: .4rem; min-height: 44px; cursor: pointer; font-weight: 680;
+.haos-portal .reviewed-portal-cards .territory-account-card p {
+  margin: 0; color: var(--muted);
+}
+.haos-portal #portal-login .territory-nav-back,
+.haos-portal #portal-login [data-portal-account] [data-auth-logout] {
+  min-height: 44px;
+}
+.haos-portal .reviewed-portal-cards .territory-nav-back { margin-bottom: .75rem; }
+.haos-portal .reviewed-portal-cards [data-portal-account] {
+  max-width: 35rem; margin-inline: auto;
 }
 
 /* Publisher demo cover: one card for identity, dates and owned map;

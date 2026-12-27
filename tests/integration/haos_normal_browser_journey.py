@@ -27,6 +27,42 @@ def _open_available_card_list(page, *, beta4):
     return page.locator("[data-available-load]")
 
 
+def _exercise_installed_account_tabs(page):
+    """Match the demo's compact navigation without changing the signed-in session."""
+    from playwright.sync_api import expect
+
+    original = page.viewport_size
+    if not isinstance(original, dict):
+        raise ValueError("A disposable browser viewport is required")
+    page.set_viewport_size({"width":320,"height":700})
+    try:
+        nav = page.locator(".haos-territory-nav")
+        account = page.locator("[data-portal-account]")
+        available = page.locator("[data-available]")
+        mine = nav.get_by_role("button", name="My cards", exact=True)
+        nav.get_by_role("button", name="My account", exact=True).click()
+        expect(account.get_by_role("heading",name="My account",exact=True)).to_be_visible()
+        expect(account.get_by_role("heading",name="Passkey",exact=True)).to_be_visible()
+        expect(account.get_by_role("heading",name="Add Portal to your home screen",exact=True)).to_be_visible()
+        logout = account.get_by_role("button",name="Sign out",exact=True)
+        expect(logout).to_be_visible()
+        if logout.evaluate("(node) => node.getBoundingClientRect().height") < 44:
+            raise ValueError("Account sign out must remain a full mobile touch target")
+        account.get_by_role("button",name="‹ Back to My territories",exact=True).click()
+        expect(mine).to_have_attribute("aria-current","page")
+        expect(logout).to_be_hidden()
+        nav.get_by_role("button",name="Available cards",exact=True).click()
+        expect(available).to_be_visible()
+        available.get_by_role("button",name="‹ Back to My territories",exact=True).click()
+        expect(mine).to_have_attribute("aria-current","page")
+        expect(page.locator("#mine-territories-title")).to_be_focused()
+        if page.evaluate("document.documentElement.scrollWidth > window.innerWidth"):
+            raise ValueError("The installed portrait navigation must not cause horizontal scrolling")
+    finally:
+        page.set_viewport_size(original)
+    print("Installed Portal confirmed account and available-list back navigation at mobile width.",flush=True)
+
+
 def _exercise_installed_narrow_map(page, name, reached):
     """Normal private Portal map; no actual browser handoff or external Maps request."""
     from playwright.sync_api import expect
@@ -314,6 +350,9 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
             confirm()
             if keys() != credential:
                 raise ValueError("The restarted app did not use the same passkey")
+            if exercise_mobile_map and not beta4_before_upgrade:
+                phase = "card-installed-account-tabs"
+                _exercise_installed_account_tabs(page)
             phase = "card-map-and-s12"
             page.get_by_role("button", name=f"View map · {name}", exact=True).click()
             page.locator("[data-map-body]").wait_for()

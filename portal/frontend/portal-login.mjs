@@ -47,9 +47,9 @@ const words = {
 };
 const navCopy = {
   da:{label:'Portal-navigation',mine:'Mine kort',available:'Ledige kort',account:'Min konto',
-      state:'Du er logget ind med din adgangsnøgle.',mineIntro:'Her er dine aktuelle distriktskort.',availableIntro:'Tag et ledigt digitalt distriktskort, når du har brug for det.',seeAvailable:'Se ledige digitale distrikter →',accessTitle:'Adgangsnøgle',shortcutTitle:'Føj Portal til hjemmeskærmen',shortcut:'På iPhone: Åbn Del i Safari og vælg Føj til hjemmeskærm. På Android: Åbn menuen i Chrome og vælg Føj til startskærm.'},
+      state:'Du er logget ind med din adgangsnøgle.',back:'Tilbage til Mine distrikter',mineIntro:'Her er dine aktuelle distriktskort.',availableIntro:'Tag et ledigt digitalt distriktskort, når du har brug for det.',seeAvailable:'Se ledige digitale distrikter →',accessTitle:'Adgangsnøgle',shortcutTitle:'Føj Portal til hjemmeskærmen',shortcut:'På iPhone: Åbn Del i Safari og vælg Føj til hjemmeskærm. På Android: Åbn menuen i Chrome og vælg Føj til startskærm.'},
   en:{label:'Portal navigation',mine:'My cards',available:'Available cards',account:'My account',
-      state:'You are signed in with your passkey.',mineIntro:'Here are your current territories.',availableIntro:'Take an available digital territory when you need one.',seeAvailable:'See available digital territories →',accessTitle:'Passkey',shortcutTitle:'Add Portal to your home screen',shortcut:'On iPhone, use Share in Safari and choose Add to Home Screen. On Android, open the Chrome menu and choose Add to Home screen.'}
+      state:'You are signed in with your passkey.',back:'Back to My territories',mineIntro:'Here are your current territories.',availableIntro:'Take an available digital territory when you need one.',seeAvailable:'See available digital territories →',accessTitle:'Passkey',shortcutTitle:'Add Portal to your home screen',shortcut:'On iPhone, use Share in Safari and choose Add to Home Screen. On Android, open the Chrome menu and choose Add to Home screen.'}
 };
 const navIcons = {
   mine:'<path d="M5 5h14v14H5zM8 8h8v8H8z"/>',
@@ -278,15 +278,17 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       <button type="submit" data-auth-copy="verify"></button>
     </form>
     <button type="button" data-auth-continue data-auth-copy="ready" hidden></button>
-    <button type="button" data-auth-logout data-auth-copy="logout" hidden></button>
+    ${autoLoadAvailable ? '' : '<button type="button" data-auth-logout data-auth-copy="logout" hidden></button>'}
     ${autoLoadAvailable ? `<nav class="haos-territory-nav" hidden>
       ${Object.entries(navIcons).map(([key,path])=>`<button type="button" data-territory-tab="${key}">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">${path}</svg><span></span>
       </button>`).join('')}
-    </nav><section class="mine-territories" data-portal-account hidden>
-      <h2></h2>
+    </nav><section class="mine-territories" data-portal-account aria-labelledby="portal-account-title" hidden>
+      <button type="button" class="territory-nav-back" data-list-return></button>
+      <h2 id="portal-account-title"></h2>
       <section class="territory-account-card"><h3 data-account-access></h3><p data-account-state></p></section>
-      <details class="territory-account-card"><summary data-account-shortcut-title></summary><p data-account-shortcut></p></details>
+      <section class="territory-account-card"><h3 data-account-shortcut-title></h3><p data-account-shortcut></p></section>
+      <button type="button" data-auth-logout data-auth-copy="logout" hidden></button>
     </section><p data-claim-navigation-result role="status" hidden></p>` : ''}
     ${mountProposal ? '<section class="mine-territories" data-proposal hidden></section>' : ''}
     ${mountStatistics && showMine ? '<button type="button" data-stats-toggle aria-expanded="false" aria-controls="portal-fixture-statistics" hidden></button>' : ''}
@@ -303,6 +305,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       ${autoLoadAvailable ? '<button type="button" data-see-available></button>' : ''}
     </section>` : ''}
     ${showAvailable ? `<section class="mine-territories" data-available aria-labelledby="available-territories-title" hidden>
+      ${autoLoadAvailable ? '<button type="button" class="territory-nav-back" data-list-return></button>' : ''}
       <h2 id="available-territories-title" data-auth-copy="available"></h2>
       ${autoLoadAvailable ? '<p class="territory-section-intro" data-available-intro></p>' : ''}
       <p data-available-status role="status"></p>
@@ -387,6 +390,13 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     if(navigationResult){navigationResult.hidden=true;navigationResult.textContent='';}
     paint();
   });
+  for(const back of root.querySelectorAll('[data-list-return]')){
+    back.addEventListener('click',()=>{
+      mobileNav.querySelector('[data-territory-tab="mine"]').click();
+      const title=q('#mine-territories-title');
+      if(mine&&!mine.hidden&&title){title.tabIndex=-1;title.focus();}
+    });
+  }
   q('[data-see-available]')?.addEventListener('click',()=>{
     mobileNav.querySelector('[data-territory-tab="available"]').click();
     const title=q('#available-territories-title');
@@ -554,6 +564,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       }
       accountView.hidden=stage!=='confirmed'||territoryTab!=='account'||statsOpen||!!mapRow||!!actionDraft;
       accountView.querySelector('h2').textContent=nav.account;
+      for(const back of root.querySelectorAll('[data-list-return]')) back.textContent='‹ '+nav.back;
       accountView.querySelector('[data-account-access]').textContent=nav.accessTitle;
       accountView.querySelector('[data-account-state]').textContent=nav.state;
       accountView.querySelector('[data-account-shortcut-title]').textContent=nav.shortcutTitle;
