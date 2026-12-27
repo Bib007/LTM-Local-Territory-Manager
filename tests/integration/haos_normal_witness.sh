@@ -10,7 +10,8 @@ normal_witness_start() {
   fi
   if ! [[ ${GITHUB_EVENT_NAME:-} == pull_request &&
           ${GITHUB_HEAD_REF:-} == feature/ltm2-haos-congregation-beta ]]; then
-    if [[ $mode != --active-beta4-upgrade ]] || ! beta7_synthetic_upgrade_context; then
+    if ! { [[ $mode == --active-beta4-upgrade ]] && beta7_synthetic_upgrade_context; } &&
+       ! { [[ $mode == --normal-journey ]] && beta7_synthetic_first_pair_context; }; then
       echo 'LTM-SYNTHETIC-UPGRADE witness-context-denied' >&2
       return 1
     fi

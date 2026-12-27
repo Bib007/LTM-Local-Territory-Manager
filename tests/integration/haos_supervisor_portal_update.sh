@@ -8,9 +8,16 @@ source tests/integration/haos_beta7_sandbox_context.sh
    $1 == --private-fictional && ${GITHUB_ACTIONS:-} == true &&
    ${RUNNER_ENVIRONMENT:-} == github-hosted ]] || exit 64
 sandbox_upgrade=
+sandbox_first_pair=
 if [[ ${GITHUB_EVENT_NAME:-} != pull_request ]]; then
-  [[ ${3:-} == --active-beta4-upgrade ]] && beta7_synthetic_upgrade_context || exit 64
-  sandbox_upgrade=1
+  beta7_synthetic_upgrade_context || exit 64
+  case "${3:-}" in
+    --active-beta4-upgrade) sandbox_upgrade=1 ;;
+    --normal-journey)
+      beta7_synthetic_first_pair_context || exit 64
+      sandbox_first_pair=1 ;;
+    *) exit 64 ;;
+  esac
 fi
 bundle=$2
 fresh_profile=${3:-}
@@ -36,7 +43,7 @@ if [[ $fresh_profile == --paired-targeted ]]; then
   targeted_profile=--targeted-first-card
   fresh_profile=--paired-full
 elif [[ $fresh_profile == --candidate-startup || $fresh_profile == --candidate-pair || $fresh_profile == --paired-owned-login || $fresh_profile == --paired-owned-cards || $fresh_profile == --existing-desktop || $fresh_profile == --existing-portal || $fresh_profile == --normal-journey || $fresh_profile == --shared-group-journey || $fresh_profile == --catalog-journey || $fresh_profile == --active-beta4-upgrade ]]; then
-  [[ ${GITHUB_HEAD_REF:-} == feature/ltm2-haos-congregation-beta || -n $sandbox_upgrade ]] || exit 64
+  [[ ${GITHUB_HEAD_REF:-} == feature/ltm2-haos-congregation-beta || -n $sandbox_upgrade || -n $sandbox_first_pair ]] || exit 64
   subject=$(git log -1 --format=%s)
   [[ $subject == "[supervisor-ci] ${fresh_profile#--} "* ||
      ( $fresh_profile == --shared-group-journey && ${LTM_CI_JOURNEY:-} == shared-receipt &&
