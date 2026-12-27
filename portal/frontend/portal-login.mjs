@@ -6,15 +6,16 @@ import {collectPasskey} from './passkey.mjs';
 const words = {
   da: {
     title:'Log ind på Portal', login:'Log ind med adgangsnøgle', invite:'Jeg har en invitation',
-    inviteHelp:'Første gang skal du indtaste koden fra din invitation. Den bruges kun til at oprette din adgangsnøgle.',
-    token:'Invitationskode', otp:'Engangskode', verify:'Kontrollér invitation',
-    ready:'Fortsæt på denne enhed', logout:'Log ud af testen',
+    inviteHelp:'Indsæt hele koden fra invitationen, og vælg Næste. Du bruger kun koden, når du opretter din adgangsnøgle.',
+    inviteStep:'1. Indtast engangskoden', setupStep:'2. Opret din adgangsnøgle',
+    token:'Invitationskode', otp:'Engangskode', verify:'Næste',
+    ready:'Videre', logout:'Log ud af testen',
     preparing:'Forbereder sikker forbindelse…', checking:'Kontrollerer adgangsnøgle…',
     prepared:'Klar til at åbne enhedens dialog for adgangsnøgler.',
-    setupHelp:'Vælg Fortsæt på denne enhed. Din enhed kan bede dig bruge skærmlåsen. Næste gang logger du ind med adgangsnøglen, ikke med koden.',
+    setupHelp:'Vælg Videre. Din enhed kan bede dig bruge skærmlåsen. Næste gang logger du ind med adgangsnøglen, ikke med koden.',
     readyEnroll:'Invitation bekræftet. Du skal nu oprette en adgangsnøgle.',
     invalid:'Kontrollér, at hele koden er indtastet.',
-    denied:'Adgangen kunne ikke bekræftes. Koden kan være forkert eller udløbet. Bed om en ny invitation.',
+    denied:'Du har ikke adgang. Brug dit personlige startlink, eller kontakt din gruppetilsynsmand eller en distriktstjener for hjælp.',
     expired:'Adgangsnøglens tidsfrist er udløbet. Begynd igen.',
     cancelled:'Dialogen blev lukket. Begynd igen. Hvis invitationen var indløst, skal du bede om en ny.',
     unavailable:'Denne enhed kan ikke bruge adgangsnøgler i denne visning.',
@@ -27,15 +28,16 @@ const words = {
   },
   en: {
     title:'Sign in to Portal', login:'Sign in with a passkey', invite:'I have an invitation',
-    inviteHelp:'For your first sign-in, enter the code from your invitation. It is only used to set up your passkey.',
-    token:'Invitation code', otp:'One-time code', verify:'Verify invitation',
-    ready:'Continue on this device', logout:'Sign out of the test',
+    inviteHelp:'Enter the full code from your invitation and select Next. You only need the code to set up your passkey.',
+    inviteStep:'1. Enter the one-time code', setupStep:'2. Create your passkey',
+    token:'Invitation code', otp:'One-time code', verify:'Next',
+    ready:'Continue', logout:'Sign out of the test',
     preparing:'Preparing a secure connection…', checking:'Checking the passkey…',
     prepared:'Ready to open the passkey prompt on this device.',
-    setupHelp:'Select Continue on this device. Your device may ask you to use its screen lock. Next time, sign in with your passkey, not the code.',
+    setupHelp:'Select Continue. Your device may ask you to use its screen lock. Next time, sign in with your passkey, not the code.',
     readyEnroll:'Invitation verified. Now create a passkey.',
     invalid:'Check that you entered the full code.',
-    denied:'Access could not be verified. The code may be incorrect or expired. Ask for a new invitation.',
+    denied:'You don’t have access. Use your personal start link, or contact your group overseer or a territory servant for help.',
     expired:'The passkey request expired. Start again.',
     cancelled:'The prompt was closed. Start again. If you redeemed the invitation, ask for a new one.',
     unavailable:'This device cannot use passkeys in this view.',
@@ -275,12 +277,16 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       <button type="button" data-auth-invite aria-expanded="false" aria-controls="portal-invitation-form" data-auth-copy="invite"></button>
     </div>
     <form id="portal-invitation-form" autocomplete="off" hidden>
-      <p data-auth-copy="inviteHelp"></p>
+      <h3 data-auth-copy="inviteStep"></h3>
+      <p id="portal-invitation-help" data-auth-copy="inviteHelp"></p>
       <label for="portal-invitation-code" data-auth-copy="${otpId ? 'otp' : 'token'}"></label>
-      <input id="portal-invitation-code" type="password" autocapitalize="none" spellcheck="false" maxlength="${otpId ? '8' : '64'}" ${otpId ? 'inputmode="numeric"' : ''} required>
+      <input id="portal-invitation-code" aria-describedby="portal-invitation-help" type="password" autocapitalize="none" spellcheck="false" maxlength="${otpId ? '8' : '64'}" ${otpId ? 'inputmode="numeric"' : ''} required>
       <button type="submit" data-auth-copy="verify"></button>
     </form>
-    <p id="portal-invitation-setup-help" data-auth-copy="setupHelp" hidden></p>
+    <div id="portal-invitation-setup" hidden>
+      <h3 data-auth-copy="setupStep"></h3>
+      <p id="portal-invitation-setup-help" data-auth-copy="setupHelp"></p>
+    </div>
     <button type="button" data-auth-continue data-auth-copy="ready" hidden></button>
     ${autoLoadAvailable ? '' : '<button type="button" data-auth-logout data-auth-copy="logout" hidden></button>'}
     ${autoLoadAvailable ? `<nav class="haos-territory-nav" hidden>
@@ -605,7 +611,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     form.querySelector('button').disabled = input.disabled = stage !== 'idle';
     next.hidden = stage !== 'ready';
     const settingUp = stage === 'ready' && note === 'readyEnroll';
-    root.querySelector('#portal-invitation-setup-help').hidden = !settingUp;
+    root.querySelector('#portal-invitation-setup').hidden = !settingUp;
     if (settingUp) next.setAttribute('aria-describedby','portal-invitation-setup-help');
     else next.removeAttribute('aria-describedby');
     logout.hidden = stage !== 'confirmed' || (mobileNav && territoryTab!=='account');
@@ -1464,7 +1470,7 @@ export function mountReviewedTransferRecovery(root,{createReadyClient,onBusy=()=
   const input=node('input');
   input.type='password';input.autocomplete='off';input.spellcheck=false;input.maxLength=64;
   label.append(input);
-  const prepare=node('button',text('Kontrollér koden','Check the code'));
+  const prepare=node('button',text('Næste','Next'));
   prepare.type='submit';
   const create=node('button',text('Opret ny adgangsnøgle','Create new passkey'));
   create.type='button';create.hidden=true;

@@ -209,6 +209,75 @@ scope.state.settings.portal_setup.desktop_setup_fingerprint='<invalid>';
 assert.doesNotMatch(scope.portalAdminPage(),/data-desktop-pairing-identity|<invalid>/);
 
 const test=require('node:test');
+test('the ordinary confirmed invitation submits one request and reports access only after its receipt',async()=>{
+ const begin=app.indexOf('function portalInvitationMailAction(');
+ const end=app.indexOf("document.addEventListener('submit',async event=>{",begin);
+ const action=app.indexOf("document.addEventListener('click',async event=>{\n const button=event.target.closest('[data-publisher-confirm]');");
+ const stop=app.indexOf('function portalCardDeliverySettings(',action);
+ assert.ok(begin>0&&end>begin&&action>end&&stop>action);
+ const address='fictional-review@example.invalid';
+ for(const attempt of [
+  {receipt:{status:'mail_accepted',activation:'enabled'},withdraw:true},
+  {receipt:{status:'mail_accepted',activation:'enabled'},withdraw:true,allowlist:true},
+  {receipt:{status:'recipient_reviewed',recipient:address,confirmation:'final-reviewed'},unreviewed:true},
+  {receipt:{status:'mail_accepted',activation:'unconfirmed'},unknown:true},
+  {receipt:{status:'mail_accepted'},unknown:true},
+  {receipt:{status:'mail_unknown',activation:'enabled'}},
+  {receipt:{status:'mail_rejected',activation:'enabled'}},
+  {receipt:{status:'mail_not_sent'}},
+  {receipt:{status:'mail_accepted'},legacy:true},
+  {receipt:{status:'mail_accepted'},reset:true},
+  {receipt:{status:'mail_accepted',activation:'enabled'},cancel:true},
+  {receipt:{status:'mail_accepted',activation:'enabled'},stale:true},
+  {receipt:{status:'mail_accepted',activation:'enabled'},wrong:true},
+  {receipt:{status:'mail_accepted',activation:'enabled'},expired:true},
+ ]){
+  let handle,calls=[],prompts=[];
+  const output={dataset:{},focus(){}};
+  const manual={value:attempt.wrong?'different@example.invalid':address,checkValidity:()=>true,focus(){}};
+  const select={value:'fictional-one',selectedOptions:[{textContent:'Fictional person'}]};
+  const submit={focus(){}},ordinary={dataset:{}};
+  const activate={hidden:true,dataset:{}},withdraw={hidden:true,dataset:{}};
+  const form={elements:{publisher_id:select,review_recipient:manual,recipient:manual},isConnected:true,
+   dataset:{portalAccessStage:'unapproved'},querySelector(x){
+    return {'[data-publisher-preview]':output,'button[type="submit"]':submit,
+     '[data-publisher-confirm]:not([data-send-invite-mail])':ordinary,
+     '[data-publisher-access="enabled"]':activate,'[data-publisher-access="disabled"]':withdraw}[x];
+   }};
+  const button={dataset:{permit:'test-reviewed'},hidden:false,disabled:false,form,hasAttribute:()=>true,before(){}};
+  const portalInvitePermits=new WeakMap([[form,{permit:'test-reviewed',manualAddress:!attempt.allowlist,recipient:attempt.unreviewed?null:address,
+   publisherId:attempt.stale?'fictional-two':select.value,reviewedAt:Date.now()-(attempt.expired?61000:0),
+   reset:attempt.reset===true,activateAfterMail:!attempt.legacy&&!attempt.reset}]]);
+  const context={portalInvitePermits,I18n:{text:x=>x},Date,
+   document:{addEventListener:(_,fn)=>{handle=fn;}},
+   window:{confirm:message=>{prompts.push(message);return !attempt.cancel&&!attempt.unreviewed;}},
+   clearPortalMail(){portalInvitePermits.delete(form);delete button.dataset.permit;button.hidden=true;},
+   api:async(path,body)=>{calls.push([path,{...body}]);return {json:async()=>attempt.receipt};}};
+  vm.runInNewContext(app.slice(begin,end)+app.slice(action,stop),context);
+  const event={target:{closest:()=>button}};
+  await handle(event);
+  await handle(event);
+  if(attempt.unreviewed){
+   assert.deepEqual(calls,[['/api/portal/publisher-confirm',{confirmation:'test-reviewed',review_recipient:address}]]);
+   assert.equal(manual.readOnly,true);
+   assert.equal(button.textContent,'Send invitation og aktivér adgang');
+   assert.equal(prompts.length,1);
+   continue;
+  }
+  const prevented=attempt.cancel||attempt.stale||attempt.wrong||attempt.expired;
+  if(prevented){assert.deepEqual(calls,[]);continue;}
+  assert.equal(prompts.length,1);
+  assert.match(prompts[0],/fictional-review@example\.invalid/);
+  assert.deepEqual(calls,[['/api/portal/publisher-confirm',{confirmation:'test-reviewed',recipient:address,
+   ...(attempt.legacy||attempt.reset?{}:{activate:true})}]]);
+  assert.equal(withdraw.hidden,!attempt.withdraw);
+  assert.equal(activate.hidden,!attempt.legacy&&!attempt.reset);
+  if(attempt.withdraw)assert.match(output.textContent,/Portal-adgang er aktiveret/);
+  else assert.doesNotMatch(output.textContent,/Portal-adgang er aktiveret/);
+  if(attempt.unknown)assert.match(output.textContent,/Aktiveringen er ikke bekræftet/);
+ }
+});
+
 test('the paired address shortcut submits the existing local form only when authorized and active',()=>{
  const begin=app.indexOf('function useProvisionedPortalOrigin(');
  const end=app.indexOf("document.addEventListener('click',event=>{",begin);

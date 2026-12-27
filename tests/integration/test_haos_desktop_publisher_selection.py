@@ -66,6 +66,7 @@ class DesktopPublisherSelectionTests(unittest.TestCase):
                 confirm="/api/portal/publisher-confirm"
                 proposal=post(preview,{"publisher_id":person})
                 self.assertTrue(proposal["review_mail_address"])
+                self.assertTrue(proposal["mail_send_activate"])
                 pending=proposal["confirmation"]
                 address="reviewed-fictional@example.test"
                 before=journal.pointer()
@@ -94,6 +95,65 @@ class DesktopPublisherSelectionTests(unittest.TestCase):
             finally:
                 server.shutdown()
                 thread.join()
+
+    def test_send_and_enable_only_after_positive_provider_receipt(self):
+        from contextlib import nullcontext
+        from io import BytesIO
+        from unittest.mock import Mock
+        from haos_publisher_selection import PublisherSelection
+        from portal.haos_invite_mail import BetaInviteMail, InviteMailContext
+        from test_haos_invite_mail import Connection, KEY, RECIPIENT
+
+        selected = PublisherSelection(str(uuid4()),str(uuid4()),1,"local","TEST-Publisher","TEST-Group",fictional_workspace=True)
+        account = str(uuid4())
+        handoff = {"code":"a"*64, "expires_at":1300,
+                   "link":f"{BETA_ORIGIN}/#account={account}&device-key={'f'*64}"}
+        for expected in ("mail_accepted","mail_rejected","mail_unknown","mail_not_sent"):
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as folder:
+                class FakeProvider(Connection):
+                    def getresponse(self):
+                        if expected == "mail_rejected":
+                            reply = BytesIO(b"{}")
+                            reply.status = 422
+                            return reply
+                        return super().getresponse()
+                inbox = FakeProvider(fail=expected == "mail_unknown")
+                mailer = BetaInviteMail(Path(folder)/"mail", recipients=(), key=KEY,
+                    reviewed_address=True, connect=lambda _:inbox,
+                    clock=lambda:1300 if expected == "mail_not_sent" else 1000)
+                journal = Mock()
+                journal.local_access_stage.return_value = "unapproved"
+                journal.deliver_peer.return_value = account, handoff
+                confirmations = SelectionConfirmation.for_peer(journal, Mock(), Mock(), mailer=mailer,
+                                                               mail_activation=True)
+                preview = confirmations.prepare("admin",selected)
+                reviewed = confirmations.commit("admin",{"confirmation":preview["confirmation"],
+                                                         "review_recipient":RECIPIENT})
+                request = {"confirmation":reviewed["confirmation"],"recipient":RECIPIENT,"activate":True}
+                def unconfirmed(*args, **kwargs):
+                    self.assertEqual(len(inbox.posts),1)
+                    self.assertEqual(inbox.posts[0]["to"],[{"email":RECIPIENT}])
+                    self.assertIs(kwargs["expected"],selected)
+                    self.assertIs(kwargs["enable"],True)
+                    raise ValueError("Fictional witness receipt unconfirmed")
+                with (patch("haos_publisher_selection.verified_selection",
+                            side_effect=lambda *a,**k:nullcontext(selected)),
+                      patch("haos_publisher_selection._invite_mail_context",return_value=InviteMailContext()),
+                      patch("haos_publisher_selection._record_checked_publisher_access",
+                            side_effect=unconfirmed) as activate):
+                    result = confirmations.commit("admin",request)
+                    self.assertEqual(result["status"],expected)
+                    if expected == "mail_accepted":
+                        self.assertEqual(result["activation"],"unconfirmed")
+                        activate.assert_called_once()
+                    else:
+                        self.assertNotIn("activation",result)
+                        activate.assert_not_called()
+                    with self.assertRaises(PermissionError):
+                        confirmations.commit("admin",request)
+                self.assertEqual(len(inbox.posts),int(expected != "mail_not_sent"))
+                journal.approve_peer.assert_called_once()
+                journal.deliver_peer.assert_called_once()
 
     def test_legacy_mail_status_and_adoption_http_contract(self):
         from f32_supervisor_mail import LEGACY_OPTIONS

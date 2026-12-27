@@ -214,9 +214,9 @@ def cycle(outer, initial, work, *, verify_restart=False, paired=False, legacy_on
         page.goto(before["url"])
         page.get_by_role("button", name="I have an invitation").click()
         page.get_by_label("Invitation code").fill(before["invitation"])
-        page.get_by_role("button", name="Verify invitation").click()
+        page.get_by_role("button", name="Next").click()
         page.get_by_text("Invitation verified. Now create a passkey.").wait_for()
-        page.get_by_role("button", name="Continue on this device").click()
+        page.get_by_role("button", name="Continue").click()
         if legacy_only:
             page.get_by_role("button", name="Sign out of the test", exact=True).wait_for()
             print("Fictional passkey registered on installed Portal 0.1.4.", flush=True)
@@ -240,7 +240,7 @@ def cycle(outer, initial, work, *, verify_restart=False, paired=False, legacy_on
         def sign_in(restored):
             page.goto(restored["url"])
             page.get_by_role("button", name="Sign in with a passkey", exact=True).click()
-            page.get_by_role("button", name="Continue on this device", exact=True).click()
+            page.get_by_role("button", name="Continue", exact=True).click()
             page.get_by_role("button", name="Sign out of the test", exact=True).wait_for()
 
         def desktop(app_name, phase):

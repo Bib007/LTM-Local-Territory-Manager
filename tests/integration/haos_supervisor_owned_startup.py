@@ -819,7 +819,7 @@ def verify_owned_browser(pair, runtime, descriptor, restart, *, invitation=None,
         page.locator("#language").select_option("en")
 
     def confirm_and_close(page, *, after_restart=False):
-        continue_button = page.get_by_role("button",name="Continue on this device",exact=True)
+        continue_button = page.get_by_role("button",name="Continue",exact=True)
         if desktop_read is not None:
             # Let the login preparation finish before counting POSTs. On re-login
             # the preceding click can still be fetching auth.options. The button
@@ -905,7 +905,7 @@ def verify_owned_browser(pair, runtime, descriptor, restart, *, invitation=None,
         english(page)
         page.get_by_role("button",name="I have an invitation",exact=True).click()
         page.get_by_label("Invitation code",exact=True).fill(invitation.pop("code"))
-        page.get_by_role("button",name="Verify invitation",exact=True).click()
+        page.get_by_role("button",name="Next",exact=True).click()
         page.get_by_text("Invitation verified. Now create a passkey.",exact=True).wait_for()
         confirm_and_close(page)
         print("Installed Chromium finished the first sign-in and pre-restart checks.",flush=True)

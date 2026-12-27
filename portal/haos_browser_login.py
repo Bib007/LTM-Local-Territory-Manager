@@ -173,8 +173,12 @@ def create_haos_browser_login(login, *, bundle):
 </section>
 <section class="panel haos-entry-help" id="login-help" aria-labelledby="entry-title">
 <p class="eyebrow" data-entry-copy="access">ADGANG TIL PORTALEN</p>
-<h2 id="entry-title">Ingen adgangsnøgle registreret i denne browser</h2>
-<p id="login-message" role="status">Kontakt din gruppetilsynsmand eller en distriktstjener for at få adgang.</p>
+<h2 id="entry-title">Du har ikke adgang</h2>
+<p id="login-message" role="status">Prøv at åbne dit personlige startlink fra invitationen i den browser, du brugte, da du satte Portal op.</p>
+<div id="login-next-help" class="haos-entry-followup">
+<h3 data-entry-copy="missingHelpTitle">Har du stadig brug for hjælp?</h3>
+<p data-entry-copy="missingHelp">Spørg gerne din menigheds distriktstjener om hjælp.</p>
+</div>
 </section>
 <section id="portal-login" class="panel" __CARD_READS__ hidden></section>
 <section id="portal-transfer-recovery" class="panel" hidden></section>

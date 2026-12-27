@@ -90,9 +90,9 @@ def _packaged_beta_browser(app, bundle):
                 page.goto(url)
                 page.get_by_role("button", name="I have an invitation").click()
                 page.get_by_label("Invitation code").fill(handoff["invitation"])
-                page.get_by_role("button", name="Verify invitation").click()
+                page.get_by_role("button", name="Next").click()
                 page.get_by_text("Invitation verified. Now create a passkey.").wait_for()
-                page.get_by_role("button", name="Continue on this device").click()
+                page.get_by_role("button", name="Continue").click()
                 page.get_by_role("button", name="Load available territories").wait_for()
 
             def run_offer(inbox, link, source):
@@ -101,7 +101,7 @@ def _packaged_beta_browser(app, bundle):
                     assert handoff["url"] == url and handoff["invitation"] is None
                     page.reload()
                     page.get_by_role("button", name="Sign in with a passkey", exact=True).click()
-                    page.get_by_role("button", name="Continue on this device").click()
+                    page.get_by_role("button", name="Continue").click()
                     page.get_by_role("button", name="Load available territories").click()
                     page.get_by_role("button", name="Take territory · Territory TEST-BRIDGE", exact=True).click()
                     page.get_by_role("button", name="Confirm assignment", exact=True).click()

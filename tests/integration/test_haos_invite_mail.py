@@ -71,6 +71,9 @@ class InviteMailTests(unittest.TestCase):
         self.assertIn(self.handoff["link"],payload["textContent"])
         for body in (payload["htmlContent"], payload["textContent"]):
             self.assertIn(self.handoff["code"],body)
+            self.assertIn("Næste",body)
+            self.assertIn("Videre",body)
+            self.assertIn("Næste gang logger du ind med adgangsnøglen",body)
         self.assertNotIn(self.handoff["code"],links.links[0])
         with self.assertRaises((ValueError, PermissionError)):
             mail_payload(self.handoff["link"],self.account,RECIPIENT,"invalid")

@@ -207,7 +207,9 @@ def run_reset_browser(transport, desktop_context, old_context, new_context, *,
             if submitted.value.json()!={"error":"Du har ikke rettighed til denne handling."}:
                 raise ValueError("Offline attempt returned unexpected data")
             return
-        receipt(submitted.value, "mail_accepted")
+        accepted = receipt(submitted.value, "mail_accepted")
+        if not reset and accepted.get("activation") != "enabled":
+            raise ValueError("Accepted invitation did not also confirm access")
         if current_link is not None:
             # Read the actual envelope from the no-network provider seam.
             # The stock Portal handoff may have been collected during reissue.
@@ -227,18 +229,6 @@ def run_reset_browser(transport, desktop_context, old_context, new_context, *,
                     or re.fullmatch(r"[a-f0-9]{64}", handoff["code"]) is None):
                 raise ValueError("Invalid disposable provider envelope")
             return dict(handoff, accepted_at=accepted_at)
-        if not reset:
-            steps = phase(prefix + "enable-access")
-            for delay in (350, 600, 950, 1400, 0):
-                with reply_for("/api/portal/publisher-access") as activated:
-                    button = form.locator('[data-publisher-access="enabled"]')
-                    desktop.once("dialog", lambda dialog: dialog.accept())
-                    button.click()
-                if not (delay and activated.value.status == 400
-                        and activated.value.json() == {"error": "En forbindelsestest kører allerede."}):
-                    break
-                desktop.wait_for_timeout(delay)
-            receipt(activated.value, "enabled")
         steps = phase(prefix + "read-handoff")
         return take_invitation()
 
@@ -280,7 +270,7 @@ def run_reset_browser(transport, desktop_context, old_context, new_context, *,
     def enter_code(page, code):
         page.get_by_role("button", name="I have an invitation", exact=True).click()
         page.get_by_label("Invitation code", exact=True).fill(code)
-        page.get_by_role("button", name="Verify invitation", exact=True).click()
+        page.get_by_role("button", name="Next", exact=True).click()
 
     def deny(page):
         page.get_by_text("Access could not be verified.", exact=False).wait_for()
@@ -387,7 +377,7 @@ def run_reset_browser(transport, desktop_context, old_context, new_context, *,
         steps = phase("portal-original-code-confirmation")
         old.get_by_text("Invitation verified. Now create a passkey.", exact=True).wait_for()
         steps = phase("portal-original-create-passkey")
-        old.get_by_role("button", name="Continue on this device", exact=True).click()
+        old.get_by_role("button", name="Continue", exact=True).click()
         steps = phase("portal-original-session-confirmation")
         old.locator("#portal-login[data-auth-state=confirmed]").wait_for()
         original_key = old_ids()
@@ -439,7 +429,7 @@ def run_reset_browser(transport, desktop_context, old_context, new_context, *,
         steps = phase("portal-replacement-code-confirmation")
         fresh.get_by_text("Invitation verified. Now create a passkey.", exact=True).wait_for()
         steps = phase("portal-replacement-create-passkey")
-        fresh.get_by_role("button", name="Continue on this device", exact=True).click()
+        fresh.get_by_role("button", name="Continue", exact=True).click()
         steps = phase("portal-replacement-session-confirmation")
         fresh.locator("#portal-login[data-auth-state=confirmed]").wait_for()
         new_keys = fresh_ids()

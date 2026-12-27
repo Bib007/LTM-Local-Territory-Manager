@@ -303,7 +303,7 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
             raise ValueError("The fixture card runtime cannot verify the normal app")
 
     def confirm():
-        page.get_by_role("button", name="Continue on this device", exact=True).click()
+        page.get_by_role("button", name="Continue", exact=True).click()
         page.locator("#portal-login[data-auth-state=confirmed]").wait_for()
 
     def keys():
@@ -320,7 +320,7 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
         page.get_by_label("Invitation code", exact=True).fill(invitation["code"])
         phase = "card-invitation-submit-once"
         observing_invitation = True
-        page.get_by_role("button", name="Verify invitation", exact=True).click()
+        page.get_by_role("button", name="Next", exact=True).click()
         phase = "card-invitation-verify-and-prepare"
         ready = page.get_by_text("Invitation verified. Now create a passkey.", exact=True)
         failures = {
@@ -611,7 +611,7 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
                     context.clear_cookies(domain=portal_cookie_domain)
                     visit()
                     page.get_by_role("button",name="Sign in with a passkey",exact=True).click()
-                    prompt=page.get_by_role("button",name="Continue on this device",exact=True)
+                    prompt=page.get_by_role("button",name="Continue",exact=True)
                     denied=page.get_by_text(re.compile(r"^(Access could not be verified\.|The connection could not be confirmed\.)"))
                     # Exercise the same key if the app issues a challenge before looking up authority.
                     prompt.filter(visible=True).or_(denied.filter(visible=True)).first.wait_for(state="visible")
@@ -638,7 +638,7 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
         if reviewed_transfer is not None:
             def deny_in(page_to_check):
                 page_to_check.get_by_role("button",name="Sign in with a passkey",exact=True).click()
-                prompt=page_to_check.get_by_role("button",name="Continue on this device",exact=True)
+                prompt=page_to_check.get_by_role("button",name="Continue",exact=True)
                 denied=page_to_check.get_by_text(re.compile(r"^(Access could not be verified\.|The connection could not be confirmed\.)"))
                 prompt.filter(visible=True).or_(denied.filter(visible=True)).first.wait_for(state="visible")
                 if prompt.is_visible():
@@ -682,7 +682,7 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
                 def submit_transfer(code):
                     panel=replacement.locator("#portal-transfer-recovery")
                     panel.get_by_label("One-time group transfer code",exact=True).fill(code)
-                    panel.get_by_role("button",name="Check the code",exact=True).click()
+                    panel.get_by_role("button",name="Next",exact=True).click()
                     return panel
 
                 phase="f71-reviewed-prepare-new-browser"
@@ -768,7 +768,7 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
                 }""",{"prior":credential[0],"replacement":fresh[0]})
                 page.bring_to_front()
                 page.get_by_role("button",name="Sign in with a passkey",exact=True).click()
-                page.get_by_role("button",name="Continue on this device",exact=True).click()
+                page.get_by_role("button",name="Continue",exact=True).click()
                 expect(page.locator("html")).to_have_attribute("data-ltm-f71-key-check","replacement-only")
                 if keys()!=credential:
                     raise ValueError("The real Portal challenge did not exclude the preserved old key")
@@ -780,7 +780,7 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
                 replacement_context.clear_cookies(domain=portal_cookie_domain)
                 replacement_visit()
                 replacement.get_by_role("button",name="Sign in with a passkey",exact=True).click()
-                replacement.get_by_role("button",name="Continue on this device",exact=True).click()
+                replacement.get_by_role("button",name="Continue",exact=True).click()
                 expect(replacement.locator("#portal-login[data-auth-state=confirmed]")).to_be_visible(timeout=16000)
                 if new_keys()!=fresh:
                     raise ValueError("Restart changed the staged replacement key")
@@ -857,10 +857,10 @@ def exercise_normal_staff_views(context,*,private_response,invitation,publish_gr
         page.get_by_role("button",name="I have an invitation",exact=True).click()
         page.get_by_label("Invitation code",exact=True).fill(invitation["code"])
         phase = "staff-verify-invitation"
-        page.get_by_role("button",name="Verify invitation",exact=True).click()
+        page.get_by_role("button",name="Next",exact=True).click()
         page.get_by_text("Invitation verified. Now create a passkey.",exact=True).wait_for()
         phase = "staff-enroll-passkey"
-        page.get_by_role("button",name="Continue on this device",exact=True).click()
+        page.get_by_role("button",name="Continue",exact=True).click()
         page.locator("#portal-login[data-auth-state=confirmed][data-reviewed-proposals]").wait_for()
         phase = "staff-open-congregation"
         page.get_by_role("button",name="Group and statistics",exact=True).click()
@@ -1034,7 +1034,7 @@ def run_shared_browser_journey(first_context, second_context, *, private_respons
         _check_shared_login_shell(page, unlinked=unlinked)
 
     def confirm(page):
-        page.get_by_role("button", name="Continue on this device", exact=True).click()
+        page.get_by_role("button", name="Continue", exact=True).click()
         page.locator("#portal-login[data-auth-state=confirmed]").wait_for()
 
     def enroll(context, invitation, slot):
@@ -1068,7 +1068,7 @@ def run_shared_browser_journey(first_context, second_context, *, private_respons
 
         phase = f"{slot}-guest"
         visit(page,BETA_ORIGIN+"/",unlinked=True)
-        page.get_by_role("heading",name="No passkey linked to this browser",exact=True).wait_for()
+        page.get_by_role("heading",name="You don’t have access",exact=True).wait_for()
         page.get_by_text("Contact your group overseer or a territory servant for access.",exact=False).wait_for()
         if page.get_by_role("button",name="Sign in with a passkey",exact=True).count():
             raise ValueError("An unlinked browser must not offer an account")
@@ -1080,7 +1080,7 @@ def run_shared_browser_journey(first_context, second_context, *, private_respons
         page.get_by_role("button", name="I have an invitation", exact=True).click()
         page.get_by_label("Invitation code", exact=True).fill(invitation["code"])
         phase = f"{slot}-verify-code"
-        page.get_by_role("button", name="Verify invitation", exact=True).click()
+        page.get_by_role("button", name="Next", exact=True).click()
         page.get_by_text("Invitation verified. Now create a passkey.", exact=True).wait_for()
         phase = f"{slot}-create-passkey"
         confirm(page)

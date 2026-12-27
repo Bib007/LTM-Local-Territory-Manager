@@ -980,17 +980,30 @@ class HAOSOwnedPairTests(fixture.PairingTests):
                         inbox = Connection()
                         mailer = BetaInviteMail(root / "beta-test-mail", recipients=(RECIPIENT,),
                                                 key=KEY, connect=lambda _:inbox)
-                        confirmations = SelectionConfirmation.for_peer(journal, local, admin, mailer=mailer)
+                        confirmations = SelectionConfirmation.for_peer(journal, local, admin, mailer=mailer,
+                                                                       mail_activation=True)
                         preview = confirmations.prepare(token,selection)
                         self.assertEqual(preview["mail_recipients"],[RECIPIENT])
                         # The approval was obtained above to test its actual
                         # guarded bytes and denial paths. The actual form
                         # confirmation now delivers it and submits mock mail.
-                        with patch.object(journal, "approve_peer", return_value=approval) as already_approved:
-                            result = confirmations.commit(token,{"confirmation":preview["confirmation"],
-                                                                 "recipient":RECIPIENT})
+                        request = {"confirmation":preview["confirmation"], "recipient":RECIPIENT,
+                                   "activate":True}
+                        self.assertIsNone(journal.read_portal_access(local,account_id=observed.account_id,
+                            gate=desktop_gate,read_portal=runtime.pointer,deadline=2))
+                        load_gate = HAOSVersionGate.load
+                        with (patch.object(journal, "approve_peer", return_value=approval) as already_approved,
+                              patch.object(HAOSVersionGate, "load", side_effect=lambda root,*,role:
+                                  desktop_gate if role == "desktop" else load_gate(root,role=role))):
+                            result = confirmations.commit(token,request)
+                            self.assertEqual((result["status"],result["activation"]),("mail_accepted","enabled"))
+                            with self.assertRaises(PermissionError):
+                                confirmations.commit(token,request)
+                            # Fresh permit is not a resend of an activated invitation.
+                            fresh = confirmations.prepare(token,selection)
+                            with self.assertRaises(PermissionError):
+                                confirmations.commit(token,dict(request,confirmation=fresh["confirmation"]))
                         already_approved.assert_called_once_with(local,admin,token,expected=selection,for_mail=True)
-                        self.assertEqual(result["status"],"mail_accepted")
                         self.assertEqual(result["code"],issued_in_portal[0].code)
                         posted, = inbox.posts
                         self.assertEqual(posted["to"],[{"email":RECIPIENT}])
@@ -1015,8 +1028,7 @@ class HAOSOwnedPairTests(fixture.PairingTests):
                         self.assertFalse(held)
             self.assertEqual(portal_account_pointer(accounts),created_version)
             access_args = dict(gate=desktop_gate,read_portal=lambda:portal_account_pointer(accounts),deadline=2)
-            self.assertIsNone(journal.read_portal_access(local,account_id=observed.account_id,**access_args))
-            enabled = journal.record_portal_access(local,admin,token,expected=selection,enable=True,**access_args)
+            enabled = journal.read_portal_access(local,account_id=observed.account_id,**access_args)
             self.assertTrue(enabled.enabled)
             self.assertEqual(journal.local_access_stage(local,admin,token,expected=selection),"enabled")
             self.assertEqual(journal.read_portal_access(local,account_id=observed.account_id,**access_args),enabled)
