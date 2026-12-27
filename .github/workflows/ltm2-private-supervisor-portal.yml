@@ -54,6 +54,7 @@ jobs:
         run: |
           if [[ "$LTM_CI_JOURNEY" == shared-receipt ]] &&
              [[ $(git log -1 --format=%s) != '[supervisor-ci] active-beta4-upgrade '* &&
+                $(git log -1 --format=%s) != '[supervisor-ci] normal-journey f31-first-pairing '* &&
                 $(git log -1 --format=%s) != '[supervisor-ci] catalog-journey v3-three-card-and-f71 '* &&
                 $(git log -1 --format=%s) != '[supervisor-ci] catalog-journey v3-shared-owned-normal and-reviewed-f71 '* ]]; then
             exit 0

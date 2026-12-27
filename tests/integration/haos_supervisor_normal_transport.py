@@ -392,6 +392,9 @@ with os.fdopen(os.open(root/name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,
             self.restart(DESK)
             self.await_result(DESK, _DESKTOP_HTTP_READY, self.versions[DESK], seconds=45)
             self.f31_stage("paused", administrator, baseline=baseline)
+            logs = self.run("docker", "logs", "--tail", "60", self.app(DESK))
+            if b"LTM-PORTAL-STARTUP paused" not in (logs.stdout + logs.stderr).splitlines():
+                raise ValueError("Desktop did not confirm skipping the startup probe")
             if self.await_result(DESK, REGISTRY[DESK], seconds=15) != initial:
                 raise ValueError("Pausing changed the installed Desktop credential")
             print("F31 installed first pairing, restart, offline and restart while paused preserved ordinary paper.", flush=True)
@@ -419,7 +422,7 @@ with os.fdopen(os.open(root/name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,
             for log in (result.stdout or b"", result.stderr or b""):
                 allowed = re.findall(rb"(?m)^LTM-DESKTOP-CI "
                     rb"(?:(?:/api/[a-z0-9/-]+ (?:http-[1-5][0-9]{2}|request-failed))|"
-                    rb"(?:f31-[a-z0-9-]+ unexpected-result))$", log)
+                    rb"(?:f31-[a-z0-9-]+ unexpected-result))\r?$", log)
                 if allowed:
                     print(allowed[-1].decode("ascii"), flush=True)
             raise RuntimeError("The installed F31 protected local operation stopped")
@@ -698,14 +701,14 @@ else:
     csrf=csrf_token()
     baseline=packet["baseline"]
     state=call("/api/state")
-    expect(state["haos_pairing_state"]=="paired","f31-saved-pair")
-    deadline=time.monotonic()+15
     if action=="paused":
-        while state.get("haos_transport_at_startup")=="checking" and time.monotonic()<deadline:
-            time.sleep(.2)
-            state=call("/api/state")
-        expect(state.get("haos_transport_at_startup")=="paused","f31-startup-probe-skipped")
+        # Off intentionally hides internal pairing/runtime metadata from
+        # the ordinary browser. Verify continuity separately at the registry.
+        expect("haos_pairing_state" not in state and "haos_transport_at_startup" not in state,
+               "f31-paused-state-is-local-only")
     else:
+        expect(state.get("haos_pairing_state")=="paired","f31-saved-pair")
+        deadline=time.monotonic()+15
         response=call("/api/portal/connection-test",{})
         # Busy explicitly means no probe was run. Never retry a failed or
         # ambiguous verification, only another worker holding the probe lock.

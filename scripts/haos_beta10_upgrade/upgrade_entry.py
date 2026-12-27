@@ -21,6 +21,28 @@ FRESH_PROFILE = "ltm-2.0-beta-fictional"
 FRESH_STAGE = "fresh-fictional-profile"
 PAIRED_EXISTING_STAGE = "paired-existing-fictional-profile"
 FRESH_MARK = {"profile": FRESH_PROFILE, "schema": 1}
+NORMAL_EMPTY_MARK = {"profile": FRESH_PROFILE, "schema": 1, "origin": "empty-normal-beta"}
+
+
+def normal_empty_profile(volume):
+    """Select a genuinely empty Beta volume, never an unproved migration."""
+    if not stat.S_ISDIR(volume.lstat().st_mode):
+        raise ValueError("The private volume must be a real directory")
+    entries = {entry.name for entry in volume.iterdir()}
+    if entries <= {"options.json"}:
+        return True
+    # Paths and marker are checked again as the fixed runtime owner before
+    # any access to the profile; old layouts must take their existing path.
+    return (FRESH_PROFILE in entries
+            and entries <= {"options.json", FRESH_PROFILE, "ltm-deployment"})
+
+
+def normal_empty_password(options):
+    password = options.get("password")
+    if type(password) is not str or not 12 <= len(password) <= 1024:
+        raise ValueError("Set the Desktop Beta password in HAOS (12 characters or more)")
+    return password
+
 UID = GID = 10002
 
 
@@ -383,12 +405,13 @@ def _prepare_paired_existing_boot(volume):
 
 
 @contextmanager
-def _fresh_workspace(volume, store_factory, lock_factory, *, paired=False):
+def _fresh_workspace(volume, store_factory, lock_factory, *, paired=False, normal_empty=False):
     """An explicit 2.0 fictional profile, independent of the legacy app state."""
     base = volume / FRESH_PROFILE
     inspect(base, folder=True)
     workspace = base / "workspace"
     profile = base / "profile.json"
+    marker = NORMAL_EMPTY_MARK if normal_empty else FRESH_MARK
     with ExitStack() as lifetime:
         lock_path = base / "startup.lock"
         if os.path.lexists(lock_path):
@@ -407,7 +430,7 @@ def _fresh_workspace(volume, store_factory, lock_factory, *, paired=False):
         else:
             inspect(workspace, folder=True)
             inspect(profile)
-            if json.loads(profile.read_text()) != FRESH_MARK:
+            if json.loads(profile.read_text()) != marker:
                 raise ValueError("Unknown fictional profile format")
             for folder, directories, files in os.walk(workspace, followlinks=False):
                 for name in directories:
@@ -419,19 +442,22 @@ def _fresh_workspace(volume, store_factory, lock_factory, *, paired=False):
         if new:
             from access import write_private
             store.mutate("settings.save", {"external_data_enabled": False})
-            for number in range(1, 4):
-                store.mutate("card.save", {"number": f"TEST-{number}", "name": f"Fiktivt distrikt {number}",
-                                           "kind": "By", "temporary": True})
-            store.mutate("publisher.save", {"name": "Fiktiv forkynder", "group": "Fiktiv gruppe"})
-            write_private(profile, FRESH_MARK)
+            if not normal_empty:
+                for number in range(1, 4):
+                    store.mutate("card.save", {"number": f"TEST-{number}", "name": f"Fiktivt distrikt {number}",
+                                               "kind": "By", "temporary": True})
+                store.mutate("publisher.save", {"name": "Fiktiv forkynder", "group": "Fiktiv gruppe"})
+            write_private(profile, marker)
         yield store
 
 
 def launch(volume, *, port=8788, options=None, normal_private_beta=False, operator_root=None,
-           expected_normal_version=None):
+           expected_normal_version=None, normal_empty=False):
     _paired_import_root()
-    fresh_profile = (STAGE / FRESH_STAGE).is_file()
-    same_profile = normal_private_beta or (STAGE / PAIRED_EXISTING_STAGE).is_file()
+    if normal_empty and (not normal_private_beta or operator_root is not None):
+        raise ValueError("Empty profile is only available to the normal fresh Beta")
+    fresh_profile = normal_empty or (STAGE / FRESH_STAGE).is_file()
+    same_profile = (normal_private_beta and not normal_empty) or (STAGE / PAIRED_EXISTING_STAGE).is_file()
     if normal_private_beta and any((STAGE / name).exists() for name in
             (FRESH_STAGE, PAIRED_EXISTING_STAGE, "ci-owned-login", "ci-local-peer",
              "ci-restart.json", "supervisor-loopback-only")):
@@ -467,7 +493,7 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
         inspect(root / "app.lock")
     with ExitStack() as lifetime:
         capsule = volume / "ltm-desktop-peer-fictional-beta1"
-        paired = fresh_profile and os.path.lexists(capsule / "haos-sync.json")
+        paired = fresh_profile and not normal_empty and os.path.lexists(capsule / "haos-sync.json")
         congregation_transport = ((fresh_profile or same_profile) and options.get("congregation_peer_transport") is True
                                   and not is_ci_restart)
         if congregation_transport and paired:
@@ -480,7 +506,8 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
             if paired:
                 from scripts.ltm2_haos_desktop_sync import open_paired_workspace
                 store_factory = open_paired_workspace
-            store = lifetime.enter_context(_fresh_workspace(volume, store_factory, acquire_lock, paired=paired))
+            store = lifetime.enter_context(_fresh_workspace(
+                volume, store_factory, acquire_lock, paired=paired, normal_empty=normal_empty))
         else:
             credential = None
             if same_profile:
@@ -679,6 +706,7 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
                 with server.portal_probe_lock:
                     if normal_private_beta and not background_portal_contact_allowed(store):
                         server.haos_transport_at_startup = "paused"
+                        print("LTM-PORTAL-STARTUP paused", flush=True)
                         return
                     link,version = confirm_startup_connection(
                         check_data_version=(deployment_root / "beta-data-version.json").is_file())

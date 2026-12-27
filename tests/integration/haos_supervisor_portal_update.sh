@@ -295,6 +295,24 @@ bootstrap_supervisor() {
   echo 'Official isolated Supervisor ready (not a physical HAOS system).'
 }
 
+if [[ $fresh_profile == --normal-journey &&
+      ( $subject == '[supervisor-ci] normal-journey f31-empty-install '* ||
+        ( ${LTM_CI_JOURNEY:-} == shared-receipt &&
+          $subject == '[supervisor-ci] normal-journey f31-first-pairing '* ) ) ]]; then
+  desktop_stage="$temp/normal-desktop/distrikt"
+  [[ $(cat "$desktop_stage/source-commit.txt") == "$revision" ]]
+  wait_for 120 nested_isolated
+  docker exec "$name" mkdir -p /mnt/supervisor/apps/local/ltm-test
+  # Only the unaltered candidate Desktop is present. No historical workspace,
+  # copied credentials/data, witness or Portal package enters this test.
+  docker cp "$desktop_stage" "$name:/mnt/supervisor/apps/local/ltm-test/"
+  bootstrap_supervisor
+  wait_for 35 store_offers local_distrikt_beta "$normal_desktop_version"
+  ha apps install local_distrikt_beta
+  PYTHONPATH=.:distrikt/app python3 tests/integration/haos_f31_empty_install.py "$name" "$revision"
+  exit 0
+fi
+
 if [[ $fresh_profile == --candidate-startup || $fresh_profile == --candidate-pair || -n $owned_login ]]; then
   stage_fresh_desktop
   if [[ -n $owned_login ]]; then

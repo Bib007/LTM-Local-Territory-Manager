@@ -41,3 +41,51 @@ class FreshDesktopProfileTests(unittest.TestCase):
             with _fresh_workspace(self.volume, Store, acquire_lock):
                 self.fail("An unrelated workspace was opened")
         self.assertTrue((self.fresh / "workspace" / "canary").exists())
+
+
+class NormalEmptyDesktopProfileTests(unittest.TestCase):
+    def setUp(self):
+        self.volume = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.addCleanup(os.umask, os.umask(0o077))
+
+    def test_normal_volume_starts_without_seeding_and_keeps_new_paper_records(self):
+        from scripts.haos_beta10_upgrade.upgrade_entry import normal_empty_profile
+
+        (self.volume / "options.json").write_text("{}")
+        self.assertTrue(normal_empty_profile(self.volume))
+        (self.volume / FRESH_PROFILE).mkdir(mode=0o700)
+        with _fresh_workspace(self.volume, Store, acquire_lock, normal_empty=True) as store:
+            state = store.state()
+            self.assertEqual((state["cards"], state["publishers"]), ([], []))
+            self.assertIsNot(state["settings"].get("portal_opt_in"), True)
+            store.mutate("card.save", {"number": "F31-01", "name": "Fiktivt papirkort",
+                                       "kind": "By", "temporary": True})
+        (self.volume / "ltm-deployment").mkdir()
+        self.assertTrue(normal_empty_profile(self.volume))
+        with _fresh_workspace(self.volume, Store, acquire_lock, normal_empty=True) as store:
+            self.assertEqual([card["number"] for card in store.state()["cards"]], ["F31-01"])
+
+    def test_unknown_or_earlier_volume_is_not_an_empty_install(self):
+        from scripts.haos_beta10_upgrade.upgrade_entry import normal_empty_profile
+
+        (self.volume / "distrikt-beta").mkdir()
+        (self.volume / "distrikt-beta" / "canary").write_bytes(b"untouched")
+        self.assertFalse(normal_empty_profile(self.volume))
+        self.assertEqual((self.volume / "distrikt-beta" / "canary").read_bytes(), b"untouched")
+
+    def test_existing_seeded_fixture_is_not_adopted_as_a_normal_empty_profile(self):
+        (self.volume / FRESH_PROFILE).mkdir(mode=0o700)
+        with _fresh_workspace(self.volume, Store, acquire_lock) as store:
+            self.assertEqual(len(store.state()["cards"]), 3)
+        with self.assertRaisesRegex(ValueError, "Unknown fictional profile format"):
+            with _fresh_workspace(self.volume, Store, acquire_lock, normal_empty=True):
+                self.fail("The seeded test profile was silently adopted")
+
+    def test_requires_an_explicit_password(self):
+        from scripts.haos_beta10_upgrade.upgrade_entry import normal_empty_password
+
+        for value in (None, "", "short", True, "X"*1025):
+            with self.subTest(value=type(value).__name__):
+                with self.assertRaises(ValueError):
+                    normal_empty_password({"password": value})
+        self.assertEqual(normal_empty_password({"password": "Fake-Desktop-Pass"}), "Fake-Desktop-Pass")
