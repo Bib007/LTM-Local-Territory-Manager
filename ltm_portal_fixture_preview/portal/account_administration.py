@@ -300,6 +300,11 @@ class AccountAdministration:
             role, group, state = c.role, c.group_id, "active"
 
         if c.action in ("snapshot", "reactivate"):
+            from .haos_account_store import group_quarantine_table
+            # A group-specific quarantine can only be retired by a future
+            # reviewed target-recovery capability, not an ordinary command.
+            require(not group_quarantine_table(self._db) or self._db.execute(
+                "SELECT 1 FROM haos_group_quarantine WHERE account_id=?",(c.account_id,)).fetchone() is None)
             self._db.execute("UPDATE publishers SET group_id=? WHERE publisher_id=?",
                              (group, c.publisher_id))
         self._db.execute("""UPDATE account_authorization SET role=?,group_id=?,state=?

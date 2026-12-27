@@ -198,9 +198,10 @@ def _desktop_deadline(cycle):
 
 
 def _readonly(value):
-    # All minimized statistics leaves are immutable strings or integers.
     if type(value) is dict:
         return MappingProxyType({key: _readonly(item) for key, item in value.items()})
+    if type(value) is list:
+        return tuple(_readonly(item) for item in value)
     return value
 
 
@@ -282,12 +283,12 @@ class AccessPolicy:
         self._fresh(auth.freshness, instance)
         return auth, instance
 
-    def _projection(self, projection, instance, revision_key):
+    def _projection(self, projection, instance, revision_key, *, versions=("1.0.0",)):
         require(type(projection) is Projection and projection.active is True)
         self._fresh(projection.freshness, instance)
         data = projection.payload
         version, revision = fields(data, ("projection_version", revision_key))
-        require(version == "1.0.0" and positive(revision) == positive(projection.current_revision))
+        require(version in versions and positive(revision) == positive(projection.current_revision))
         return data
 
     def _card(self, card_id, instance):
@@ -574,7 +575,12 @@ class AccessPolicy:
     def congregation_statistics(self, session, *, filters=None):
         _, instance = self._actor(session)
         require(filters is None)  # No group/person/time/filter or alternate query shape.
-        data = self._projection(self._authority.statistics(), instance, "statistics_revision")
+        from .congregation_stats_contract import (BASE_VERSION, REVIEWED_DETAIL_VERSION,
+                                                  reviewed_statistics_details, validate_statistics_envelope)
+        data = self._projection(self._authority.statistics(), instance, "statistics_revision",
+                                versions=(BASE_VERSION, REVIEWED_DETAIL_VERSION))
+        if data["projection_version"] == REVIEWED_DETAIL_VERSION:
+            validate_statistics_envelope(data)
         period_keys = ("start", "end", "completions", "territories", "completed_territories",
                        "missing", "assigned", "home", "missing_assigned", "missing_home")
         totals_keys = ("visit_points", "unknown_visit_cards", "complete_visit_points", "temporary_cards")
@@ -587,6 +593,9 @@ class AccessPolicy:
             start, end, *counts = fields(period, period_keys)
             require(day(start) <= day(end))
             output["periods"][name] = dict(zip(period_keys, (start, end, *map(nonnegative, counts))))
+        if data["projection_version"] == REVIEWED_DETAIL_VERSION:
+            output["reviewed_detail"] = reviewed_statistics_details(
+                data["reviewed_detail"], as_of=day(output["as_of"]))
         # Exact totals can identify a person by subtraction, even without filters.
         # Fail closed unless the trusted disclosure service explicitly certifies
         # this exact minimized output against small cells, complements, all prior

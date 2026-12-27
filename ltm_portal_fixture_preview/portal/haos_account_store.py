@@ -12,6 +12,93 @@ from .storage import (_check_files, _create_file, _execute_script, _journal, _pr
 APPLICATION_ID = 0x4C544841
 SCHEMA_VERSION = 16  # Account, passkey, invitation and C18 emergency-stop tables.
 FILE = "account-store.sqlite3"
+_LAST_SIGN_IN = """CREATE TABLE haos_last_sign_in (
+    account_id TEXT PRIMARY KEY NOT NULL REFERENCES accounts(account_id),
+    revision INTEGER NOT NULL CHECK(revision>0),
+    utc_stamp INTEGER NOT NULL CHECK(utc_stamp BETWEEN 1 AND 253402300799)
+) STRICT"""
+
+
+_GROUP_QUARANTINE = """CREATE TABLE haos_group_quarantine (
+    account_id TEXT PRIMARY KEY NOT NULL REFERENCES accounts(account_id),
+    publisher_id TEXT NOT NULL, old_group_id TEXT NOT NULL, target_group TEXT NOT NULL,
+    access_revision INTEGER NOT NULL CHECK(access_revision>1),
+    desktop_revision INTEGER NOT NULL CHECK(desktop_revision>1)
+) STRICT"""
+
+
+def group_quarantine_table(db):
+    info = db.execute("SELECT sql FROM sqlite_schema WHERE name='haos_group_quarantine'").fetchone()
+    require(info is None or info == (_GROUP_QUARANTINE,))
+    return info is not None
+
+
+_GROUP_TARGET_READY = """CREATE TABLE haos_group_target_ready (
+    account_id TEXT PRIMARY KEY NOT NULL REFERENCES haos_group_quarantine(account_id),
+    target_group_id TEXT NOT NULL REFERENCES groups(group_id), target_label TEXT NOT NULL,
+    access_revision INTEGER NOT NULL CHECK(access_revision>1),
+    desktop_revision INTEGER NOT NULL CHECK(desktop_revision>1)
+) STRICT"""
+
+
+def group_target_ready_table(db):
+    info=db.execute("SELECT sql FROM sqlite_schema WHERE name='haos_group_target_ready' AND type='table'").fetchone()
+    require(info is None or info == (_GROUP_TARGET_READY,))
+    return info is not None
+
+
+_GROUP_RECOVERY_TICKET = """CREATE TABLE haos_group_recovery_ticket (
+    account_id TEXT PRIMARY KEY NOT NULL REFERENCES haos_group_target_ready(account_id),
+    target_group_id TEXT NOT NULL REFERENCES groups(group_id),
+    revision INTEGER NOT NULL CHECK(revision>1), sequence INTEGER NOT NULL CHECK(sequence>0),
+    issued INTEGER NOT NULL, expires INTEGER NOT NULL CHECK(expires>issued),
+    state TEXT NOT NULL CHECK(state IN ('issued','redeemed'))
+) STRICT"""
+
+
+def group_recovery_ticket_table(db):
+    info=db.execute("SELECT sql FROM sqlite_schema WHERE name='haos_group_recovery_ticket' AND type='table'").fetchone()
+    require(info is None or info == (_GROUP_RECOVERY_TICKET,))
+    return info is not None
+
+
+_GROUP_REGISTRATION = """CREATE TABLE haos_group_registration (
+    account_id TEXT PRIMARY KEY NOT NULL REFERENCES haos_group_recovery_ticket(account_id),
+    challenge BLOB NOT NULL CHECK(length(challenge)=32),
+    client_context TEXT NOT NULL CHECK(length(client_context)=64), expiry INTEGER NOT NULL,
+    credential_id BLOB UNIQUE, public_key BLOB, sign_count INTEGER,
+    CHECK((credential_id IS NULL AND public_key IS NULL AND sign_count IS NULL)
+          OR (credential_id IS NOT NULL AND public_key IS NOT NULL AND sign_count IS NOT NULL
+              AND length(credential_id) BETWEEN 1 AND 1023 AND length(public_key) BETWEEN 1 AND 4096
+              AND sign_count BETWEEN 0 AND 4294967295))
+) STRICT"""
+
+
+def group_registration_table(db):
+    info=db.execute("SELECT sql FROM sqlite_schema WHERE name='haos_group_registration' AND type='table'").fetchone()
+    require(info is None or info == (_GROUP_REGISTRATION,))
+    return info is not None
+
+
+_GROUP_PENDING_REMAP = """CREATE TABLE haos_group_pending_remap (
+    account_id TEXT PRIMARY KEY NOT NULL REFERENCES haos_group_registration(account_id),
+    target_group_id TEXT NOT NULL REFERENCES groups(group_id),
+    credential_digest TEXT NOT NULL CHECK(length(credential_digest)=64),
+    retired_access_revision INTEGER NOT NULL CHECK(retired_access_revision>1)
+) STRICT"""
+
+
+def group_pending_remap_table(db):
+    entry=db.execute("SELECT sql FROM sqlite_schema WHERE name='haos_group_pending_remap'").fetchone()
+    require(entry is None or entry==(_GROUP_PENDING_REMAP,))
+    return entry is not None
+
+
+def last_sign_in_table(db):
+    info = db.execute("SELECT sql FROM sqlite_schema WHERE name='haos_last_sign_in' AND type='table'").fetchone()
+    require(info is None or info == (_LAST_SIGN_IN,))
+    return info is not None
+
 
 
 def _schema_for(db, scripts):
@@ -87,6 +174,18 @@ class HAOSAccountStore:
             scripts = _scripts()
             with closing(self._connect()) as db, closing(sqlite3.connect(":memory:")) as expected:
                 _schema_for(expected, scripts)
+                if last_sign_in_table(db):
+                    expected.execute(_LAST_SIGN_IN)
+                if group_quarantine_table(db):
+                    expected.execute(_GROUP_QUARANTINE)
+                if group_target_ready_table(db):
+                    expected.execute(_GROUP_TARGET_READY)
+                if group_recovery_ticket_table(db):
+                    expected.execute(_GROUP_RECOVERY_TICKET)
+                if group_registration_table(db):
+                    expected.execute(_GROUP_REGISTRATION)
+                if group_pending_remap_table(db):
+                    expected.execute(_GROUP_PENDING_REMAP)
                 require(_schema(db) == _schema(expected)
                         and db.execute("SELECT version,checksum FROM schema_migrations ORDER BY version"
                                        ).fetchall() == _journal(scripts, SCHEMA_VERSION)

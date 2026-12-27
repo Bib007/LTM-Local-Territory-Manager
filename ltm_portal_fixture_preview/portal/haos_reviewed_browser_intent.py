@@ -10,7 +10,7 @@ from .paired_beta_intent import PairedBetaIntentAdmission, _TABLE
 from .reservations import Reservations
 from .session_security import Request
 
-OPERATIONS = frozenset(("cards.claim","loans.return"))
+OPERATIONS = frozenset(("cards.claim","loans.return","loans.retain"))
 
 
 class ReviewedHAOSIntentAdmission(PairedBetaIntentAdmission):
@@ -30,8 +30,14 @@ class ReviewedHAOSIntentAdmission(PairedBetaIntentAdmission):
         return transport is not None and transport is self._owner and not transport._fictional_session
 
     def _reader(self):
+        from .haos_offer_ack_browser import _ReviewedAckCatalogRead, _ReviewedV3MemberRehearsal, _ReviewedOwnedV3Claim
+
         reader = self._owner._reviewed_card_reader
-        require(type(reader) is _ReviewedBrowserRead)
+        # Only the exact sealed ACK reader; never arbitrary subclasses or
+        # the separate child/activation rehearsal adapters.
+        require(type(reader) is _ReviewedBrowserRead
+                or type(reader) is _ReviewedAckCatalogRead and reader.writable is True
+                or type(reader) in (_ReviewedV3MemberRehearsal,_ReviewedOwnedV3Claim))
         return reader
 
     def routes(self):
@@ -43,6 +49,10 @@ class ReviewedHAOSIntentAdmission(PairedBetaIntentAdmission):
             ProtectedCardDelivery._return_body(raw)
             return True
 
+        def validate_retain(raw):
+            ProtectedCardDelivery._retain_body(raw,physical=False)
+            return True
+
         def offer(_policy,session,evidence):
             return self.stage(session,evidence)
 
@@ -50,7 +60,8 @@ class ReviewedHAOSIntentAdmission(PairedBetaIntentAdmission):
             return self.stage(session,evidence,retry=True)
 
         return {"cards.claim":Route(validate_claim,offer,retry),
-                "loans.return":Route(validate_return,offer,retry)}
+                "loans.return":Route(validate_return,offer,retry),
+                "loans.retain":Route(validate_retain,offer,retry)}
 
     def _candidate(self, session, evidence):
         require(self._db.in_transaction and type(evidence) is VerifiedEnvelope

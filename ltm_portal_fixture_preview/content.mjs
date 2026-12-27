@@ -1485,8 +1485,9 @@ function nonce() {
 function newIds() {
   return { request_id: crypto.randomUUID(), operation_id: crypto.randomUUID() };
 }
-async function createContentClient(descriptor, trustedFingerprint) {
-  return createPinnedClient(descriptor, trustedFingerprint, V1);
+async function createContentClient(descriptor, trustedFingerprint, { reviewedTransfer = false } = {}) {
+  require2(typeof reviewedTransfer === "boolean");
+  return createPinnedClient(descriptor, trustedFingerprint, V1, reviewedTransfer);
 }
 async function createFixtureV2ContentClient(descriptor, trustedFingerprint) {
   const match = /^https:\/\/ltm-portal-fixture[.]test:([1-9][0-9]{3,4})$/.exec(location.origin);
@@ -1494,7 +1495,8 @@ async function createFixtureV2ContentClient(descriptor, trustedFingerprint) {
   require2(port >= 1024 && port <= 65535 && port !== 8787 && port !== 8788);
   return createPinnedClient(descriptor, trustedFingerprint, FIXTURE_V2);
 }
-async function createPinnedClient(descriptor, trustedFingerprint, spec) {
+async function createPinnedClient(descriptor, trustedFingerprint, spec, reviewedTransfer = false) {
+  require2(reviewedTransfer === false || reviewedTransfer === true && spec === V1);
   const [profile, version, endpoint] = spec;
   exact(descriptor, descriptorFields);
   const d = JSON.parse(canonical(descriptor));
@@ -1653,9 +1655,17 @@ async function createPinnedClient(descriptor, trustedFingerprint, spec) {
       require2(phase === "ready" && !busy && context);
       require2(signal === void 0 || ["cards.mine", "cards.detail", "cards.available", "ib.entries", "ib.cases.mine", "cards.s12"].includes(operation) && signal instanceof AbortSignal);
       const kind = context.kind;
-      require2(operation === "session.logout" || kind === "authenticated" && (domain.has(operation) || operation === "session.rotate") || kind !== "authenticated" && (operation === "auth.options" || operation === "auth.complete") || kind === "pre_auth" && ["auth.recover", "auth.invitation.verify"].includes(operation));
+      require2(operation === "session.logout" || kind === "authenticated" && (domain.has(operation) || operation === "session.rotate") || kind !== "authenticated" && (operation === "auth.options" || operation === "auth.complete") || kind === "pre_auth" && ["auth.recover", "auth.invitation.verify"].includes(operation) || kind === "pre_auth" && reviewedTransfer && spec === V1 && ["auth.transfer.redeem", "auth.transfer.register"].includes(operation));
       busy = true;
-      const transition = ["auth.complete", "auth.recover", "auth.invitation.verify", "session.rotate", "session.logout"].includes(operation);
+      const transition = [
+        "auth.complete",
+        "auth.recover",
+        "auth.invitation.verify",
+        "session.rotate",
+        "session.logout",
+        "auth.transfer.redeem",
+        "auth.transfer.register"
+      ].includes(operation);
       try {
         const out = await exchange(operation, payload, ids, signal);
         if (out.status === "rejected") return out;

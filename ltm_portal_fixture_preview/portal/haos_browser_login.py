@@ -33,9 +33,9 @@ def _internal(login):
         views, ib = value._directory_views, value._reviewed_ib_display
         normal_ib = value._normal_fictional_ib
         if normal_ib is not None:
-            from .haos_ib_anchor import HAOSFictionalIBRoutes
+            from .haos_ib_anchor import HAOSFictionalIBRoutes, IB_MUTATIONS, IB_READS
             if (type(normal_ib) is not HAOSFictionalIBRoutes or normal_ib.owner is not value or ib is not None
-                    or set(normal_ib.routes) != {"ib.entries","ib.date.requests","ib.cases.mine"}
+                    or set(normal_ib.routes) != (IB_MUTATIONS|IB_READS)
                     or any(value._routes.get(op) is not route for op,route in normal_ib.routes.items())):
                 raise TypeError("Unexpected normal fictional IB composition")
             expected |= frozenset(normal_ib.routes)
@@ -99,8 +99,12 @@ def publisher_start_link(login, invitation):
     """Private invitation handoff. The one-time code is never put in the URL."""
     if type(invitation) is not PublisherInvitation or invitation.origin != BETA_ORIGIN:
         raise ValueError("A local Beta invitation is required")
-    id_ = uuid(invitation.account_id)
-    return BETA_ORIGIN + "/#" + urlencode({"account": id_, "device-key": digest(_descriptor(login))})
+    return _account_start_link(login, invitation.account_id)
+
+
+def _account_start_link(login, account):
+    """The fragment carries the verified device fingerprint, never a recovery code."""
+    return BETA_ORIGIN + "/#" + urlencode({"account": uuid(account), "device-key": digest(_descriptor(login))})
 
 
 def create_haos_browser_login(login, *, bundle):
@@ -111,6 +115,8 @@ def create_haos_browser_login(login, *, bundle):
     attrs = "data-reviewed-card-reads" if reviewed else ("data-owned-card-reads" if routes else "")
     if _OWNED_CARD_ACTIONS <= routes.keys():
         attrs += " data-reviewed-card-actions" if reviewed else " data-owned-card-actions"
+    if getattr(_internal(login),"_transfer_browser",False) is True:
+        attrs += " data-reviewed-transfer-recovery"
     extra_assets = ()
     directory_group = reviewed and (_internal(login)._directory_views is not None
                                     or _internal(login)._directory_statistics is not None)
@@ -127,8 +133,13 @@ def create_haos_browser_login(login, *, bundle):
         attrs += " data-reviewed-ib-display"
         extra_assets += ("protected-ib-list.mjs",)
         if editable_ib:
-            attrs += " data-reviewed-ib-cases"
-            extra_assets += ("ib-case-summary.mjs",)
+            import json
+            from html import escape
+            from .haos_ib_anchor import REPORT_ADDRESS, REPORT_NOTE
+
+            fixture_ib = escape(json.dumps({"address":REPORT_ADDRESS,"note":REPORT_NOTE}),quote=True)
+            attrs += f' data-reviewed-ib-cases data-reviewed-ib-fixtures="{fixture_ib}"'
+            extra_assets += ("ib-case-summary.mjs", "ib-note.mjs")
     if type(bundle) is not bytes or not 1 <= len(bundle) <= 2_000_000:
         raise ValueError("A staged browser bundle is required")
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, debug=False)
@@ -145,17 +156,12 @@ def create_haos_browser_login(login, *, bundle):
     async def index():
         return HTMLResponse("""<!doctype html>
 <html lang="da"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>LTM Portal Beta</title><link rel="stylesheet" href="/portal.css">
 <script type="module" src="/haos-login.mjs"></script></head>
 <body class="haos-portal">
 <header class="shell-header"><div class="frame haos-header">
-<div class="brand"><svg class="haos-mark" viewBox="0 0 36 36" aria-hidden="true">
-<rect x=".5" y=".5" width="35" height="35" rx="8" fill="#19232c" stroke="#34516a"/>
-<path d="M7 25V12l7-4v15l-5 3c-1 .6-2 0-2-1zm8-17 7 4v13l-7-3zm8 4 5-3c1-.6 2 0 2 1v15l-7 3z" fill="#1399f6"/>
-<path d="M22 33a2.5 2.5 0 0 1 0-5h.9a3.7 3.7 0 0 1 7 .1h.6a2.4 2.4 0 1 1 0 4.9z" fill="#19232c" stroke="#88cdfb" stroke-width="1.1"/>
-<path d="M25 29.7a1.8 1.8 0 0 1 3-.8l.5.6m0-.9v.9h-1m1.6 1.4a1.8 1.8 0 0 1-3 .8l-.5-.6m0 .9v-.9h1" fill="none" stroke="#1399f6" stroke-width=".75" stroke-linecap="round" stroke-linejoin="round"/>
-</svg><span>LTM Portal</span><span class="haos-beta">Beta</span></div>
+<div class="brand"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" class="haos-mark" aria-hidden="true"><defs><linearGradient id="blue" x1="0" y1="0" x2=".8" y2="1"><stop stop-color="#04afff"/><stop offset="1" stop-color="#0879ee"/></linearGradient><radialGradient id="black" cx=".2" cy="0" r="1.15"><stop stop-color="#24282d"/><stop offset="1" stop-color="#08090b"/></radialGradient></defs><rect x="1" y="1" width="94" height="94" rx="24" fill="url(#black)" stroke="#30363c" stroke-width=".6"/><g fill="url(#blue)" stroke="#39a7ff" stroke-width=".35" stroke-linejoin="round"><path d="M20 34Q20 30 24 28L37 21Q38 20 38 22V67L25 75Q20 78 20 73Z"/><path d="M43 21Q42 20 42 22V68L56 77Q57 78 57 76V31Z"/><path d="M62 30 73 23Q79 19 79 26V66Q79 70 75 72L62 80Q61 81 61 79V32Q61 31 62 30Z"/></g><g transform="translate(43 39) scale(.58)" stroke-linecap="round" stroke-linejoin="round"><path d="M33 84 H68 A11.5 11.5 0 0 0 68 61 Q66 61 64 62 A15 15 0 0 0 35 62 A11 11 0 1 0 33 84Z" fill="#101820" stroke="#080c12" stroke-width="5"/><path d="M33 84 H68 A11.5 11.5 0 0 0 68 61 Q66 61 64 62 A15 15 0 0 0 35 62 A11 11 0 1 0 33 84Z" fill="#101820" stroke="#f3f8ff" stroke-width="2.6"/><g transform="translate(40.4 60.5) scale(.8)" fill="none" stroke="#22adff" stroke-width="2.5"><path d="M3 12a9 9 0 0 1 9-9 9 9 0 0 1 6.7 3L21 8 M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9 9 0 0 1-6.7-3L3 16 M8 16H3v5"/></g></g></svg><span>LTM Portal</span><span class="haos-beta">Beta</span></div>
 <label class="locale"><span data-entry-copy="language">Sprog</span>
 <select id="language" aria-label="Sprog"><option value="da">Dansk</option><option value="en">English</option></select></label>
 </div></header>
@@ -171,6 +177,7 @@ def create_haos_browser_login(login, *, bundle):
 <p id="login-message" role="status">Kontakt din gruppetilsynsmand eller en distriktstjener for at få adgang.</p>
 </section>
 <section id="portal-login" class="panel" __CARD_READS__ hidden></section>
+<section id="portal-transfer-recovery" class="panel" hidden></section>
 <p id="login-entry-hint" class="haos-shortcut" hidden></p>
 <button type="button" class="haos-shortcut" id="login-forget" hidden>Glem denne browser</button>
 <p id="login-shortcut" class="haos-shortcut" hidden></p>

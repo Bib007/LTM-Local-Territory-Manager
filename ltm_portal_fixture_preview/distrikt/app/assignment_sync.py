@@ -51,7 +51,7 @@ def read_synthetic_prefix(store, peer_store, connection, credential_id, *, limit
     return batch
 
 def capture_synthetic_snapshot(store, peer_store, connection, credential_id, *, targeted=None,
-                               owned_card_profile=False, pending_owned_card=False):
+                               owned_card_profile=False, pending_owned_card=False, next_targeted_span=False):
     """Out-of-band evidence for a synthetic integration fixture only.
 
     The caller receives a copy of the exact committed prefix and current
@@ -59,14 +59,20 @@ def capture_synthetic_snapshot(store, peer_store, connection, credential_id, *, 
     """
     require(type(peer_store) is DesktopPeerStore and type(owned_card_profile) is bool
             and type(pending_owned_card) is bool and (not pending_owned_card or owned_card_profile)
-            and (not owned_card_profile or type(targeted) is bytes))
+            and (not owned_card_profile or type(targeted) is bytes)
+            and type(next_targeted_span) is bool
+            and (not next_targeted_span or type(targeted) is bytes and not owned_card_profile))
     return _capture_snapshot(store,peer_store,connection,credential_id,targeted=targeted,
-        owned_card_profile=owned_card_profile,pending_owned_card=pending_owned_card)
+        owned_card_profile=owned_card_profile,pending_owned_card=pending_owned_card,
+        next_targeted_span=next_targeted_span)
 
 
 def _capture_snapshot(store, peer_store, connection, credential_id, *, targeted=None, shared_group=None,
-                      owned_card_profile=False, pending_owned_card=False, terminal_return=False, shared_member=False):
+                      owned_card_profile=False, pending_owned_card=False, terminal_return=False, shared_member=False,
+                      next_targeted_span=False, addressed_release=False):
     require(type(terminal_return) is bool and (not terminal_return or (owned_card_profile and not pending_owned_card)))
+    require(type(addressed_release) is bool and (not addressed_release or
+            (terminal_return and type(targeted) is bytes and shared_group is None and not next_targeted_span)))
     require(type(shared_member) is bool and (not shared_member or
             (shared_group is not None and terminal_return and not pending_owned_card)))
     require(shared_group is None or (type(shared_group) is bytes and targeted is None
@@ -113,9 +119,18 @@ def _capture_snapshot(store, peer_store, connection, credential_id, *, targeted=
             # targeted grant. Legacy callers retain the first-event-only rule.
             recipient,batch = decode_targeted_offer(targeted)
             require((batch["from_sequence"],batch["to_sequence"],current["stream_sequence"],delivery_high(outbox.db))
-                    == (2,4,4,1 if pending_owned_card else 4))
+                    == (2,4,5 if addressed_release else 4,1 if pending_owned_card else 4))
             delivery_batch(outbox.db,current,2,4,targeted)
             require_shared_range(outbox.db,1,1)
+        elif next_targeted_span:
+            # Isolated targeted-receipt harness only. A past or partial span
+            # never stands in for the one exact next unacknowledged offer.
+            from portal.haos_targeted_reservation import decode_targeted_offer
+
+            _,batch = decode_targeted_offer(targeted)
+            first,last = batch["from_sequence"],batch["to_sequence"]
+            require(first > 1 and first == delivery_high(outbox.db)+1 and last == current["stream_sequence"])
+            delivery_batch(outbox.db,current,first,last,targeted)
         else:
             delivery_batch(outbox.db,current,1,current["stream_sequence"],targeted)
         events = [json.loads(row[0]) for row in outbox.db.execute(
@@ -140,12 +155,33 @@ def _capture_snapshot(store, peer_store, connection, credential_id, *, targeted=
         if owned_card_profile:
             from datetime import datetime, timezone
             if terminal_return:
-                require(len(inbound) <= 2)
-                for seq,raw,_ in inbound:
+                from portal.card_delivery import NORMAL_CARD_HISTORY_LIMIT
+
+                require(len(inbound) <= NORMAL_CARD_HISTORY_LIMIT)
+                for index,(seq,raw,_) in enumerate(inbound,1):
                     saved = json.loads(raw)
-                    require(seq in (1,2) and saved["event_type"] == ("digital.claim","digital.return")[seq-1]
+                    kind = saved["event_type"]
+                    terminal = len(inbound)-int(addressed_release)
+                    # An ordinary poll can repeat after a retain but before a
+                    # return. Only the addressed release requires a closed prefix.
+                    valid = (kind == "digital.claim" if seq == 1 else
+                             kind == "digital.retain" if seq < terminal else
+                             (kind == "digital.return" or
+                              (not addressed_release and kind == "digital.retain")) if seq == terminal else
+                             addressed_release and seq == len(inbound) and kind == "reservation.surrender")
+                    require(seq == index and valid
                             and (saved["payload"]["card_id"],saved["payload"]["generation"])
                                 == ((group_scope or recipient).card_id,(group_scope or recipient).generation))
+                if addressed_release:
+                    require(len(inbound)>=3 and len(events)==5 and events[-1]["event_type"]=="reservation.release")
+                    seq,raw,commit=inbound[-1]
+                    surrender=json.loads(raw)
+                    release=events[-1]["payload"]
+                    require((release["card_id"],release["generation"],release["handover_id"])
+                            ==(recipient.card_id,recipient.generation,recipient.handover_id)
+                            and release["target"]=="in_box" and release["proof_kind"]=="surrender"
+                            and (release["proof_event_id"],release["closing_stream_id"],release["closing_watermark"],
+                                 release["closing_commit_id"])==(surrender["event_id"],surrender["stream_id"],seq,commit))
                 # This exchange proves only the outbound prefix. Never send
                 # imported Portal loan or completion records back to Portal.
                 inbound = []
@@ -212,6 +248,7 @@ class _SyntheticAttempt:
     witness_key: bytes
     targeted: bytes | None
     shared: bytes | None = None
+    shared_followup: bool = False
 
 
 def read_synthetic_batch(store,peer_store,connection,credential_id,*,limit=100):
@@ -298,8 +335,9 @@ def _prepare_exchange(store,peer_store,connection,credential_id,raw,*,witness_ke
                                        witness_key=witness_key,targeted=targeted)
 
 
-def _prepare_committed_exchange(store,peer_store,connection,credential_id,raw,*,witness_key,targeted=None,shared=None):
-    require(type(raw) is bytes)
+def _prepare_committed_exchange(store,peer_store,connection,credential_id,raw,*,witness_key,targeted=None,shared=None,shared_followup=False):
+    require(type(raw) is bytes and type(shared_followup) is bool
+            and (not shared_followup or targeted is None and type(shared) is bytes))
     wall,mono = time.time(),elapsed()
     start = peer_store.clock()
     window = peer_store.deadlines.capture(start,int(start)+60)
@@ -317,7 +355,7 @@ def _prepare_committed_exchange(store,peer_store,connection,credential_id,raw,*,
                 (binding.desktop_id,binding.portal_id,binding.epoch_id,binding.contract_version))
         require(all(message[k] == current[k] for k in ("installation_id","peer_id","security_epoch_id","contract_version")))
         first,last = batch["from_sequence"],batch["to_sequence"]
-        saved_batch,delivery_hash = delivery_batch(outbox.db,current,first,last,targeted,shared=shared)
+        saved_batch,delivery_hash = delivery_batch(outbox.db,current,first,last,targeted,shared=shared,shared_followup=shared_followup)
         require(batch == saved_batch)
         portal_stream,key_hash = delivery_config(outbox.db)
         require(type(witness_key) is bytes and len(witness_key) == 32
@@ -330,13 +368,13 @@ def _prepare_committed_exchange(store,peer_store,connection,credential_id,raw,*,
                 require(targeted == targeted_offer(outbox.db,current,first))
             if shared is not None:
                 from desktop_outbox import shared_group_offer
-                require(shared == shared_group_offer(outbox.db,current,first,pending=True))
+                require(shared == shared_group_offer(outbox.db,current,first,pending=True,followup=shared_followup))
         else:
             require(outbox.db.execute("""SELECT 1 FROM main.d21_delivery
                 WHERE first_sequence=? AND last_sequence=? AND batch_sha256=?""",
                 (first,last,delivery_hash)).fetchone() is not None)
     peer_store.deadlines.check(window,peer_store.clock())
-    return _SyntheticAttempt(store,peer_store,connection,binding,raw,wall,mono,window,portal_stream,witness_key,targeted,shared)
+    return _SyntheticAttempt(store,peer_store,connection,binding,raw,wall,mono,window,portal_stream,witness_key,targeted,shared,shared_followup)
 
 
 def accept_synthetic_ack(attempt,response_raw,receipt):
@@ -396,7 +434,7 @@ def _accept_committed_ack(attempt,response_raw,receipt,*,recheck=None):
             and type(witness["guard_db_sha256"]) is str and len(witness["guard_db_sha256"]) == 64
             and all(c in "0123456789abcdef" for c in witness["guard_db_sha256"]))
     evidence = SyntheticDeliveryEvidence(attempt.request,response_raw,canonical(witness),signature,attempt.witness_key,
-                                         attempt.wall,attempt.mono,final_check,attempt.targeted,attempt.shared)
+                                         attempt.wall,attempt.mono,final_check,attempt.targeted,attempt.shared,attempt.shared_followup)
     with store.transaction():
         outbox.stage_delivery(evidence)
     final_check()

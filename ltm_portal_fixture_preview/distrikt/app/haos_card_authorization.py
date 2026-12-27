@@ -38,7 +38,7 @@ class _InitialCardAccount:
 
 
 def stage_normal_first_card_account(card_store, store, accounts, journal, token, *, publisher_id,
-                                     gate, portal_pointer, deadline, shared_member=False):
+                                     gate, portal_pointer, deadline, shared_member=False, expected_access=None):
     """Use a separate, live approval; never copy the profile or its credentials.
 
     Only the explicitly selected, enabled publisher may be staged. V1 and V2
@@ -58,6 +58,7 @@ def stage_normal_first_card_account(card_store, store, accounts, journal, token,
     require(journal.settings.installation == binding.desktop_id)
     with journal._checked_live_card_selection(store,accounts,token,publisher_id=publisher_id,
             gate=gate,portal_pointer=portal_pointer,deadline=deadline) as (access,recheck,selection):
+        require(expected_access is None or (type(expected_access) is PublisherAccess and access == expected_access))
         row = store.get("publishers",selection.publisher_id)
         require(row is not None and row.get("group_role") not in ("assistant","overseer"))
         decision = _InitialCardAccount(selection.publisher_id,selection.group,selection.actor,access,

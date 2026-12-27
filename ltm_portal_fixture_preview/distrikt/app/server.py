@@ -73,6 +73,11 @@ class Server(ThreadingHTTPServer):
         self.portal_last_probe=None  # Local display only. Never evidence of pairing.
         self.haos_deployment_state=None  # Installed only by the HAOS beta launcher.
         self.haos_pairing_state=None
+        self.haos_pairing_fingerprint=None
+        self.haos_stage_first_pairing=None
+        self.haos_first_pairing_reviewed=None
+        self.haos_first_pairing_witness=None
+        self.haos_first_pairing_witness_ready=None
         self.haos_transport_at_startup=None
         self.haos_data_version_at_startup=None
         self.haos_invitation_at_startup=None
@@ -176,6 +181,33 @@ class Server(ThreadingHTTPServer):
                         from haos_publisher_selection import RIGHTS, _reviewed_fictional_workspace
                         if RIGHTS <= user['permissions'] and _reviewed_fictional_workspace(self.store):
                             setup['can_manage_invite_mail'] = True
+                    if (setup.get('state') == 'setup'
+                            and callable(getattr(self,'haos_origin_admin',None))
+                            and not user['desk_only']):
+                        from haos_publisher_selection import RIGHTS, _reviewed_fictional_workspace
+                        if RIGHTS <= user['permissions'] and _reviewed_fictional_workspace(self.store):
+                            setup['can_manage_origin'] = True
+                            if self.haos_pairing_state == 'paired':
+                                from portal.haos_deployment import BETA_ORIGIN
+                                setup['provisioned_origin'] = BETA_ORIGIN
+                    if (setup.get('state') == 'setup'
+                            and (self.haos_pairing_state == 'setup'
+                                 or self.haos_pairing_state == 'unconfirmed' and callable(self.haos_stage_first_pairing))
+                            and callable(self.haos_pairing_fingerprint) and not user['desk_only']
+                            and {'settings.manage','users.manage','roles.manage'} <= user['permissions']):
+                        fingerprint = self.haos_pairing_fingerprint()
+                        if fingerprint is not None:
+                            setup['desktop_setup_fingerprint'] = fingerprint
+                            witness_ready = False
+                            if callable(self.haos_first_pairing_witness) and callable(self.haos_first_pairing_witness_ready):
+                                witness_ready = self.haos_first_pairing_witness_ready() is True
+                                setup['can_stage_first_pairing_witness'] = True
+                                setup['first_pairing_witness_ready'] = witness_ready
+                            if callable(self.haos_stage_first_pairing) and (
+                                    not callable(self.haos_first_pairing_witness) or witness_ready):
+                                setup['can_stage_first_pairing'] = True
+                                if callable(self.haos_first_pairing_reviewed):
+                                    setup['first_pairing_reviewed'] = self.haos_first_pairing_reviewed() is True
                     required={'cards.view','loans.view','loans.issue','settings.manage','users.manage','roles.manage'}
                     if self.haos_invitation_at_startup is not None and not user['desk_only'] and required <= user['permissions']:
                         scoped['haos_invitation_at_startup']=self.haos_invitation_at_startup
@@ -425,7 +457,13 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
             if path=='/api/export/s13':
                 year=int(q.get('year',['0'])[0])
                 if not 2000<=year<=2200:raise ValueError('Ugyldigt tjenesteår.')
-                return self.send(s13_pdf(self.server.store.state(),year,q.get('language',['da'])[0]),'application/pdf')
+                report=self.server.store.state()
+                if callable(getattr(self.server.store,'_haos_portal_report_state',None)):
+                    from haos_normal_desktop_issue import portal_report_rows
+                    digital=portal_report_rows(self.server.store,report)
+                    for key in ('loans','completions'):
+                        report[key]=report[key]+digital[key]
+                return self.send(s13_pdf(report,year,q.get('language',['da'])[0]),'application/pdf')
             if path=='/api/export/backup':return self.archive_response('Distrikt-sikkerhedskopi.zip',lambda out:write_snapshot(self.server.store,VERSION,out,browser=True,actor_id=(self.profile_user or {}).get('id')))
             if path=='/api/address-source/status':return self.send(self.server.address_source.status())
             if path=='/api/connections/backup':return self.send(export_connections(self.server),headers={'Cache-Control':'no-store'})
@@ -524,15 +562,53 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                 return self.send({'ok':True,'state':state})
             if self.path=='/api/portal/connection-test':
                 return self.prepare_portal_probe(data)
+            if self.path=='/api/portal/publisher-group-intent':
+                prepare=getattr(self.server,'haos_publisher_group_intent',None)
+                if not self.server.profiles.enabled or not self.profile_user or not callable(prepare):
+                    raise PermissionError()
+                return self.send(prepare(self.profile_token(),data))
             if self.path=='/api/portal/publisher-preview':
                 if not self.server.profiles.enabled or not self.profile_user or self.server.haos_publisher_preview is None:
                     raise PermissionError()
                 return self.send(self.server.haos_publisher_preview(self.profile_token(), data))
+            if self.path=='/api/portal/first-pairing':
+                action = data.get("action")
+                stage = self.server.haos_stage_first_pairing if action is None else self.server.haos_first_pairing_witness
+                user = self.profile_user
+                if (not self.server.profiles.enabled or not user or user.get("desk_only")
+                        or not {"settings.manage", "users.manage", "roles.manage"} <= user["permissions"]
+                        or self.server.haos_pairing_state not in ("setup", "unconfirmed") or not callable(stage)
+                        or (self.server.store.get("settings", "config") or {}).get("portal_opt_in") is not True
+                        or self.headers.get("Origin") != f"http://127.0.0.1:{self.server.server_port}"):
+                    raise PermissionError()
+                if action is not None:
+                    if type(action) is not str or action not in ("stage_witness", "discard_witness"):
+                        raise PermissionError()
+                    try:
+                        result = stage(action,{key:value for key,value in data.items() if key != "action"})
+                    except (OSError, ValueError, TypeError):
+                        return self.send({'error':'De private forbindelsesoplysninger blev ikke ændret.'},status=409)
+                    if result not in ({"state":"staged"},{"state":"not_staged"}):
+                        raise PermissionError()
+                    return self.send(result)
+                return self.send(stage(data))
+            if self.path=='/api/portal/origin-policy':
+                admin = getattr(self.server,'haos_origin_admin',None)
+                if (not self.server.profiles.enabled or not self.profile_user
+                        or self.profile_user.get('desk_only') or not callable(admin)
+                        or (self.server.store.get('settings','config') or {}).get('portal_opt_in') is not True):
+                    raise PermissionError()
+                return self.send(admin(self.profile_token(),data))
             if self.path=='/api/portal/invite-mail-settings':
                 admin = getattr(self.server,'haos_invite_mail_settings',None)
                 if (not self.server.profiles.enabled or not self.profile_user
                         or self.profile_user.get('desk_only') or not callable(admin)):
                     raise PermissionError()
+                if data.get('action')=='configure':
+                    # Require the known Desktop loopback origin, not a proxy
+                    # header or a credential sent over the usual LAN HTTP UI.
+                    if self.headers.get('Origin')!=f'http://127.0.0.1:{self.server.server_port}':
+                        raise PermissionError()
                 return self.send(admin(self.profile_token(),data))
             if self.path=='/api/portal/publisher-confirm':
                 if not self.server.profiles.enabled or not self.profile_user or self.server.haos_publisher_confirm is None:
@@ -775,6 +851,21 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
             self.send({'error':'Ændringen blev ikke gemt. Prøv igen; eksisterende data er bevaret.'},status=500)
 
     def _log_directory_review_error(self,error):
+        if (self.path=='/api/portal/publisher-group-intent'
+                and callable(getattr(self.server,'haos_publisher_group_intent',None))):
+            known={'haos_publisher_selection.py','haos_publisher_approvals.py','haos_peer_transport.py',
+                   'haos_version_gate.py','ltm2_fictional_pair_marker.py','storage.py','server.py',
+                   'haos_reviewed_card_sender.py','haos_card_workspace.py','haos_card_journal.py',
+                   'haos_card_delivery_transport.py'}
+            trace=error.__traceback__
+            point='server.py:1'
+            while trace is not None:
+                filename=trace.tb_frame.f_code.co_filename.rsplit('/',1)[-1]
+                if filename in known:
+                    point=f'{filename}:{trace.tb_lineno}'
+                trace=trace.tb_next
+            kind='permission-denied' if isinstance(error,PermissionError) else 'operation-failed'
+            print(f'LTM-DESKTOP-GROUP-CHECKPOINT {point} {kind}',flush=True)
         if (self.path in ('/api/portal/directory-proposal','/api/portal/fictional-ib-review')
                 and callable(self.server.haos_directory_available)):
             known_files={'haos_directory_projection.py','haos_directory_transport.py',

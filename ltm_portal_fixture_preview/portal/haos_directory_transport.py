@@ -219,5 +219,14 @@ def desktop_ib_poll(link, *, compare, open_journal, verify_active_anchor, review
     require(after["desktop"] == middle["desktop"] and authorize() == journal._binding)
     done = _read(link,b"A",deadline)
     require(done == {"case_id":receipt["case_id"],"status":receipt["status"]})
-    return {**done,"digest":receipt["digest"],"new_date":offered["case"]["new_date"],
-            "card_number":offered["case"]["anchor"]["card_number"]}
+    case=offered["case"]
+    kind=case.get("kind","date")
+    if kind == "date":
+        detail = {"new_date":case["new_date"]}
+    elif kind == "delete":
+        detail = {"kind":"delete"}
+    else:
+        from .haos_ib_anchor import REPORT_ADDRESS
+        detail = {"kind":kind,"ib_date":case["ib_date"],
+                  "label":REPORT_ADDRESS["label"] if kind == "address" else case["note"]}
+    return {**done,**detail,"digest":receipt["digest"],"card_number":offered["case"]["anchor"]["card_number"]}

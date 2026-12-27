@@ -662,6 +662,10 @@ def stage_inbound(owner,evidence,sequence):
         require(sequence == _check_prefix(owner.db,events)+1 <= events[-1]["stream_sequence"])
         event = events[sequence-events[0]["stream_sequence"]]
         p,kind = event["payload"],event["event_type"]
+        if owner._isolated_v3_progress is not None:
+            from haos_normal_catalog_issue import _bind_v3_d23_event
+
+            _bind_v3_d23_event(ticket,evidence,event,events)
         db,store = owner.db,evidence.poll.store
         # Reject reused ID even when a malicious peer moves it to a new sequence.
         require(db.execute("SELECT 1 FROM main.d23_inbox WHERE event_id=?",

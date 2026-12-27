@@ -62,16 +62,33 @@ def congregation_statistics_route(epoch, current_deadline):
                          lambda policy, actor: policy.congregation_statistics(actor), lambda value: value)
 
 
+def reviewed_roster_calendar_months(value):
+    """Versioned fictional HAOS envelope only; A05 overdue_days is not a rule."""
+    keys = {"projection_version","group_id","group_revision","as_of","members","physical_cycles"}
+    p.require(type(value) is dict and type(value.get("group_revision")) is int
+              and 0 < value["group_revision"] < 2**53)
+    if value.get("projection_version") == "1.0.0":
+        p.require(value.keys() == keys | {"overdue_days"})
+        return 4
+    p.require(value.get("projection_version") == "1.1.0"
+              and value.keys() == keys | {"overdue_policy"})
+    policy = value["overdue_policy"]
+    p.require(type(policy) is dict and policy.keys() == {"rule","months","group_revision"}
+              and policy["rule"] == "calendar_months" and type(policy["months"]) is int
+              and 1 <= policy["months"] <= 24 and type(policy["group_revision"]) is int
+              and policy["group_revision"] == value["group_revision"])
+    return policy["months"]
+
+
 def reviewed_fictional_paper_roster(value,scope):
     """Minimize the exact witnessed fictional group and prove every paper deadline."""
-    from .access_policy import GROUP_ROLES, _desktop_deadline, day, uuid
+    from calendar import monthrange
+    from datetime import date
+    from .access_policy import GROUP_ROLES, day, uuid
 
-    p.require(type(value) is dict and value.keys() == {"projection_version","group_id","group_revision",
-                "as_of","overdue_days","members","physical_cycles"}
-              and scope.role in GROUP_ROLES and value["group_id"] == scope.group_id
-              and value["projection_version"] == "1.0.0" and type(value["group_revision"]) is int
-              and 0 < value["group_revision"] < 2**53 and type(value["members"]) is list
-              and type(value["physical_cycles"]) is list)
+    months = reviewed_roster_calendar_months(value)
+    p.require(scope.role in GROUP_ROLES and value["group_id"] == scope.group_id
+              and type(value["members"]) is list and type(value["physical_cycles"]) is list)
     as_of = day(value["as_of"])
     cycles = {}
     for proof in value["physical_cycles"]:
@@ -98,8 +115,11 @@ def reviewed_fictional_paper_roster(value,scope):
             p.require(cycle is not None and card not in seen_cards and type(number) is str
                       and 0 < len(number) <= 40 and number.isprintable())
             seen_cards.add(card)
+            y,m = divmod(cycle.year * 12 + cycle.month - 1 + months,12)
+            p.require(1 <= y <= 9999)
+            deadline = date(y,m+1,min(cycle.day,monthrange(y,m+1)[1]))
             loans.append({"card_number":number,"loan_type":"physical","age_days":(as_of-issued).days,
-                           "overdue_boolean":as_of > _desktop_deadline(cycle)})
+                           "overdue_boolean":as_of > deadline})
         rows.append({"display_name":name,"loans":loans})
     p.require(scope.publisher_id in seen and not cycles)
     return _group_presentation(rows)

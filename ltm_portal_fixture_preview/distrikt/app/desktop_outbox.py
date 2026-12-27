@@ -135,8 +135,10 @@ def local_mount(path):
     return ident
 
 
-def verify_sqlite(db, root):
-    require(not db.in_transaction)
+def verify_sqlite(db, root, *, read_snapshot=False):
+    require(type(read_snapshot) is bool and
+            (db.in_transaction and db.execute("PRAGMA query_only").fetchone()[0]==1
+             if read_snapshot else not db.in_transaction))
     root = Path(root).resolve()
     devices = set()
     mounts = set()
@@ -207,6 +209,7 @@ class SyntheticDeliveryEvidence:
     final_check: object
     targeted: bytes | None = None
     shared: bytes | None = None
+    shared_followup: bool = False
 
 
 def elapsed():
@@ -243,6 +246,20 @@ TARGETED_SCHEMA = """CREATE TABLE main.d20_targeted_recipients (
     binding BLOB NOT NULL,
     UNIQUE(card_id,generation)
 ) STRICT;"""
+
+
+_TARGET_SIDE_STAGE = """CREATE TABLE d20_transfer_side_stage (
+    account_id TEXT PRIMARY KEY NOT NULL, publisher_id TEXT NOT NULL, epoch_id TEXT NOT NULL,
+    old_group_id TEXT NOT NULL, target_group_id TEXT NOT NULL, target_label TEXT NOT NULL,
+    retirement_revision INTEGER NOT NULL CHECK(retirement_revision>1),
+    credential_digest TEXT NOT NULL CHECK(length(credential_digest)=64)
+) STRICT"""
+
+
+def target_side_stage_table(db):
+    schema=db.execute("SELECT sql FROM main.sqlite_master WHERE name='d20_transfer_side_stage'").fetchone()
+    require(schema is None or tuple(schema)==(_TARGET_SIDE_STAGE,))
+    return schema is not None
 
 
 def targeted_enabled(db):
@@ -301,19 +318,33 @@ def targeted_offer(db,current,first):
     return _targeted_journal_offer(db,current,first,pending=True)
 
 
-def shared_group_offer(db,current,first,*,pending=False):
+def shared_group_offer(db,current,first,*,pending=False,followup=False):
     """Rebuild the group frame from the immutable scoped row and journal events."""
     from portal.haos_shared_reservation import decode_shared_reservation, _restore_shared_group_offer
 
-    require(targeted_enabled(db) and type(first) is int and first == 2 and current["stream_sequence"] >= 4)
+    require(type(followup) is bool and targeted_enabled(db) and type(first) is int
+            and first == (6 if followup else 2) and current["stream_sequence"] >= first+2)
+    if followup:
+        manifest = current.get("card_offer_catalog",{})
+        require(manifest.get("format") in ("haos-card-offer-catalog-readonly-v1",
+                                           "haos-card-offer-catalog-fixture-v2")
+                and current["stream_sequence"] == 8
+                and all(db.execute("SELECT 1 FROM main.d21_delivery WHERE first_sequence=? AND last_sequence=?",
+                    span).fetchone() for span in ((1,1),(2,4),(5,5))))
     if pending:
-        require(first == delivery_high(db)+1 and current["stream_sequence"] == 4)
+        require(first == delivery_high(db)+1 and current["stream_sequence"] == first+2)
     row = db.execute("""SELECT grant_sequence,card_id,generation,binding
         FROM main.d20_targeted_recipients WHERE first_sequence=?""",(first,)).fetchone()
     require(row is not None)
     last,card,generation,raw = row
     scope = decode_shared_reservation(raw)
-    require(last == 4 and (card,generation) == (scope.card_id,scope.generation))
+    require(last == first+2 and (card,generation) == (scope.card_id,scope.generation))
+    if followup:
+        old_raw, = db.execute("SELECT binding FROM main.d20_targeted_recipients WHERE first_sequence=2").fetchone()
+        old = decode_shared_reservation(old_raw)
+        require(old.card_id != scope.card_id and old.group_id == scope.group_id
+                and current["targeted_tail_sha256"] == hashlib.sha256(raw).hexdigest())
+
     if pending:
         reserved = db.execute("SELECT ownership,card_revision,projection_revision FROM main.d20_cards WHERE card_id=?",
                               (card,)).fetchone()
@@ -323,11 +354,11 @@ def shared_group_offer(db,current,first,*,pending=False):
     return _restore_shared_group_offer(scope,_journal_batch(db,current,first,last))
 
 
-def delivery_batch(db,current,first,last,offer,*,shared=None):
+def delivery_batch(db,current,first,last,offer,*,shared=None,shared_followup=False):
     """Select an explicit scoped path without weakening the legacy reader."""
     if shared is not None:
-        require(offer is None and type(shared) is bytes and last == 4
-                and shared == shared_group_offer(db,current,first))
+        require(offer is None and type(shared) is bytes and last == (8 if shared_followup else 4)
+                and shared == shared_group_offer(db,current,first,followup=shared_followup))
         return _journal_batch(db,current,first,last),hashlib.sha256(shared).hexdigest()
     if offer is None:
         batch = journal_batch(db,current,first,last)
@@ -349,7 +380,11 @@ def _delivery_ack(current,ack,last):
     checked_uuid(ack["commit_id"])
 
 
-def verify_delivery(db,current):
+def verify_delivery(db,current,*,pending_v3=None):
+    if "catalog_span_index_sha256" in current or pending_v3 is not None:
+        from haos_normal_catalog_issue import _verify_desktop_v3_stored_spans
+
+        return _verify_desktop_v3_stored_spans(db,current,pending_v3)
     if not has_delivery(db):
         return
     stream,_ = delivery_config(db)
@@ -361,14 +396,17 @@ def verify_delivery(db,current):
         ack = json.loads(raw)
         require(canonical(ack).decode() == raw and commit_id == ack["commit_id"])
         offer = shared = None
+        followup = False
         scoped = (db.execute("SELECT binding FROM main.d20_targeted_recipients WHERE first_sequence=?",
                             (first,)).fetchone() if targeted_enabled(db) else None)
         if scoped is not None:
             if json.loads(scoped[0]).get("kind") == "haos-beta-shared-reservation-1":
-                shared = shared_group_offer(db,current,first)
+                followup = (first == 6 and current.get("card_offer_catalog",{}).get("format")
+                                      == "haos-card-offer-catalog-fixture-v2")
+                shared = shared_group_offer(db,current,first,followup=followup)
             else:
                 offer = _targeted_journal_offer(db,current,first)
-        require(delivery_batch(db,current,first,last,offer,shared=shared)[1] == batch_hash)
+        require(delivery_batch(db,current,first,last,offer,shared=shared,shared_followup=followup)[1] == batch_hash)
         _delivery_ack(current,ack,last)
         high = last
 
@@ -387,6 +425,9 @@ def verify_schema(db):
         if module == "main":
             expected.update(("d20_state","d20_events","d20_cards","d20_objects",
                              "d20_accounts","d20_commits"))
+            if target_side_stage_table(db):
+                require(state(db)["contract_version"]=="2.0.0" and has_inbox(db))
+                expected.add("d20_transfer_side_stage")
             if targeted_enabled(db):
                 expected.add("d20_targeted_recipients")
                 sql = db.execute("SELECT sql FROM main.sqlite_master WHERE name='d20_targeted_recipients'").fetchone()
@@ -451,13 +492,20 @@ def rows(db, table):
     return [list(row) for row in db.execute("SELECT * FROM " + table + " ORDER BY 1")]
 
 
-def registry_hash(db):
+def registry_hash(db, *, exclude_last_receipt_commit=None):
     names = ("d20_cards","d20_objects","d20_accounts","d20_commits")
     if has_delivery(db):
         names += ("d21_config","d21_delivery")
     if has_inbox(db):
         names += ("d23_inbox",)
     values = [rows(db,"main."+name) for name in names]
+    if exclude_last_receipt_commit is not None:
+        mark,commit_id,receipt = exclude_last_receipt_commit
+        require(has_delivery(db) and values[3] and values[5]
+                and tuple(values[3][-1][:2])==(mark,commit_id)
+                and tuple(values[5][-1])==receipt and receipt[0:2]==(11,9))
+        values[3] = values[3][:-1]
+        values[5] = values[5][:-1]
     if targeted_enabled(db):
         values.append(["targeted-reservations-1", *[
             [first, last, card, generation, hashlib.sha256(raw).hexdigest()]
@@ -480,6 +528,8 @@ def registry_hash(db):
         from desktop_directory import enabled
         if enabled(db):
             values.append(["D66-directory",rows(db,"main.d66_directory_groups"),rows(db,"main.d66_directory_admin")])
+    if target_side_stage_table(db):
+        values.append(["transfer-side-stage-1",rows(db,"main.d20_transfer_side_stage")])
     return digest(values)
 
 
@@ -551,7 +601,7 @@ def _targeted_tail_hash(db):
         ORDER BY first_sequence DESC LIMIT 1""").fetchone()
     return hashlib.sha256(row[0]).hexdigest() if row is not None else "0"*64
 
-def state(db):
+def state(db,*,pending_v3=None):
     rows = db.execute("SELECT body FROM main.d20_state WHERE singleton=1").fetchall()
     require(len(rows) == 1)
     result = json.loads(rows[0][0])
@@ -562,6 +612,18 @@ def state(db):
     if targeted_enabled(db):
         fields.add("targeted_tail_sha256")
         require(result.get("targeted_tail_sha256") == _targeted_tail_hash(db))
+    if "catalog_span_index_sha256" in result or pending_v3 is not None:
+        from haos_normal_catalog_issue import _verify_desktop_v3_stored_spans
+
+        fields.update(("catalog_span_index_sha256","card_offer_catalog"))
+        require(set(result)==fields and targeted_enabled(db) and has_delivery(db))
+        _verify_desktop_v3_stored_spans(db,result,pending_v3)
+    elif "card_offer_catalog" in result:
+        from haos_offer_catalog_state import STATE_FIELD, state_value
+
+        require(targeted_enabled(db) and has_delivery(db) and result["contract_version"] == "2.0.0"
+                and result[STATE_FIELD] == state_value(db,result))
+        fields.add(STATE_FIELD)
     require(set(result) == fields)
     for key in ("guard_revision", "commit_watermark", "stream_sequence"):
         require(type(result[key]) is int and result[key] >= 0)
@@ -605,10 +667,13 @@ class DesktopOutbox:
     No send/read-for-send function is provided. D19 remains unconditionally
     quarantined. No ownership transition or recovery operation is provided.
     """
-    def __init__(self, store, contracts, *, fixture_marker=None):
+    def __init__(self, store, contracts, *, fixture_marker=None, isolated_v3_receipt=None, isolated_v3_progress=None):
         self.contracts = Contracts(contracts)
         require(fixture_marker is None or (self.contracts.version == "2.0.0" and callable(fixture_marker)))
         self._fixture_marker = fixture_marker
+        require(isolated_v3_receipt is None or isolated_v3_progress is None)
+        self._isolated_v3_receipt = isolated_v3_receipt
+        self._isolated_v3_progress = isolated_v3_progress
         self.db = store.db
         self.lock = store.lock
         self.root = Path(store.root)
@@ -616,6 +681,7 @@ class DesktopOutbox:
         self.active = None
         self.poisoned = False
         self.internal = False
+        self._creating_target_side_stage = False
         self.last_verified = None
         self.external = None
         verify_schema(self.db)
@@ -672,6 +738,14 @@ class DesktopOutbox:
             if ticket is not None:
                 ticket.denied = True
             return deny
+        if (self._creating_target_side_stage and self.internal and database=="main"
+                and self.active is not None and self.active.phase=="persisting" and self.db.in_transaction):
+            # Only SQLite's schema callbacks for the single static DDL below.
+            if ((action == sqlite3.SQLITE_CREATE_TABLE and arg1=="d20_transfer_side_stage")
+                    or (action == sqlite3.SQLITE_CREATE_INDEX and arg1=="sqlite_autoindex_d20_transfer_side_stage_1"
+                        and arg2=="d20_transfer_side_stage")
+                    or (action in (sqlite3.SQLITE_INSERT,sqlite3.SQLITE_UPDATE) and arg1=="sqlite_master")):
+                return ok
         if action in (sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE):
             if self.active is not None and self.active.thread_id == threading.get_ident():
                 ticket = self.active
@@ -680,6 +754,10 @@ class DesktopOutbox:
                             and arg1 in ("d20_state", "d20_events", "d20_objects", "d20_cards", "d20_commits",
                                          "d21_delivery", "d23_inbox", "d66_ib_cases", "d66_directory_admin",
                                          "d66_ib_entries", "d66_ib_scopes", "d66_ib_updates", "d20_targeted_recipients")):
+                        return ok
+                    if (ticket.phase=="persisting" and self.internal and database=="main"
+                            and action==sqlite3.SQLITE_INSERT and arg1=="d20_transfer_side_stage"
+                            and ticket.target_side_stage is not None):
                         return ok
                     if (ticket.phase == "persisting" and self.internal and database == "main"
                             and action == sqlite3.SQLITE_INSERT and ticket.first_card_account is not None
@@ -698,13 +776,23 @@ class DesktopOutbox:
         verify_sqlite(self.db, self.root)
         observed = external_snapshot(self.db)
         require(self.external is None or self.external == observed)
-        current = state(self.db)
+        if self._isolated_v3_progress is not None:
+            from haos_normal_catalog_issue import _verify_v3_progress_store
+
+            current = _verify_v3_progress_store(self,self._isolated_v3_progress)
+        elif self._isolated_v3_receipt is None:
+            current = state(self.db)
+        else:
+            from haos_normal_catalog_issue import _verify_v3_receipt_store
+
+            current = _verify_v3_receipt_store(self,self._isolated_v3_receipt)
         require(read_guard(self.path) == {"status": "committed", "state": current})
         require(current["registry_sha256"] == registry_hash(self.db))
         require(current["journal_head_sha256"] == journal_head(self.db, current, self.contracts))
         require(current["domain_sha256"] == domain_hash(self.db))
         verify_bindings(self.db)
-        verify_delivery(self.db,current)
+        if self._isolated_v3_receipt is self._isolated_v3_progress is None:
+            verify_delivery(self.db,current)
         if has_inbox(self.db):
             from desktop_inbox import verify_inbox
             verify_inbox(self.db,current,self.contracts)
@@ -829,8 +917,12 @@ class DesktopOutbox:
                     if not ticket.finished:
                         if not ticket.attempted:
                             try:
-                                require(ticket.phase == "rolled_back" and not self.db.in_transaction
-                                        and state(self.db) == previous)
+                                require(ticket.phase == "rolled_back" and not self.db.in_transaction)
+                                if self._isolated_v3_receipt is self._isolated_v3_progress is None:
+                                    require(state(self.db)==previous)
+                                else:
+                                    require(self.db.execute("SELECT body FROM main.d20_state WHERE singleton=1").fetchone()[0]
+                                            ==canonical(previous).decode())
                                 require(registry_hash(self.db) == previous["registry_sha256"])
                                 require(domain_hash(self.db) == previous["domain_sha256"])
                                 require(journal_head(self.db, previous, self.contracts) == previous["journal_head_sha256"])
@@ -939,6 +1031,44 @@ class DesktopOutbox:
                 ticket.denied = True
             raise
 
+    def _stage_fixture_held_followup(self, proof, *, marker, first_scope):
+        """Unexported fixture-only extension; mixed scope must first pass exact Desktop marker admission."""
+        from uuid import UUID
+        from haos_normal_desktop_issue import _HeldFictionalCard
+        from portal.haos_pair_setup import DESKTOP
+        from portal.haos_shared_reservation import SharedReservationBinding
+        from scripts.ltm2_fictional_pair_marker import PairMarker
+
+        ticket = self.active
+        try:
+            require(ticket is not None and type(proof) is _HeldFictionalCard and type(first_scope) is SharedReservationBinding
+                    and type(marker) is PairMarker and marker._writer_role in (None,"desktop")
+                    and marker._held == ("desktop",UUID(ticket.commit_id).hex)
+                    and (self._fixture_marker is marker.participant("desktop")
+                         or getattr(self,"_haos_card_marker_observation",None)==(marker,self._fixture_marker))
+                    and self.root == DESKTOP/"card-journal"/"workspace"
+                    and ticket.thread_id == threading.get_ident() and ticket.phase == "domain"
+                    and self.db.in_transaction and not ticket.denied and not ticket.changes
+                    and ticket.held_haos_card is ticket.first_card_account is ticket.assignment is ticket.directory
+                        is ticket.delivery is ticket.inbound is None
+                    and ticket.previous["stream_sequence"] == delivery_high(self.db) == 5
+                    and ticket.previous.get("card_offer_catalog",{}).get("format") == "haos-card-offer-catalog-readonly-v1"
+                    and len(ticket.ownership) == 1 and proof.card["id"] not in ticket.ownership
+                    and checked_uuid(proof.handoff_id) != first_scope.card_id)
+            old_card, = ticket.ownership
+            require(ticket.ownership[old_card] == "reserved"
+                    and self.db.execute("""SELECT 1 FROM main.d20_cards WHERE local_id=? AND card_id=?
+                                          AND ownership='reserved'""",(old_card,first_scope.card_id)).fetchone()
+                        is not None)
+            proof.recheck()
+            ticket.held_haos_card = proof
+            ticket.fixture_followup_card = True
+            ticket.ownership[proof.card["id"]] = "desktop"
+        except BaseException:
+            if ticket is not None:
+                ticket.denied = True
+            raise
+
     def _stage_first_haos_account(self, account, *, shared_member=False):
         from haos_card_authorization import _InitialCardAccount
         from portal.haos_deployment import isolated_owned_login_image
@@ -986,7 +1116,9 @@ class DesktopOutbox:
         """Narrow local synthetic ACK adoption; never an ownership transition."""
         ticket = self.active
         try:
-            require(type(evidence) is SyntheticDeliveryEvidence and ticket is not None
+            require(type(evidence) is SyntheticDeliveryEvidence and type(evidence.shared_followup) is bool
+                    and (not evidence.shared_followup or evidence.targeted is None and type(evidence.shared) is bytes)
+                    and ticket is not None
                     and ticket.thread_id == threading.get_ident() and ticket.phase == "domain"
                     and self.db.in_transaction and not ticket.denied and ticket.assignment is None
                     and ticket.delivery is None and ticket.inbound is None and not ticket.changes and not ticket.retained
@@ -1038,6 +1170,12 @@ class DesktopOutbox:
             key = (module, ident)
             original = ticket.changes.get(key, (before, None))[0]
             ticket.changes[key] = (original, after)
+            if ticket.fixture_followup_card:
+                proof = ticket.held_haos_card
+                require(module == "cards" and ident == proof.card["id"] and before is None
+                        and after is not None and after[2:] == [None,None] and records == [proof.card])
+                ticket.cards.add(ident)
+                return 1
             if ticket.followup_card_member:
                 account = ticket.first_card_account
                 require(module == "publishers" and ident == account.local_id and before is None
@@ -1128,6 +1266,12 @@ class _Ticket:
         self.first_card_account = None
         self.followup_card_member = False
         self.held_haos_card = None
+        self.fixture_followup_card = False
+        self.isolated_v3 = None
+        self.isolated_v3_adopt = None
+        self.isolated_v3_progress = None
+        self.catalog_readonly_migration = None
+        self.target_side_stage = None
         self.external_ids = {}
         self.global_change = False
         self.denied = self.attempted = self.finished = False
@@ -1192,8 +1336,19 @@ class _Ticket:
                 indexes[module][ident] = before
         prior = [[table[key] for key in sorted(table)] for table in indexes.values()] + images
         require(digest(prior) == self.previous["domain_sha256"])
-        require(state(self.db) == self.previous
-                and registry_hash(self.db) == self.previous["registry_sha256"]
+        if self.owner._isolated_v3_progress is not None:
+            from haos_normal_catalog_issue import _verify_v3_d23_ticket
+
+            _verify_v3_d23_ticket(self)
+            require(self.db.execute("SELECT body FROM main.d20_state WHERE singleton=1").fetchone()[0]
+                    ==canonical(self.previous).decode())
+        elif self.owner._isolated_v3_receipt is None:
+            require(state(self.db)==self.previous)
+        else:
+            require(self.isolated_v3_adopt is self.owner._isolated_v3_receipt and not self.changes
+                    and self.db.execute("SELECT body FROM main.d20_state WHERE singleton=1").fetchone()[0]
+                        ==canonical(self.previous).decode())
+        require(registry_hash(self.db) == self.previous["registry_sha256"]
                 and journal_head(self.db, self.previous, self.owner.contracts)
                     == self.previous["journal_head_sha256"])
         for ident in self.retained:
@@ -1233,8 +1388,23 @@ class _Ticket:
         self.attempted = True
 
     def _persist(self, current):
+        if self.isolated_v3_adopt is not None:
+            from haos_normal_catalog_issue import _persist_isolated_v3_receipt
+
+            _persist_isolated_v3_receipt(self,current)
+            return
         changed = {key: pair for key, pair in self.changes.items() if pair[0] != pair[1]}
         account = self.first_card_account
+        catalog_migration = self.catalog_readonly_migration
+        if catalog_migration is not None:
+            from haos_offer_catalog_state import STATE_FIELD, state_value
+
+            require(STATE_FIELD not in current and current["contract_version"] == "2.0.0"
+                    and not changed and not self.retained and self.assignment is self.reservation is None
+                    and self.delivery is self.inbound is self.directory is self.ib_decision is None
+                    and account is self.held_haos_card is None
+                    and catalog_migration==state_value(self.db,current))
+            current[STATE_FIELD] = catalog_migration
         if account is not None:
             key = ("publishers",account.local_id)
             require(set(changed) == {key} and not self.retained and self.assignment is self.reservation is None
@@ -1304,7 +1474,10 @@ class _Ticket:
                         and self.ownership[ident] == "reserved"):
                     card_versions.add(ident)
                 # Cross-card geometry/identity effects are not proven narrow.
-                if before is None or after is None or before[2:] != after[2:]:
+                if self.fixture_followup_card:
+                    require(self.held_haos_card is not None and self.held_haos_card.card["id"] == ident
+                            and before is None and after is not None)
+                elif before is None or after is None or before[2:] != after[2:]:
                     affected.update(self.ownership)
                 else:
                     old, new = records
@@ -1353,7 +1526,11 @@ class _Ticket:
             self.db.execute("""UPDATE main.d20_cards SET projection_revision=?,
                 projected_loan_id=NULL,projected_account_id=NULL WHERE local_id=?""",
                 (projection+1, local_id))
-        if self.assignment is not None:
+        if self.isolated_v3 is not None:
+            from haos_normal_catalog_issue import _persist_isolated_desktop_v3_assignment
+
+            _persist_isolated_desktop_v3_assignment(self,current,changed)
+        elif self.assignment is not None:
             require(not changed and not self.retained)
             self._persist_assignment(current)
         command_changed = False
@@ -1383,8 +1560,29 @@ class _Ticket:
                     and self.delivery is self.inbound is self.ib_decision is None)
             from desktop_directory import persist
             persist(self,current)
+        if self.target_side_stage is not None:
+            require(not changed and not self.retained and self.assignment is self.reservation is None
+                    and self.delivery is self.inbound is self.directory is self.ib_decision is catalog_migration is None
+                    and self.first_card_account is self.isolated_v3 is self.isolated_v3_progress is None)
+            plan,binding,recheck = self.target_side_stage
+            value = plan.side_row(binding)
+            require(recheck()==plan and current["contract_version"]=="2.0.0"
+                    and (current["installation_id"],current["peer_id"],current["security_epoch_id"])==binding.identity()[:3])
+            qualified=self.db.execute("SELECT publisher_id FROM main.d20_accounts WHERE account_id=?",
+                                      (value[0],)).fetchone()
+            require(qualified is not None and tuple(qualified)==(value[1],))
+            from distrikt.app.haos_card_workspace import _old_group_card_rows
+            require(not any(_old_group_card_rows(self.db,account=value[0],publisher=value[1]).values()))
+            if not target_side_stage_table(self.db):
+                self.owner._creating_target_side_stage = True
+                try:
+                    self.db.execute(_TARGET_SIDE_STAGE)
+                finally:
+                    self.owner._creating_target_side_stage = False
+            self.db.execute("INSERT INTO main.d20_transfer_side_stage VALUES (?,?,?,?,?,?,?,?)",value)
+            require(recheck()==plan)
         if (not changed and self.assignment is None and not delivery_changed and not command_changed
-                and self.inbound is self.ib_decision is self.directory is None):
+                and self.inbound is self.ib_decision is self.directory is catalog_migration is self.target_side_stage is None):
             return
         watermark = current["commit_watermark"] + 1
         self.db.execute("INSERT INTO main.d20_commits VALUES(?,?,?,?)",
@@ -1394,10 +1592,25 @@ class _Ticket:
                        registry_sha256=registry_hash(self.db), domain_sha256=domain_hash(self.db))
         if targeted_enabled(self.db):
             current["targeted_tail_sha256"] = _targeted_tail_hash(self.db)
+        if self.isolated_v3 is self.isolated_v3_progress is None and "card_offer_catalog" in current:
+            from haos_offer_catalog_state import STATE_FIELD, state_value
+
+            current[STATE_FIELD] = state_value(self.db,current)
         self.db.execute("UPDATE main.d20_state SET body=? WHERE singleton=1",
                         (canonical(current).decode(),))
         verify_bindings(self.db)
-        verify_delivery(self.db,current)
+        if self.isolated_v3_progress is not None:
+            from haos_normal_catalog_issue import _verify_v3_progress_snapshot
+
+            _verify_v3_progress_snapshot(self.db,current,self.isolated_v3_progress)
+        elif self.isolated_v3 is None:
+            verify_delivery(self.db,current)
+        else:
+            from haos_normal_catalog_issue import _validate_desktop_v3_draft
+
+            proof,marker,authorize,lease,deadline = self.isolated_v3
+            _validate_desktop_v3_draft(self,current,proof=proof,marker=marker,authorize=authorize,
+                                      recheck_local=lease,deadline=deadline)
         if has_inbox(self.db):
             from desktop_inbox import verify_inbox
             verify_inbox(self.db,current,self.owner.contracts)
@@ -1454,7 +1667,8 @@ class _Ticket:
                 and response["result"]["state"]["inbound"]["sequence"] >= batch["to_sequence"])
         ack_raw = canonical(ack).decode()
         first,last = batch["from_sequence"],batch["to_sequence"]
-        saved_batch,delivery_hash = delivery_batch(self.db,current,first,last,proof.targeted,shared=proof.shared)
+        saved_batch,delivery_hash = delivery_batch(self.db,current,first,last,proof.targeted,shared=proof.shared,
+                                                      shared_followup=proof.shared_followup)
         require(batch == saved_batch)
         if proof.targeted is None:
             require("targeted_offer_sha256" not in witness)
@@ -1474,9 +1688,13 @@ class _Ticket:
         if proof.targeted is not None:
             require(proof.targeted == targeted_offer(self.db,current,first))
         if proof.shared is not None:
-            require(proof.shared == shared_group_offer(self.db,current,first,pending=True))
+            require(proof.shared == shared_group_offer(self.db,current,first,pending=True,followup=proof.shared_followup))
         self.db.execute("INSERT INTO main.d21_delivery VALUES(?,?,?,?,?,?)",
             (last,first,ack["commit_id"],delivery_hash,ack_raw,digest({"proof":witness,"signature":proof.signature})))
+        if proof.shared_followup:
+            require((first,last) == (6,8) and current["card_offer_catalog"]["format"]
+                    == "haos-card-offer-catalog-readonly-v1")
+            current["card_offer_catalog"] = dict(format="haos-card-offer-catalog-fixture-v2")
         return True
 
     def _persist_assignment(self, current, *, assignment=None):
@@ -1544,8 +1762,18 @@ class _Ticket:
                 require(any(e["event_type"] == "reservation.release" and
                             e["payload"]["generation"] == previous for e in history))
             generation = previous+1
+            handover = new_uuid()
+            if self.isolated_v3 is not None:
+                proposed = json.loads(self.isolated_v3[0].index)["pending"]
+                from haos_normal_catalog_issue import _LOCAL_PREPARED_V3
+                from portal.haos_offer_cutover import _bytes
+
+                prepared = json.loads(_bytes(self.owner.root.parent/_LOCAL_PREPARED_V3))
+                require((card,generation)==(proposed["card_id"],proposed["generation"])
+                        and prepared["local_card"]==local_id and prepared["remote_card"]==card)
+                handover = checked_uuid(prepared["handover_id"])
             freeze = dict(card_id=card,generation=generation,card_revision=revision,
-                          handover_id=new_uuid(),paper_removed=True)
+                          handover_id=handover,paper_removed=True)
             self.db.execute("""UPDATE main.d20_cards SET ownership='reserved',
                 projection_revision=? WHERE local_id=?""",(projection+1,local_id))
             self._append_event(current,"reservation.freeze",freeze)
@@ -1621,6 +1849,21 @@ class _Ticket:
         current["journal_head_sha256"] = digest([current["journal_head_sha256"], event])
 
     def after_commit(self):
+        if self.isolated_v3_progress is not None:
+            from haos_normal_catalog_issue import _finish_v3_d23_ticket
+
+            _finish_v3_d23_ticket(self)
+            return
+        if self.isolated_v3_adopt is not None:
+            from haos_normal_catalog_issue import _finish_isolated_v3_receipt
+
+            _finish_isolated_v3_receipt(self)
+            return
+        if self.isolated_v3 is not None:
+            from haos_normal_catalog_issue import _finish_isolated_desktop_v3
+
+            _finish_isolated_desktop_v3(self)
+            return
         require(self.phase == "db_committed" and self.attempted and not self.denied
                 and not self.db.in_transaction and state(self.db) == self.next)
         require(registry_hash(self.db) == self.next["registry_sha256"])

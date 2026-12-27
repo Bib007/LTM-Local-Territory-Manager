@@ -17,7 +17,7 @@ from .contract_version import V2
 from .haos_deployment import isolated_owned_login_image
 from .haos_version_gate import HAOSVersionGate, VersionPointer
 from .peer_pairing import Binding
-from .storage import _check_files, _private, _safe_ancestors, _slot_lock
+from .storage import _SIDE_GROUP_REMAP, side_group_remap_table, _check_files, _private, _safe_ancestors, _slot_lock
 
 _APP = 0x4C544452
 _SCHEMA = 1
@@ -167,11 +167,11 @@ class DesktopDirectoryReceipts:
             def verified():
                 require(read_current_issuer() == issuer and rev < 2**53)
                 payload = project(rev)
-                require(type(payload) is dict and payload.get("projection_version") == "1.0.0")
+                require(type(payload) is dict)
                 if grouped:
-                    require(payload.keys() == {"projection_version","group_id","group_revision",
-                                                 "as_of","overdue_days","members","physical_cycles"}
-                            and (payload["group_id"],payload["group_revision"]) == (scope,rev)
+                    from .congregation_view_routes import reviewed_roster_calendar_months
+                    reviewed_roster_calendar_months(payload)
+                    require((payload["group_id"],payload["group_revision"]) == (scope,rev)
                             and type(payload["members"]) is list and 0 < len(payload["members"]) <= 150)
                     for member in payload["members"]:
                         require(type(member) is dict and member.keys() == {
@@ -179,10 +179,9 @@ class DesktopDirectoryReceipts:
                             and type(member["display_name"]) is str and member["display_name"].startswith("TEST-"))
                         p.uuid(member["publisher_id"])
                 else:
-                    require(payload.keys() == {"projection_version","statistics_revision","as_of",
-                                                "periods","territory_totals"}
-                            and payload["statistics_revision"] == rev
-                            and verify_disclosure(payload) is True)
+                    from .congregation_stats_contract import validate_statistics_envelope
+                    validate_statistics_envelope(payload)
+                    require(payload["statistics_revision"] == rev and verify_disclosure(payload) is True)
                 envelope = p.canonical(payload)
                 require(0 < len(envelope) <= 256 * 1024)
                 return envelope.decode("utf-8")
@@ -270,16 +269,87 @@ class DesktopDirectoryReceipts:
             return {"proposal_id":key[1], "payload_sha256":data["payload_sha256"], "status":status}
 
 
+    def read_reviewed_group_side_stage(self, plan, *, recheck):
+        from .haos_peer_transport import CommittedGroupRemap,GroupSideReceipt
+
+        require(type(plan) is CommittedGroupRemap and callable(recheck))
+        value=plan.side_row(self._binding)
+        with self._open() as (db,observed):
+            require(recheck()==plan and side_group_remap_table(db))
+            require(db.execute("SELECT * FROM transfer_group_side_stage WHERE account_id=?",
+                               (value[0],)).fetchone()==value)
+            require(self._pair(db)==observed and recheck()==plan)
+            return GroupSideReceipt(plan,"directory","desktop",*observed).checked()
+
+    def stage_reviewed_group_remap(self, plan, *, recheck):
+        """Stage prospectively in this actual directory journal; do not import views."""
+        from .haos_peer_transport import CommittedGroupRemap
+
+        require(type(plan) is CommittedGroupRemap and callable(recheck))
+        value=plan.side_row(self._binding)
+        with self._open() as (db,observed):
+            require(recheck()==plan)
+
+            # History and existing pending rows are never edited by this step.
+            pending=db.execute("""SELECT 1 FROM ib_cases WHERE status='pending_admin'
+                AND json_extract(envelope,'$.anchor.account_id')=? LIMIT 1""",(value[0],)).fetchone()
+            require(pending is None)
+            seen=db.execute("SELECT * FROM transfer_group_side_stage WHERE account_id=?",(value[0],)).fetchone()                  if side_group_remap_table(db) else None
+            if seen is not None:
+                require(seen==value and self._pair(db)==observed)
+            else:
+                def record():
+                    require(recheck()==plan)
+                    if not side_group_remap_table(db):
+                        db.execute(_SIDE_GROUP_REMAP)
+                    db.execute("INSERT INTO transfer_group_side_stage VALUES (?,?,?,?,?,?,?,?)",value)
+                self._append(db,observed,record)
+            return self._pair(db)[0]
+
+    def observe_old_group_ib_drain(self, intent):
+        """Exact witnessed Desktop counterpart to the Portal pilot IB queue."""
+        from dataclasses import replace
+        from .haos_ib_anchor import ib_case_slot,validate_ib_case
+        from .haos_peer_transport import VerifiedGroupIntent
+
+        require(type(intent) is VerifiedGroupIntent and intent.scope.enabled is True
+                and intent.scope.role == "publisher"
+                and replace(intent.scope.binding,contract_version=V2) == self._binding)
+        scope = intent.scope
+        with self._open() as (db,observed):
+            found = False
+            rows = db.execute("SELECT anchor,envelope FROM ib_cases WHERE status='pending_admin' LIMIT 129").fetchall()
+            require(len(rows)<=128)
+            for slot,envelope in rows:
+                raw = envelope.encode("utf-8")
+                parsed = p.loads(raw)
+                require(type(parsed) is dict and type(parsed.get("anchor")) is dict)
+                anchor = parsed["anchor"]
+                case = validate_ib_case(raw,anchor)
+                require(slot == ib_case_slot(anchor,case.get("kind","date")))
+                if anchor["account_id"] == scope.account_id:
+                    require((anchor["epoch_id"],anchor["publisher_id"]) == (scope.epoch_id,scope.publisher_id))
+                    found = True
+            require(self._pair(db)==observed)
+            return (*observed,found)
+
     def receive_fictional_ib(self, raw, *, verify_active_anchor, decision=None):
         """Persist the exact normal fictional IB proposal, with an optional admin decision."""
-        from .haos_ib_anchor import validate_ib_case
+        from .haos_ib_anchor import confirmed_ib_projection, ib_case_slot, validate_ib_case
 
         require(callable(verify_active_anchor) and type(raw) is bytes and 0 < len(raw) <= 4096)
         anchor = p.loads(raw)["anchor"]
         case = validate_ib_case(raw,anchor)
         require(verify_active_anchor(anchor) is True and anchor["epoch_id"] == self._binding.epoch_id)
         digest = sha256(raw).hexdigest()
-        identity = sha256(p.canonical(anchor)).hexdigest()
+        kind = case.get("kind","date")
+        identity = ib_case_slot(anchor,kind)
+        if kind in ("address","note"):
+            from datetime import datetime
+            from zoneinfo import ZoneInfo
+            require(case["ib_date"] <= datetime.now(ZoneInfo("Europe/Copenhagen")).date().isoformat())
+        if kind == "address":
+            require(decision is None)
         if decision is not None:
             require(type(decision) is dict and decision.keys() == {"case_id","digest","status","actor"}
                     and (decision["case_id"],decision["digest"]) == (case["case_id"],digest)
@@ -291,7 +361,8 @@ class DesktopDirectoryReceipts:
             encoded = raw.decode("utf-8")
             require(row is None or row[0] == encoded)
             if decision is None:
-                status,actor = ("pending_admin",None) if row is None else row[1:]
+                first = ("approved","verified-fictional-address") if kind == "address" else ("pending_admin",None)
+                status,actor = first if row is None else row[1:]
             else:
                 status,actor = decision["status"],decision["actor"]
                 require(row is not None and (row[1:] == ("pending_admin",None) or row[1:] == (status,actor)))
@@ -303,7 +374,11 @@ class DesktopDirectoryReceipts:
 
                 self._append(db,observed,apply)
             require(verify_active_anchor(anchor) is True)
-            return {"case_id":case["case_id"],"digest":digest,"status":status}
+            result = {"case_id":case["case_id"],"digest":digest,"status":status}
+            projection = confirmed_ib_projection(case,status)
+            if projection is not None:
+                result["projection"] = projection
+            return result
 
     def observe(self, raw, *, read_current_issuer):
         """Read only the exact current owner's already received proposal."""
@@ -371,8 +446,10 @@ def _desktop_directory_pointer(db, binding):
     # Only the resulting digest/revision pair crosses the witness connection.
     ib = [list(row) for row in db.execute(
         "SELECT anchor,envelope,status,decided_by FROM ib_cases ORDER BY anchor")]
-    raw = rfc8785.dumps(["haos-beta-directory-receipts/1", list(binding.fields()),
-                         rev, schema, contents, views, ib])
+    parts = ["haos-beta-directory-receipts/1", list(binding.fields()),rev,schema,contents,views,ib]
+    if side_group_remap_table(db):
+        parts.append([list(row) for row in db.execute("SELECT * FROM transfer_group_side_stage ORDER BY account_id")])
+    raw = rfc8785.dumps(parts)
     return VersionPointer("desktop", rev, sha256(raw).hexdigest())
 
 

@@ -406,11 +406,17 @@ def receive_exchange(connection, inbox, *, source=None, committed_offer=None, ma
     return request, response
 
 
-def _verify_terminal_return(inbox, offer, *, owned_scope=None):
+def _verify_terminal_return(inbox, offer, *, owned_scope=None, normal_review_history=False,
+                            include_verified_surrender=False, release_source=False):
     """Recover only the exact already durable D21 claim and return, not a browser lease."""
     from portal.haos_shared_card_source import SharedCardSource
     from portal.haos_shared_card_intake import SharedCardIntake
 
+    from portal.card_delivery import NORMAL_CARD_HISTORY_LIMIT
+
+    require(type(normal_review_history) is bool and (not normal_review_history or owned_scope is not None))
+    require(type(include_verified_surrender) is bool and (not include_verified_surrender or normal_review_history))
+    require(type(release_source) is bool and (not release_source or include_verified_surrender))
     events = offer.snapshot["events"]
     count = 4 if owned_scope is not None else 3
     if type(offer) is SharedCardSource:
@@ -418,18 +424,39 @@ def _verify_terminal_return(inbox, offer, *, owned_scope=None):
                 and offer.history_watermark in (4,5))
         offer.group.match_live_group(owned_scope,card_pair=inbox.binding)
         count = offer.history_watermark
-    require(len(events) == count)
+    require(len(events)==count+int(release_source))
+    if release_source:
+        require(owned_scope is not None and type(offer) is not SharedCardSource
+                and events[-1]["event_type"]=="reservation.release")
     with _slot_lock(inbox.path.parent), inbox._db() as db:
         require(not os.path.lexists(inbox.pending))
         mark = _read_guard(inbox.guard)
-        require(mark == _mark(db) and mark["state"]["watermark"] == count
-                and inbox._identity(db, mark["state"]) == 2)
+        require(mark==_mark(db) and mark["state"]["watermark"] in ((count,count+1) if release_source else (count,)))
+        portal_high = inbox._identity(db, mark["state"])
+        require(2 <= portal_high <= NORMAL_CARD_HISTORY_LIMIT if normal_review_history else portal_high == 2)
         inbox._independent_fixture_marker("verify", None, mark)
-        for event in events:
+        for event in events[:mark["state"]["watermark"]]:
             receipt = inbox._desktop_receipt(db,event["stream_sequence"])
             require(receipt is not None and receipt[:2] == (event["event_id"],sha256(_pack(event)).hexdigest()))
         rows = db.execute("SELECT o.envelope FROM events e JOIN c64_outbox o ON o.event_id=e.event_id "
                           "WHERE e.stream_id=? ORDER BY e.stream_sequence", (inbox.portal_stream,)).fetchall()
+        if normal_review_history:
+            require(len(rows) == portal_high)
+            projection, = (event["payload"] for event in events if event["event_type"] == "card.projection.upsert")
+            history = [json.loads(row[0]) for row in rows]
+            actor = (owned_scope.account_id,owned_scope.publisher_id)
+            if include_verified_surrender and history[-1]["event_type"] == "reservation.surrender":
+                # Retrieve the original accepted D24 ACK, never a request
+                # cursor or a caller-provided approximation of the receipt.
+                ack = inbox._accepted_acks(db).get(len(history)-1)
+                verify_normal_card_surrender(history,projection,actor=actor,accepted_ack=ack)
+                closure = db.execute("""SELECT proof_event_id,proof_kind,surrender_ack
+                    FROM c64_closures WHERE card_id=? AND generation=?""",
+                    (projection["card_id"], projection["generation"])).fetchone()
+                require(closure == (history[-1]["event_id"],"surrender",_pack(ack)))
+            else:
+                _verify_normal_card_progress(history,projection,actor=actor)
+            return history
         require(len(rows) == 2)
         claim, returned = (json.loads(row[0]) for row in rows)
         require((claim["event_type"], returned["event_type"]) == ("digital.claim", "digital.return"))
@@ -439,6 +466,60 @@ def _verify_terminal_return(inbox, offer, *, owned_scope=None):
         require(all(first[k] == last[k] == card[k] for k in ("card_id", "generation"))
                 and first["loan_id"] == last["loan_id"] and (first["account_id"], first["publisher_id"]) == actor)
         return [claim, returned]
+
+
+def _verify_normal_card_progress(history, projection, *, actor):
+    """Match one D21 claim and its ordered retains/return to the exact offer."""
+    from portal.card_delivery import NORMAL_CARD_HISTORY_LIMIT
+
+    require(type(history) is list and 2 <= len(history) <= NORMAL_CARD_HISTORY_LIMIT)
+    first = history[0]["payload"]
+    require(history[0]["event_type"] == "digital.claim" and history[0]["stream_sequence"] == 1
+            and (first["card_id"],first["generation"]) == (projection["card_id"],projection["generation"])
+            and (first["account_id"],first["publisher_id"]) == actor
+            and first["loan_revision"] == first["cycle_revision"] == 1)
+    for count,event in enumerate(history[1:],1):
+        payload,kind = event["payload"],event["event_type"]
+        require(kind in ("digital.retain","digital.return") and event["stream_sequence"] == count + 1
+                and (payload["card_id"],payload["generation"],payload["loan_id"])
+                    == (first["card_id"],first["generation"],first["loan_id"])
+                and payload["expected_loan_revision"] == payload["expected_cycle_revision"] == count)
+        if kind == "digital.retain":
+            require(payload["next_cycle_revision"] == count + 1)
+        else:
+            require(kind == "digital.return" and count == len(history)-1)
+
+
+def verify_normal_card_surrender(history, projection, *, actor, accepted_ack):
+    """Verify terminal custody history after the receiver found its accepted ACK.
+
+    This is not an ACK verifier or release permission. The guarded receiver
+    must still compare the live witness and the saved closure before export.
+    """
+    from portal.card_delivery import NORMAL_CARD_HISTORY_LIMIT
+    from portal.access_policy import uuid
+
+    require(type(history) is list and 3<=len(history)<=NORMAL_CARD_HISTORY_LIMIT
+            and type(accepted_ack) is dict and accepted_ack.keys()=={
+                "stream_id","security_epoch_id","contiguous_sequence","committed_watermark","commit_id"})
+    claim_to_return,surrender = history[:-1],history[-1]
+    _verify_normal_card_progress(claim_to_return,projection,actor=actor)
+    returned=claim_to_return[-1]
+    sequence=len(claim_to_return)
+    require(returned["event_type"]=="digital.return" and surrender["event_type"]=="reservation.surrender"
+            and type(surrender["stream_sequence"]) is int and surrender["stream_sequence"]==sequence+1
+            and type(accepted_ack["contiguous_sequence"]) is int
+            and type(accepted_ack["committed_watermark"]) is int
+            and accepted_ack["contiguous_sequence"]==accepted_ack["committed_watermark"]==sequence
+            and returned["stream_id"]==surrender["stream_id"]==uuid(accepted_ack["stream_id"])
+            and returned["security_epoch_id"]==surrender["security_epoch_id"]==uuid(accepted_ack["security_epoch_id"]))
+    proof=surrender["payload"]
+    require(type(proof) is dict and proof.keys()=={"card_id","generation","handover_id",
+                "closing_stream_id","closing_watermark","closing_commit_id","tombstone"}
+            and all(proof[k]==projection[k] for k in ("card_id","generation","handover_id"))
+            and type(proof["closing_watermark"]) is int and proof["closing_watermark"]==sequence
+            and proof["tombstone"] is True and proof["closing_stream_id"]==accepted_ack["stream_id"]
+            and proof["closing_commit_id"]==uuid(accepted_ack["commit_id"]))
 
 
 def _first_offer(raw, inbox, request, window, *, allow_beta_actor=False):

@@ -186,11 +186,12 @@ def _proposal_admission(login, *, preflight, apply_committed, operation=PROPOSE,
 
     from .content_transport import Route
     from .haos_login import _VersionedLogin
+    from .haos_ib_anchor import IB_MUTATIONS
     from .paired_beta_intent import PairedBetaIntentAdmission
     from .session_security import Request
 
     require(type(login) is _VersionedLogin and not login._fictional_session
-            and operation in (PROPOSE,"ib.date.requests") and callable(decode)
+            and operation in ({PROPOSE}|IB_MUTATIONS) and callable(decode)
             and not isolated_owned_login_image() and callable(preflight)
             and callable(apply_committed))
 
