@@ -1,0 +1,120 @@
+name: Publish the checked HAOS Beta 6 pair
+on:
+  push:
+    branches:
+      - release-task/haos-beta6-b3c84a4
+    paths:
+      - .github/workflows/publish-checked-haos-beta6.yml
+permissions:
+  contents: write
+  actions: read
+  pull-requests: read
+concurrency:
+  group: publish-checked-haos-beta6-b3c84a4
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'Bib007/LTM-Local-Territory-Manager' && github.ref == 'refs/heads/release-task/haos-beta6-b3c84a4'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+      - name: Verify the exact reviewed artifact and publish both beta refs atomically
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          source=b3c84a4d32e2294b10648fa71e585746e9751f37
+          artifact=17974709698
+          desktop=d12e4c959ae9a96ffa2002c157eab08c9132c7d7
+          portal=8c27f5a4628b1e4d92098b1e025c09c3556dca08
+          scratch="$(mktemp -d "$RUNNER_TEMP/ltm6-release.XXXXXX")"
+          test "$(gh api "/repos/$GITHUB_REPOSITORY/pulls/469" --jq .head.sha)" = "$source"
+          ready=false
+          for attempt in $(seq 1 32); do
+            ready=true
+            for run in 52107499738 52107499746 52107499915 52107499853 52107499944; do
+              read -r sha status result <<< "$(gh api "/repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq '[.head_sha,.status,(.conclusion // "pending")]|join(" ")')"
+              test "$sha" = "$source"
+              if [[ "$status" == completed && "$result" != success ]]; then
+                printf 'Required check %s ended with %s\n' "$run" "$result"
+                exit 1
+              fi
+              if [[ "$status" != completed ]]; then ready=false; fi
+            done
+            if $ready; then break; fi
+            sleep 15
+          done
+          $ready
+          test "$(gh api "/repos/$GITHUB_REPOSITORY/pulls/469" --jq .head.sha)" = "$source"
+          test "$(gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact" --jq '[.workflow_run.id,.workflow_run.head_sha,.expired,.digest]|map(tostring)|join(" ")')" = "52107499915 $source false sha256:0fff6ddf49889b1181f46233ad58446ab9043758b7e90fb04e0ba005e12b4593"
+          gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts/$artifact/zip" > "$scratch/checked.zip"
+          printf '%s  %s\n' 0fff6ddf49889b1181f46233ad58446ab9043758b7e90fb04e0ba005e12b4593 "$scratch/checked.zip" | sha256sum --check
+          git fetch --no-tags --depth=1 origin refs/heads/beta:refs/remotes/origin/beta refs/heads/portal-haos-preview:refs/remotes/origin/portal-haos-preview
+          test "$(git rev-parse refs/remotes/origin/beta)" = "$desktop"
+          test "$(git rev-parse refs/remotes/origin/portal-haos-preview)" = "$portal"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git worktree add --detach "$scratch/desktop" "$desktop"
+          git worktree add --detach "$scratch/portal" "$portal"
+          python3 - "$scratch" "$source" <<'PY'
+          import hashlib, io, json, shutil, sys, tarfile, zipfile
+          from pathlib import Path, PurePosixPath
+          root, source = Path(sys.argv[1]), sys.argv[2]
+          expected = (
+              ("desktop","beta","distrikt","distrikt_beta","2.0.0-beta.5","2.0.0-beta.6",
+               "LTM-Desktop-2.0.0-beta.6-HAOS.tar.gz","7adad6cae4d89a79ac09ad9152412335d6d8cc44dfe640ce58a06e3fbc1db5ad"),
+              ("portal","portal-haos-preview","ltm_portal_fixture_preview","ltm_portal_fixture_preview","0.1.10","0.1.11",
+               "LTM-Portal-0.1.11-HAOS.tar.gz","2e132b1b208df1ec7d384e31580952ad62739a16971283b5e16590e99d1dfe14"),
+          )
+          with zipfile.ZipFile(root / "checked.zip") as bundle:
+              assert sorted(bundle.namelist()) == sorted(["haos-build-handoff.json", *(e[6] for e in expected)])
+              handoff = json.loads(bundle.read("haos-build-handoff.json"))
+              assert handoff["format"] == "ltm-haos-beta1-build-handoff-1"
+              assert handoff["source_revision"] == source and len(handoff["packages"]) == 2
+              for role, channel, folder, slug, old_version, version, name, digest in expected:
+                  wt = root / role
+                  manifest = dict(channel=channel,folder=folder,slug=slug,role=role,version=version,
+                                  source_revision=source,fictional_only=True,format="ltm-haos-beta1-normal")
+                  old = dict(manifest,version=old_version,source_revision="a5aba16d37ea62826fc4d3763dfa392656b62687")
+                  assert json.loads((wt / "haos-release-input.json").read_bytes()) == old
+                  assert {**manifest,"archive":name,"sha256":digest} in handoff["packages"]
+                  data = bundle.read(name)
+                  assert hashlib.sha256(data).hexdigest() == digest
+                  with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as archive:
+                      paths = set()
+                      for m in archive.getmembers():
+                          p = PurePosixPath(m.name)
+                          assert p.parts and not p.is_absolute() and ".." not in p.parts
+                          assert all(part not in (".git", ".github", "") for part in p.parts)
+                          assert p.parts[0] == folder or m.name in ("repository.yaml","haos-release-input.json")
+                          assert (m.isfile() or m.isdir()) and m.mode & 0o7000 == 0 and p not in paths
+                          paths.add(p)
+                      assert json.load(archive.extractfile("haos-release-input.json")) == manifest
+                      conf = (folder + "/config.yaml") if role == "desktop" else (folder + "/config.json")
+                      config = archive.extractfile(conf).read().decode()
+                      if role == "desktop":
+                          assert f'version: "{version}"' in config.splitlines() and f"slug: {slug}" in config.splitlines()
+                      else:
+                          parsed = json.loads(config)
+                          assert parsed["slug"] == slug and parsed["version"] == version
+                      assert archive.extractfile("repository.yaml").read() == (wt / "repository.yaml").read_bytes()
+                      shutil.rmtree(wt / folder)
+                      archive.extractall(wt, filter="data")
+          PY
+          git -C "$scratch/desktop" add --all
+          git -C "$scratch/desktop" diff --cached --check
+          git -C "$scratch/desktop" commit -m 'Publish Desktop 2.0.0-beta.6 on Home Assistant beta'
+          git -C "$scratch/portal" add --all
+          git -C "$scratch/portal" diff --cached --check
+          git -C "$scratch/portal" commit -m 'Publish Portal 0.1.11 on Home Assistant beta'
+          desktop_next="$(git -C "$scratch/desktop" rev-parse HEAD)"
+          portal_next="$(git -C "$scratch/portal" rev-parse HEAD)"
+          test "$(git rev-parse "$desktop_next^")" = "$desktop"
+          test "$(git rev-parse "$portal_next^")" = "$portal"
+          git push --atomic origin "$desktop_next:refs/heads/beta" "$portal_next:refs/heads/portal-haos-preview"
+          test "$(git ls-remote --refs origin refs/heads/beta)" = "$(printf '%s\trefs/heads/beta' "$desktop_next")"
+          test "$(git ls-remote --refs origin refs/heads/portal-haos-preview)" = "$(printf '%s\trefs/heads/portal-haos-preview' "$portal_next")"
+          printf 'Verified atomic Beta 6 pair: Desktop %s; Portal %s\n' "$desktop_next" "$portal_next"
