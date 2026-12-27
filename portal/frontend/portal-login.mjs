@@ -117,13 +117,13 @@ const availableCopies = {
   da:{available:'Ledige kort',availableLoad:'Hent ledige kort',availableRefresh:'Opdater ledige kort',
     availableLoading:'Henter ledige kort…',availableEmpty:'Der er ingen ledige digitale kort.',
     availableError:'Ledige kort kunne ikke hentes sikkert.',availableVisits:'Besøgspunkter',
-    availableCompleted:'Sidst gennemgået', issued:'Udleveret', claim:'Tag kort', claimConfirm:'Bekræft udlevering',
+    coverIllustration:'Illustration',availableCompleted:'Sidst gennemgået', issued:'Udleveret', claim:'Tag kort', claimConfirm:'Bekræft udlevering',
     claimCancel:'Annuller', claimPending:'Afventer kvittering…', claimDone:'Kortet er gemt i Portal. Desktop synkroniserer særskilt.',
     claimUnknown:'Udleveringen kunne ikke bekræftes. Log ind igen, og se Mine distrikter før et nyt forsøg.'},
   en:{available:'Available territories',availableLoad:'Load available territories',availableRefresh:'Refresh available territories',
     availableLoading:'Loading available territories…',availableEmpty:'No digital territories are available.',
     availableError:'Available territories could not be loaded securely.',availableVisits:'Visit points',
-    availableCompleted:'Last completed', issued:'Assigned', claim:'Take territory', claimConfirm:'Confirm assignment',
+    coverIllustration:'Illustration',availableCompleted:'Last completed', issued:'Assigned', claim:'Take territory', claimConfirm:'Confirm assignment',
     claimCancel:'Cancel', claimPending:'Waiting for a receipt…', claimDone:'The territory is saved in Portal. Desktop syncs separately.',
     claimUnknown:'Assignment could not be confirmed. Sign in again and check My territories before trying again.'}
 };
@@ -190,10 +190,13 @@ function reviewedListCard(number,facts,tag,t) {
   const row=cardNode('li','territory-list-card');
   const cover=cardNode('div','territory-list-cover');
   cover.setAttribute('aria-hidden','true');
-  cover.append(cardNode('span','territory-list-number',number));
+  // The reference demo has a full-width map at this position. In Portal
+  // this list never fetches a real map; no data is used in the illustration.
+  cover.append(cardNode('span','territory-cover-outline'),
+    cardNode('span','territory-cover-label',t.coverIllustration));
   const body=cardNode('div','territory-list-body');
   const heading=cardNode('div','territory-list-heading');
-  const title=cardNode('strong','',facts.name ? t.territory+' '+number+' · '+facts.name : t.territory+' '+number);
+  const title=cardNode('strong','',facts.name ? number+' · '+facts.name : t.territory+' '+number);
   heading.append(title,cardNode('span','territory-badge',tag));
   body.append(heading);
   if(facts.area&&facts.area!==facts.name) body.append(cardNode('p','territory-list-area',facts.area));
@@ -611,7 +614,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       row.append(label,badge);
       const {facts}=item, ft=availableCopies[lang];
       const layout=autoLoadAvailable
-        ? reviewedListCard(number,facts,type==='physical'?t.physical:lang==='en'?'Assigned':'Udleveret',t) : null;
+        ? reviewedListCard(number,facts,type==='physical'?t.physical:lang==='en'?'Assigned':'Udleveret',ft) : null;
       const content=layout?.body??row;
       const metadata=document.createElement('div');
       metadata.className='mine-card-facts';
