@@ -10,6 +10,29 @@ from portal.haos_version_gate import VersionPointer
 
 
 class AccessScopeBrokerTests(TestCase):
+    def test_explicit_portal_pause_suppresses_automatic_desktop_probe(self):
+        from threading import Event, Lock
+        from types import SimpleNamespace
+        from scripts.haos_beta10_upgrade.upgrade_entry import (
+            background_portal_contact_allowed, start_peer_contact,
+        )
+
+        settings = {}
+        store = SimpleNamespace(lock=Lock(), get=lambda *_: settings)
+        self.assertTrue(background_portal_contact_allowed(store))
+        settings["portal_opt_in"] = False
+        attempted = []
+        checked=Event()
+        def allowed():
+            value = background_portal_contact_allowed(store)
+            checked.set()
+            return value
+        with start_peer_contact(lambda: attempted.append(True), Lock(), delays=(0,), allowed=allowed):
+            self.assertTrue(checked.wait(1))
+        self.assertEqual(attempted, [])
+        settings["portal_opt_in"] = True
+        self.assertTrue(background_portal_contact_allowed(store))
+
     def test_only_one_completed_query_and_no_reuse(self):
         broker = HAOSAccessScopeBroker()
         self.addCleanup(broker.close)

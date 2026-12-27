@@ -6,7 +6,7 @@ import os
 import subprocess
 
 from haos_supervisor_owned_startup import (
-    DESK, PORT, SLUGS, ROOTS, PINS, SETUP_READY, VERSION_READY,
+    DESK, PORT, SLUGS, ROOTS, PINS, REGISTRY, SETUP_READY, VERSION_READY,
     DESKTOP_LOOPBACK, InstalledOwnedPair,
 )
 from haos_supervisor_portal_passkey import HOST, REQUEST
@@ -388,7 +388,13 @@ with os.fdopen(os.open(root/name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,
             if info.get("data", {}).get("state") != "stopped":
                 raise ValueError("F31 did not stop the disposable Portal")
             self.f31_stage("offline", administrator, baseline=baseline)
-            print("F31 installed first pairing preserved the same credential, checked offline and retained ordinary paper.", flush=True)
+            self.checkpoint = "f31-restart-while-paused-and-portal-stopped"
+            self.restart(DESK)
+            self.await_result(DESK, _DESKTOP_HTTP_READY, self.versions[DESK], seconds=45)
+            self.f31_stage("paused", administrator, baseline=baseline)
+            if self.await_result(DESK, REGISTRY[DESK], seconds=15) != initial:
+                raise ValueError("Pausing changed the installed Desktop credential")
+            print("F31 installed first pairing, restart, offline and restart while paused preserved ordinary paper.", flush=True)
             return
         self.checkpoint = 'normal-card-pair-or-origin'
         self._prepare_v2_cards()
@@ -686,17 +692,34 @@ if action=="prepare":
            =={"state":"staged"},"f31-explicit-review")
     expect(call("/api/state")["haos_pairing_state"]=="setup","f31-save-is-not-pairing")
 else:
-    expect(action in ("paired","offline") and set(packet)=={"action","administrator","baseline"},"f31-check-input")
+    import time
+    expect(action in ("paired","offline","paused") and set(packet)=={"action","administrator","baseline"},"f31-check-input")
     login()
     csrf=csrf_token()
     baseline=packet["baseline"]
     state=call("/api/state")
     expect(state["haos_pairing_state"]=="paired","f31-saved-pair")
-    result=call("/api/portal/connection-test",{})["result"]
-    expect(result.get("transport") in (("verified",) if action=="paired" else ("unreachable","unverified")),
-           "f31-live-connection-verdict")
+    deadline=time.monotonic()+15
+    if action=="paused":
+        while state.get("haos_transport_at_startup")=="checking" and time.monotonic()<deadline:
+            time.sleep(.2)
+            state=call("/api/state")
+        expect(state.get("haos_transport_at_startup")=="paused","f31-startup-probe-skipped")
+    else:
+        response=call("/api/portal/connection-test",{})
+        # Busy explicitly means no probe was run. Never retry a failed or
+        # ambiguous verification, only another worker holding the probe lock.
+        while response=={"ok":True,"result":{"transport":"busy"}} and time.monotonic()<deadline:
+            time.sleep(.3)
+            response=call("/api/portal/connection-test",{})
+        transport=response.get("result",{}).get("transport")
+        outcome=transport if transport in ("verified","unverified","unreachable","busy","unavailable","fixture_quarantined") else "other"
+        expect(response.get("ok") is True
+               and outcome in (("verified",) if action=="paired" else ("unreachable","unverified")),
+               "f31-live-connection-"+action+"-"+outcome)
     if action=="offline":
         change("portal.setup.disable",{})
+    if action in ("offline","paused"):
         expect(call("/api/state")["settings"]["portal_setup"]["state"]=="disabled","f31-operator-off")
         expect(call("/api/portal/connection-test",{})=={"ok":True,"result":{"transport":"unavailable"}},
                "f31-off-probe-denied")

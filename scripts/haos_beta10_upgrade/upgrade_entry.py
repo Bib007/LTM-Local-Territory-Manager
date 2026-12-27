@@ -201,8 +201,14 @@ def serve_desktop_scope_queries(answer,ready,lock,*,interval=1,after_answer=None
             thread.join(timeout=8)
 
 
+def background_portal_contact_allowed(store):
+    """An explicit pause survives restart; do not rewrite older HA setups."""
+    with store.lock:
+        return (store.get("settings", "config") or {}).get("portal_opt_in") is not False
+
+
 @contextmanager
-def start_peer_contact(probe, lock, *, delays=(0, 1, 2, 4, 8), confirmed=None):
+def start_peer_contact(probe, lock, *, delays=(0, 1, 2, 4, 8), confirmed=None, allowed=lambda: True):
     """Allow a provisioned Desktop to find a Portal that boots later.
 
     The explicit authenticated HELLO remains a contact observation only.
@@ -218,6 +224,8 @@ def start_peer_contact(probe, lock, *, delays=(0, 1, 2, 4, 8), confirmed=None):
             if not lock.acquire(blocking=False):
                 continue
             try:
+                if not allowed():
+                    continue
                 observation = probe()
             except OSError:
                 continue
@@ -606,6 +614,8 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
                 from distrikt.app.haos_shared_card_return import fetch_shared_group_return
 
                 def follow_card_read():
+                    if not ready_for_scope():
+                        return
                     handoff = getattr(server,"haos_v3_read_handoff",None)
                     receipt = handoff.current() if handoff is not None else None
                     if receipt is not None:
@@ -667,6 +677,9 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
 
             def observe_peer():
                 with server.portal_probe_lock:
+                    if normal_private_beta and not background_portal_contact_allowed(store):
+                        server.haos_transport_at_startup = "paused"
+                        return
                     link,version = confirm_startup_connection(
                         check_data_version=(deployment_root / "beta-data-version.json").is_file())
                     server.haos_transport_at_startup = link
@@ -732,7 +745,8 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
                 peers.callback(stop_ci_worker)
             if callable(server.portal_transport_probe):
                 peers.enter_context(start_peer_contact(server.portal_transport_probe, server.portal_probe_lock,
-                    confirmed=lambda: print("fictional_beta10_peer_contact_seen", flush=True)))
+                    confirmed=lambda: print("fictional_beta10_peer_contact_seen", flush=True),
+                    allowed=lambda: not normal_private_beta or background_portal_contact_allowed(store)))
             server.serve_forever(poll_interval=.1)
 
 
