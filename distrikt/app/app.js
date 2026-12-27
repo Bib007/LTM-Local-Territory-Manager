@@ -869,10 +869,14 @@ function portalPlanCardButton(c){
 function dailyPortalSuggestions(cards){
  const visible=cards.filter(portalPlanCardAllowed);
  if(!visible.length)return '';
- return `<section class="panel" data-daily-portal-suggestions aria-labelledby="daily-portal-suggestions-title">
+ const remaining=20-state.settings.portal_setup.planned_portal_cards.length;
+ return `<section class="panel" data-portal-card-plan data-daily-portal-suggestions aria-labelledby="daily-portal-suggestions-title">
  <h2 id="daily-portal-suggestions-title">${ui('Forslag til Portal')}</h2>
  <p class="hint">${ui('Forslagene er andre kort end dem til papirmappen. Klargøring gemmer kun kortet i Desktop, indtil du gør det ledigt i Portal.')}</p>
- <ul>${visible.map(c=>`<li><b>${esc(c.number)}</b> · ${esc(c.name||c.kind)} ${portalPlanCardButton(c)}</li>`).join('')}</ul></section>`;
+ <ul>${visible.map(c=>`<li><b>${esc(c.number)}</b> · ${esc(c.name||c.kind)} ${portalPlanCardButton(c)}</li>`).join('')}</ul>
+ ${visible.length>1?`<button type="button" data-action="portal-plan-all"${remaining<visible.length?' disabled':''}>${ui('Læg alle forslag klar til Portal')}</button>
+ ${remaining<visible.length?`<p class="hint">${ui('Der er ikke plads til alle forslag. Fjern først kort fra klargøring.')}</p>`:''}`:''}
+ <p class="hint" role="status" data-portal-plan-status></p></section>`;
 }
 function territoryPortalTools(){
  const setup=state.settings?.portal_setup;
@@ -963,7 +967,7 @@ async function savePortalCardPlan(button, card_id, planned){
  if(!output||button.disabled||!card_id)return;
  button.disabled=true;
  try{
-  await api('/api/portal/card-plan',{card_id,planned});
+  await api('/api/portal/card-plan',Array.isArray(card_id)?{card_ids:card_id,planned}:{card_id,planned});
   if(button.isConnected){
    if(panel.hasAttribute('data-portal-plan-dialog')){closeDialog();await refresh();}
    else await refresh({guard:()=>button.isConnected});
@@ -1122,6 +1126,18 @@ function portalPublisherPreview(setup,{inPortalAdmin=false}={}){
       <input id="portalInviteAddress" name="review_recipient" type="email" aria-describedby="portalManualContactNote" maxlength="254" autocomplete="off" spellcheck="false">
       <p class="hint" id="portalManualContactNote" data-invite-contact-note></p>
      </div>
+     <fieldset data-invite-style class="settingsField" hidden>
+      <legend>${ui('Sprog og hilsen i mailen')}</legend>
+      <label>${ui('Mailens sprog')} <select name="mail_language">
+       <option value="da"${I18n.language()==='da'?' selected':''}>Dansk</option>
+       <option value="en"${I18n.language()==='en'?' selected':''}>English</option>
+      </select></label>
+      <label>${ui('Hilsen')} <select name="mail_greeting">
+       <option value="neutral">${ui('Kære bror eller søster')}</option>
+       <option value="brother">${ui('Kære bror')}</option>
+       <option value="sister">${ui('Kære søster')}</option>
+      </select></label>
+     </fieldset>
      <button class="primary" type="button" data-publisher-confirm data-send-invite-mail>${ui('Send invitation på mail')}</button>
     </div>
     <div data-portal-invite-manual hidden>
@@ -1736,6 +1752,13 @@ function invitationContactDefaults(publisherId,reset){
    :'Kontrollér mailadressen før afsendelse. Denne handling ændrer ikke den gemte kontaktadresse.'
  };
 }
+function portalInvitePresentation(form,reviewed){
+ if(!reviewed||reviewed.extraDevice||reviewed.reset)return null;
+ const language=form.elements.mail_language?.value;
+ const greeting=form.elements.mail_greeting?.value;
+ return ['da','en'].includes(language)&&['neutral','brother','sister'].includes(greeting)
+  ?{language,greeting}:null;
+}
 function portalInvitationMailAction(reviewed){
  if(reviewed?.extraDevice)return 'Send kode til en ekstra adgangsnøgle';
  return reviewed?.reset?'Nulstil og send ny invitation':
@@ -1845,6 +1868,8 @@ document.addEventListener('submit',async event=>{
      const panel=form.querySelector('[data-publisher-mail]'), send=panel.querySelector('[data-send-invite-mail]');
      panel.querySelector('[data-invite-allowlist]').hidden=manualAddress;
      panel.querySelector('[data-invite-manual-address]').hidden=!manualAddress;
+     const style=panel.querySelector('[data-invite-style]');
+     if(style)style.hidden=reset||extraDevice;
      const reviewed={permit:result.confirmation,reviewedAt:Date.now(),manualAddress,recipient:null,reset,extraDevice,
       publisherId:chosen,activateAfterMail:!reset&&!extraDevice&&result.mail_send_activate===true};
      if(manualAddress){
@@ -1945,8 +1970,11 @@ document.addEventListener('click',async event=>{
   return;
  }
  if(manualAddress&&(reviewed.permit!==confirmation||reviewed.recipient!==recipient))return;
+ const presentation=isMail?portalInvitePresentation(form,reviewed):null;
+ const styleNote=presentation?'\n'+(presentation.language==='da'?'Dansk':'English')+' · '+
+  I18n.text({neutral:'Kære bror eller søster',brother:'Kære bror',sister:'Kære søster'}[presentation.greeting]):'';
  const activationNote=activateAfterMail?'\n'+I18n.text('Adgangen aktiveres først, når mailtjenesten har accepteret invitationen.'):'';
- if(isMail&&!window.confirm(select.selectedOptions[0].textContent+' · '+recipient+'\n'+I18n.text(portalInvitationMailAction(reviewed))+'?'+activationNote))return;
+ if(isMail&&!window.confirm(select.selectedOptions[0].textContent+' · '+recipient+'\n'+I18n.text(portalInvitationMailAction(reviewed))+'?'+styleNote+activationNote))return;
  // Wait only for this tab's known harmless connection check. A server-side
  // conflict might be stateful: do not retry a submitted invitation.
  const check=isMail?portalConnectionCheck:null;
@@ -1962,7 +1990,8 @@ document.addEventListener('click',async event=>{
   button.disabled=false;
   if(!form.isConnected||button.hidden||button.dataset.permit!==confirmation
       ||select.value!==chosen||portalInvitePermits.get(form)!==reviewed)return;
-  if(!finished||Date.now()-reviewed.reviewedAt>=60000||readAddress()!==address){
+  if(!finished||Date.now()-reviewed.reviewedAt>=60000||readAddress()!==address
+      ||JSON.stringify(portalInvitePresentation(form,reviewed))!==JSON.stringify(presentation)){
    clearPortalMail(form);
    delete ordinary.dataset.permit;ordinary.hidden=true;
    portalInviteStatus(output,I18n.text('Godkendelsen er ikke længere gyldig. Vælg Næste igen.'),'problem');
@@ -1971,6 +2000,7 @@ document.addEventListener('click',async event=>{
   }
  }
  const request=recipient===null?{confirmation}:activateAfterMail?{confirmation,recipient,activate:true}:{confirmation,recipient};
+ if(presentation)request.presentation=presentation;
  clearPortalMail(form);
  portalInviteStatus(output,I18n.text(recipient===null?'Overfører til Portal…':activateAfterMail?'Sender invitation og afventer aktivering…':'Sender invitation…'));
  delete ordinary.dataset.permit;
@@ -2518,6 +2548,20 @@ document.addEventListener('click',async event=>{
  }catch(error){if(panel.isConnected)output.textContent=error.message;}
  finally{if(panel.isConnected)status.disabled=false;}
 });
+function portalSuggestionSettings(cfg,inPortal=false){
+ if(cfg.portal_setup?.state!=='setup'||typeof ProfilesUI==='undefined'||
+    !ProfilesUI.pageAllowed(inPortal?'Portal':'Indstillinger')||
+    !ProfilesUI.canAction?.('settings.save'))return '';
+ return `<section class="${inPortal?'panel':'settingsSection'}" aria-labelledby="portal-suggestions-heading">
+   ${inPortal?'<h2 id="portal-suggestions-heading">':'<h3 id="portal-suggestions-heading">'}${ui('Kortforslag i Daglig brug')}${inPortal?'</h2>':'</h3>'}
+   <form id="portalSuggestionSettings">
+    <div class="settingsField"><label for="portalSuggestionLimit">${ui('Antal kortforslag til Portal')}</label>
+    <input id="portalSuggestionLimit" name="portal_suggestion_limit" type="number" min="0" max="15" step="1" required value="${esc(String(cfg.portal_suggestion_limit??3))}">
+    <p class="hint">${ui('Vælg 0 for at skjule forslag til Portal. Papirmappens minimum bevares.')}</p></div>
+    <button type="submit">${ui('Gem indstillinger')}</button>
+   </form>
+  </section>`;
+}
 function portalAdminPage(){
  if(!ProfilesUI.pageAllowed('Portal'))return '';
  const cfg=state.settings, setup=cfg.portal_setup;
@@ -2530,15 +2574,7 @@ function portalAdminPage(){
   </div>
   ${portalSetupSettings(cfg,{location:'portal'})}
   ${portalOriginSettings(setup)}
-  ${typeof ProfilesUI.canAction==='function'&&ProfilesUI.canAction('settings.save')?`<section class="panel" aria-labelledby="portal-suggestions-heading">
-   <h2 id="portal-suggestions-heading">${ui('Kortforslag i Daglig brug')}</h2>
-   <form id="portalSuggestionSettings">
-    <div class="settingsField"><label for="portalSuggestionLimit">${ui('Antal kortforslag til Portal')}</label>
-    <input id="portalSuggestionLimit" name="portal_suggestion_limit" type="number" min="0" max="15" step="1" required value="${esc(String(cfg.portal_suggestion_limit??3))}">
-    <p class="hint">${ui('Vælg 0 for at skjule forslag til Portal. Papirmappens minimum bevares.')}</p></div>
-    <button type="submit">${ui('Gem indstillinger')}</button>
-   </form>
-  </section>`:''}
+  ${portalSuggestionSettings(cfg,true)}
   <section class="panel portalAdminPeople" aria-labelledby="portal-admin-people">
    <h2 id="portal-admin-people">${ui('Invitationer og adgang')}</h2>
    ${people||`<p class="hint">${ui('Invitationer kan først administreres, når den lokale opsætning er klar og der er en forkynder i en tjenestegruppe.')}</p>`}
@@ -2554,6 +2590,7 @@ function settingsPage(){
  return `${typeof ProfilesUI!=='undefined'?ProfilesUI.settings():''}<div class="settingsGrid"><section class="panel"><h2 id="settings-general">${ui('Menighedstilpasning')}</h2><p class="hint">${ui('Tilpas navne og arbejdsgange til menigheden. Ændringerne påvirker ikke eksisterende data.')}</p>
 ${typeof DeskScheduleUI!=='undefined'?DeskScheduleUI.settings():''}
 ${Workspace.separatePortalSettings()?portalSetupSettings(cfg,{location:'settings'}):''}
+${portalSuggestionSettings(cfg)}
 <form id="settingsForm"><section class="settingsSection"><div class="settingsField"><label for="settingsCongregation">${ui('Menighedens navn')}</label><input id="settingsCongregation" name="congregation" value="${esc(cfg.congregation)}"></div></section>
 
 <section class="settingsSection"><h3>${ui('Udlevering')}</h3><div class="settingsField"><label for="publisherSuggestionLimit">${ui('Antal ofte valgte forkyndere')}</label><input id="publisherSuggestionLimit" name="publisher_suggestion_limit" type="number" min="0" max="15" step="1" required value="${esc(cfg.publisher_suggestion_limit??5)}"><p class="hint">${ui('Vælg 0 for at skjule forslagene ved udlevering.')}</p></div><label class="check"><input name="require_revision" type="checkbox" ${cfg.require_revision?'checked':''}> ${ui('Kræv bekræftet print før udlevering')}</label></section><section class="settingsSection"><h3>${ui('Vejledende distriktskort pr. forkynder')}</h3><p class="hint">${ui('Tallene er lokale forslag og blokerer aldrig en udlevering. Ved flere roller bruges det højeste antal.')}</p><div class="guidanceSettings">${publisherGuidanceRoles.map(([role,label])=>`<label for="guide_${role}">${ui(label)}</label><input id="guide_${role}" name="guide_${role}" type="number" min="0" max="100" step="1" required value="${esc(cfg.publisher_card_guidance?.[role]??publisherGuidanceDefaults[role])}">`).join('')}</div></section><section class="settingsSection"><h3>${ui('Kortplaceringer og mappe')}</h3><input type="hidden" name="folder_mode_present" value="yes"><label class="check"><input id="settingsFolderEnabled" name="folder_enabled" type="checkbox" ${cfg.folder_enabled===false?'':'checked'}> ${ui('Vi bruger en mappe til ledige distriktskort')}</label><p class="hint">${ui('Slå fra, hvis I kun bruger Hjemme og Ude. Eksisterende mappeplaceringer bevares og kan vises igen, hvis mappen aktiveres senere. Kontrollér hvor de fysiske kort ligger.')}</p><fieldset id="folderWorkflowOptions" ${cfg.folder_enabled===false?'disabled hidden':''}><legend>${ui('Fordeling til mappen')}</legend><div class="settingsFields"><div class="settingsField"><label for="settingsFolderMinimum">${ui('Minimum kort i mappen')}</label><input id="settingsFolderMinimum" name="folder_minimum" type="number" min="0" max="1000" value="${cfg.folder_minimum}" required></div>
@@ -3024,6 +3061,15 @@ case 'folder-card-preview':
  if(page==='Udlevering')AdminUI.folderPreview([...folderCardPickerSelected]);
  break;
 case 'folder':await mutate('folder.set',{ids:[d.id],in_folder:!card(d.id).in_folder},{close:false,message:'Kortets placering gemt'});break;
+case 'portal-plan-all':{
+ const panel=target.closest('[data-daily-portal-suggestions]');
+ if(!panel||target.disabled)break;
+ const onScreen=new Set([...panel.querySelectorAll('[data-action="portal-plan-card"]')].map(button=>button.dataset.id));
+ const picked=dailySuggestionPlan().portal.filter(portalPlanCardAllowed).map(c=>c.id);
+ if(picked.length<2||picked.length!==onScreen.size||picked.some(id=>!onScreen.has(id)))break;
+ await savePortalCardPlan(target,picked,true);
+ break;
+}
 case 'portal-plan-card':{
  const c=card(d.id);
  if(c&&portalPlanCardAllowed(c))openDialog(portalCardPlan(state.settings.portal_setup,c.id));
@@ -3122,7 +3168,8 @@ case 'settingsForm':await mutate('settings.save',{...fields,...(fields.publisher
 case 'driveTransparencyForm':await mutate('settings.save',{drive_map_transparency:Number(fields.drive_map_transparency)},{close:false,message:I18n.text('Indstillinger gemt')});break;
 case 'portalSuggestionSettings':{
  const count=Number(fields.portal_suggestion_limit);
- if(page!=='Portal'||!ProfilesUI.pageAllowed('Portal')||!ProfilesUI.canAction('settings.save')||
+ if(!['Portal','Indstillinger'].includes(page)||origin!==page||!ProfilesUI.pageAllowed(page)||
+  !ProfilesUI.canAction('settings.save')||state.settings.portal_setup?.state!=='setup'||
   fields.portal_suggestion_limit===''||!Number.isInteger(count)||count<0||count>15)break;
  await mutate('settings.save',{portal_suggestion_limit:count},{close:false,message:I18n.text('Indstillinger gemt')});
  repaintPortalSetupAfterSave(form,origin,generation);break;

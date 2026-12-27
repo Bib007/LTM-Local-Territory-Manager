@@ -13,6 +13,13 @@ from portal.haos_deployment import BETA_ORIGIN, HAOSDeployment
 RIGHTS = frozenset(("settings.manage", "users.manage", "roles.manage", "publishers.view"))
 
 
+def is_invitation_mail_submit(request):
+    if type(request) is not dict:
+        return False
+    return request.keys()-{"presentation"} in ({"confirmation","recipient"},
+                                               {"confirmation","recipient","activate"})
+
+
 @dataclass(frozen=True)
 class PublisherSelection:
     installation: str
@@ -192,7 +199,7 @@ class SelectionConfirmation:
     @classmethod
     def for_peer(cls, journal, store, accounts, *, mailer=None, mail_activation=False, device_mail=False):
         """Compose the Desktop confirmation with its guarded peer adapter."""
-        def mail(token, selected, recipient, *, reset=False, activate=False):
+        def mail(token, selected, recipient, *, reset=False, activate=False, presentation=None):
             if activate and journal.local_access_stage(
                     store, accounts, token, expected=selected) not in ("ready","unapproved"):
                 raise PermissionError()
@@ -213,7 +220,8 @@ class SelectionConfirmation:
                 remember_contact = mailer.reviewed_address and not reset
                 if remember_contact:
                     previous_contact = (store.get("publishers", selected.publisher_id) or {}).get("contact_email", "")
-            status = mailer.send(handoff, account, recipient, context=mail_context)
+            status = mailer.send(handoff, account, recipient, context=mail_context,
+                                 **({"presentation":presentation} if presentation is not None else {}))
             with verified_selection(store, accounts, token, journal.settings,
                                     {"publisher_id": selected.publisher_id}) as current:
                 if current != selected:
@@ -289,8 +297,9 @@ class SelectionConfirmation:
         return selection.mail_eligible
 
     def commit(self, session, request):
-        if (self._approve is None or type(request) is not dict or set(request) not in ({"confirmation"}, {"confirmation","recipient"},
-                {"confirmation","review_recipient"}, {"confirmation","recipient","activate"})
+        if (self._approve is None or type(request) is not dict
+                or (not is_invitation_mail_submit(request) and request.keys() not in
+                    ({"confirmation"}, {"confirmation","review_recipient"}))
                 or type(request["confirmation"]) is not str):
             raise PermissionError()
         permit = request["confirmation"]
@@ -298,6 +307,11 @@ class SelectionConfirmation:
             item = self._pending.get(permit)
             if item is None or item[0] != session or item[2] <= self._tick():
                 raise PermissionError()
+            if "presentation" in request:
+                from portal.haos_invite_mail import invitation_presentation
+                if item[4] or item[5]:
+                    raise PermissionError()
+                invitation_presentation(request["presentation"])
             if "activate" in request and (request["activate"] is not True
                     or not self.mail_activation or item[4] or item[5]):
                 raise PermissionError()
@@ -328,9 +342,8 @@ class SelectionConfirmation:
                 if item[3] != recipient or not self.can_reset(item[1]):
                     raise PermissionError()
                 return self._mail[1](session, item[1], recipient, reset=True)
-            if "activate" in request:
-                return self._mail[1](session, item[1], recipient, activate=True)
-            return self._mail[1](session, item[1], recipient)
+            kwargs = {key:request[key] for key in ("activate","presentation") if key in request}
+            return self._mail[1](session, item[1], recipient, **kwargs)
         if item[3] is not None or item[4] or item[5]:
             raise PermissionError()
         approval = self._approve(session, item[1])
@@ -806,8 +819,7 @@ def bind_haos_publisher_selection(server, deployment_root):
     def commit_queued_mail(token,request):
         # The HTTP queue holds the original shared probe lock. Revalidate
         # and consume the current one-use permit; no nested lock or retry.
-        if (type(request) is not dict or request.keys() not in ({"confirmation","recipient"},
-                {"confirmation","recipient","activate"})):
+        if not is_invitation_mail_submit(request):
             raise PermissionError()
         return confirm.commit(token,request)
 

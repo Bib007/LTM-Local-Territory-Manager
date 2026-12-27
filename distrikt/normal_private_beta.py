@@ -8,7 +8,7 @@ from paired_runtime import (_prepare_fresh_boot, _prepare_paired_existing_boot, 
                             launch, normal_empty_password, normal_empty_profile, UID)
 
 
-NORMAL_DESKTOP_VERSION = "2.0.0-beta.8"
+NORMAL_DESKTOP_VERSION = "2.0.0-beta.9"
 
 
 def main():
