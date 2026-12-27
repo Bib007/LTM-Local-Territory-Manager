@@ -1,7 +1,7 @@
 # Normal private Portal Beta 1. No published host port or embedded credentials.
 FROM python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3
 LABEL io.hass.type="addon" \
-      io.hass.version="2.0.0-beta.7" \
+      io.hass.version="2.0.0-beta.8" \
       io.hass.name="LTM Portal private fictional Beta 1"
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 PIP_DISABLE_PIP_VERSION_CHECK=1 \
     PYTHONNOUSERSITE=1 HOME=/data/ltm2-private-home
@@ -36,4 +36,4 @@ ENV LTM_PUBLIC_BETA_PREVIEW=1
 
 COPY distrikt/app/ distrikt/app/
 ENV PYTHONPATH=/opt/ltm:/opt/ltm/distrikt/app LTM_PRIVATE_PAIR_CANDIDATE=1
-LABEL org.opencontainers.image.revision="7af8bbb97cfdb04e583a39edd520785b0ad17f68"
+LABEL org.opencontainers.image.revision="538154fd778a921a4e055ec5594acd15f9c36fdc"

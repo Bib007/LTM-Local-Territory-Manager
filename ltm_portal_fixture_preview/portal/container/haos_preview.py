@@ -472,7 +472,6 @@ def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=
                   <body><main class="frame portal-pairing">
                     <h1>LTM Portal Beta</h1>{panel}
                     <p>Adgang, invitationer og mail administreres i Desktop under Indstillinger → Portal.</p>
-                    <a href="./">Opdatér status</a>
                   </main></body></html>''')
             source = source.replace('<div class="panels">', panel + '<div class="panels">', 1)
         if rehearsal:

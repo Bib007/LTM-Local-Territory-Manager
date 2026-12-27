@@ -58,6 +58,7 @@ _REVIEWED_SURRENDER = b"LTM-CARD-SURREND--1"
 _REVIEWED_RELEASE = b"LTM-CARD-RELSE----1"
 _BROWSER_READ = b"LTM-CARD-BROWSER--1"
 _EMPTY_BROWSER_OFFER = b'{"empty_baseline":true}'
+_FIRST_ACCOUNT_EMPTY_OFFER = b'{"empty_first_account":true}'
 _BASELINE_POINTERS = b"LTM-CARD-POINTERS-1"
 _DIRECTORY_POINTERS = b"LTM-D66--POINTERS-1"
 _DIRECTORY_DELIVER = b"LTM-D66--DELIVER--1"
@@ -570,8 +571,9 @@ class _CardCheck(socketserver.BaseRequestHandler):
                         authorize=authorize,deadline=deadline,
                         writable=getattr(server,"_fictional_catalog_ack_member_write",False) is True,**inputs)
                     return
-                if offer == _EMPTY_BROWSER_OFFER:
+                if offer in (_EMPTY_BROWSER_OFFER,_FIRST_ACCOUNT_EMPTY_OFFER):
                     reader = open_empty_browser_read(marker, connection=link,
+                        first_account=offer==_FIRST_ACCOUNT_EMPTY_OFFER,
                         read_live_scope=scope, deadline=deadline, **inputs)
                     serve(reader)
                     authorize()

@@ -226,13 +226,15 @@ class _ReviewedEmptyBrowserRead:
 
 
 def open_empty_browser_read(marker, *, registry, binding, credential_id, tls, connection,
-                            read_live_scope, deadline):
+                            read_live_scope, deadline, first_account=False):
     from .haos_card_activation import _authorize_portal
     from .haos_card_journal import _open_portal_card_snapshot
 
     initial = read_live_scope()
+    require(type(first_account) is bool)
+    expected=(3,2,1) if first_account else (1,1,0)
     require(initial.enabled is True and initial.invitation is None
-            and marker._pair["desktop"]["revision"] == marker._pair["portal"]["revision"] == 1
+            and (marker._pair["desktop"]["revision"],marker._pair["portal"]["revision"]) == expected[:2]
             and monotonic() < deadline)
 
     def check_empty():
@@ -240,8 +242,17 @@ def open_empty_browser_read(marker, *, registry, binding, credential_id, tls, co
         with _open_portal_card_snapshot(registry,binding) as (db,current):
             _authorize_portal(db,connection,tls=tls,registry=registry,binding=binding,credential_id=credential_id)
             observed = current()
-            require((observed["state"]["revision"],observed["state"]["watermark"]) == (1,0))
-            marker.participant("portal")("verify",None,observed)
+            require((observed["state"]["revision"],observed["state"]["watermark"]) == expected[1:])
+            if first_account:
+                require(initial.role=="publisher")
+                require(db.execute("""SELECT 1 FROM accounts a
+                    JOIN account_authorization x USING(account_id) JOIN publishers p USING(publisher_id)
+                    WHERE a.account_id=? AND a.publisher_id=? AND a.enabled=1 AND x.local_deny=0
+                      AND x.role='publisher' AND x.state='active' AND x.group_id=? AND p.group_id=?""",(
+                    initial.account_id,initial.publisher_id,initial.group_id,initial.group_id)).fetchone()==(1,))
+                require(all(db.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() is None
+                            for table in ("cards","assignments","c64_reservations")))
+            require(marker.participant("portal")("verify",None,observed) is True)
             _authorize_portal(db,connection,tls=tls,registry=registry,binding=binding,credential_id=credential_id)
 
     # Recheck at publication too, when the account scope and the original

@@ -8,11 +8,16 @@ LTM Portal er den mobile del af Local Territory Manager. Brug den sammen med **D
 - Se, tag, gennemgå og aflever fiktive distriktskort. Brug forsiden og den godkendte bagside af S-12.
 - Se grupper og menighedsstatistik, og send forslag eller fiktive IB-forslag, som distriktstjeneren kan behandle i Desktop.
 
-## Kendt begrænsning i 2.0.0-beta.7
+## Kendt begrænsning i 2.0.0-beta.8
 
 Efter bekræftet login kan **Mine distrikter** og **Ledige kort** stadig fejle på nogle eksisterende installationer. Behold din adgangsnøgle, og brug Desktop til kortarbejde imens. Opret ikke en ny invitation som løsning på denne fejl.
 
 Offentlig adgang skal fortsat være klargjort særskilt. Behold de eksisterende Home Assistant-indstillinger i denne beta. Mobilkontrollerne E67, E68 og E69 afprøves på den fysiske telefon efter udgivelse.
+
+## Hvad styres hvor?
+
+- **Desktop → Portal:** Gem Portaladressen og test parringen. Vælg, hvor Portal kan åbnes, blandt allerede klargjorte adgangsveje. Administrér mailopsætning, invitationer og adgang her.
+- **Home Assistant / installatør:** Opdatér eller genstart appsene her. Ved ny opsætning skal den sikre forbindelse og en eventuel offentlig betatunnel klargøres særskilt. Behold de gamle felter til parring, offentlig adgang og versionskontrol. De gamle mailfelter er en særskilt indstilling; se nedenfor.
 
 ## Før første brug
 
@@ -23,16 +28,16 @@ Offentlig adgang skal fortsat være klargjort særskilt. Behold de eksisterende 
 ### Kun ved ny parring
 
 1. Åbn Portal via **Open Web UI** i Home Assistant over HTTPS. Hold siden med Portalens offentlige fingeraftryk åben. Hvis appsene allerede er parret, skal du beholde parringen.
-2. Aktivér Portal i Desktop. Åbn **Indstillinger → Portal** som administrator via Desktops beskyttede lokale adgang på `127.0.0.1`. Sammenlign fingeraftrykkene i de to apps. Gem de fire Desktop-nøgler og vælg **Medtag Portalens tre særskilte nøgler**. Gem også Portalens kontrollerede fingeraftryk til næste opstart. Kladden udløber efter en time.
+2. Aktivér Portal i Desktop. Åbn **Portal** under Administration som administrator via Desktops beskyttede lokale adgang på `127.0.0.1`. Sammenlign fingeraftrykkene i de to apps. Gem de fire Desktop-nøgler og vælg **Medtag Portalens tre særskilte nøgler**. Gem også Portalens kontrollerede fingeraftryk til næste opstart. Kladden udløber efter en time.
 3. Angiv Desktops offentlige fingeraftryk i Portal. Hvis en separat betatunnel er klargjort, kan du tillade, at Desktop senere tilbyder offentlig adgang. Tunnelens legitimationsoplysninger skal forblive i Portalens beskyttede lager.
-4. Godkend i Portal og genstart Desktop inden for 90 sekunder. Opdatér status i Portal, og test forbindelsen i Desktop. Ved udløb før parring skal du genstarte Portal og kontrollere fingeraftrykkene igen. Offentlig og privat browseradgang starter slukket.
+4. Godkend i Portal og genstart Desktop inden for 90 sekunder. Test forbindelsen i Desktop. Ved udløb før parring skal du genstarte Portal og kontrollere fingeraftrykkene igen. Offentlig og privat browseradgang starter slukket.
 5. Under **Hvor Portal kan åbnes** i Desktop vælger du **Hent adgangsstatus**. Vælg en klargjort adgangsvej, og kontrollér **Aktiv adgang** efter gemning. Hvis den offentlige adresse ikke kan vælges, skal installatøren først klargøre den særskilt. En bestået forbindelsestest betyder ikke, at offentlig adgang er aktiv. Behold de gamle HA-indstillinger i denne beta.
 
 **Denne beta er kun til opdigtede personer, adresser og kort.** Brug ikke rigtige distrikts- eller IB-oplysninger. Portal erstatter ikke Stable eller den normale Portal.
 
 ### Invitationer på mail
 
-1. Åbn **Distrikt Beta → Open Web UI → Portal → Invitationsmail**. Vælg **Vis mailstatus** og derefter **Brug eksisterende mailopsætning**, hvis knappen vises. Kontrollér den nye status i Desktop; flytningen sender ingen mail. Behold de gamle Home Assistant-mailfelter i denne beta, også når status er bekræftet. Hvis installationen ikke har en mailnøgle, skal en administrator åbne Desktop via den beskyttede lokale adgang på `127.0.0.1` for at gemme en ny Brevo-nøgle. Nøglen vises ikke igen, og gemning sender ingen mail. Brug en godkendt afsenderopsætning uden kliksporing eller omskrevne links.
+1. Åbn **Distrikt Beta → Open Web UI → Portal → Invitationsmail**. Vælg **Vis mailstatus** og derefter **Brug eksisterende mailopsætning**, hvis knappen vises. Kontrollér den nye status i Desktop; flytningen sender ingen mail. Når Desktop bekræfter, at det styrer invitationsmail uden de gamle HA-felter, er mailopsætningen flyttet. Betapakken fjerner ikke de gamle felter automatisk. Behold dem, hvis du vil kunne rulle tilbage til en version, som stadig bruger dem. Sæt mail på pause i Desktop, ikke via det gamle HA-felt. Hvis installationen ikke har en mailnøgle, skal en administrator åbne Desktop via den beskyttede lokale adgang på `127.0.0.1` for at gemme en ny Brevo-nøgle. Nøglen vises ikke igen, og gemning sender ingen mail. Brug en godkendt afsenderopsætning uden kliksporing eller omskrevne links.
 2. Under **Invitationer og adgang** vælges den godkendte modtager. Læs den viste mailadresse igennem, før du godkender afsendelsen. Brug kun adresser, du har lov til at teste med.
 3. Modtageren åbner Portal fra knappen i mailen og bruger engangskoden fra mailen til at oprette en adgangsnøgle. **Mailtjenesten har modtaget** betyder ikke **leveret til indbakken**. Forsøg ikke automatisk igen ved et ukendt resultat.
 

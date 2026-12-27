@@ -6,7 +6,7 @@ from assignment_sync import _capture_snapshot
 from desktop_outbox import _targeted_journal_offer, canonical, delivery_high, require, shared_group_offer
 from portal.card_delivery import MAX_SYNC, NORMAL_CARD_HISTORY_LIMIT
 from portal.haos_card_delivery_transport import _frame
-from portal.haos_card_startup import _BROWSER_READ, _EMPTY_BROWSER_OFFER
+from portal.haos_card_startup import _BROWSER_READ, _EMPTY_BROWSER_OFFER, _FIRST_ACCOUNT_EMPTY_OFFER
 from portal.haos_peer_transport import _read
 
 
@@ -86,6 +86,23 @@ def _supply_isolated_v3_read(link, *, authorization, credential_id, receipt_view
     return True
 
 
+def _empty_offer_for_current_journal(db,current,high):
+    prefix=(current["guard_revision"],current["commit_watermark"],current["stream_sequence"],high)
+    if prefix==(1,0,0,0):
+        return _EMPTY_BROWSER_OFFER
+    if prefix!=(3,2,1,1):
+        return None
+    rows=db.execute("SELECT body FROM main.d20_events ORDER BY sequence LIMIT 2").fetchall()
+    if len(rows)!=1:
+        return None
+    event=json.loads(rows[0][0])
+    payload=event.get("payload",{})
+    if ((event.get("event_type"),event.get("stream_sequence"),payload.get("role"))
+            != ("authorization.snapshot",1,"publisher") or payload.get("enabled") is not True):
+        return None
+    return _FIRST_ACCOUNT_EMPTY_OFFER
+
+
 def _answer_reviewed_read(link, *, peers, credential_id, witness_key, deadline,
                           v3_receipt_view=None, v3_rehearsal=None, v3_progress_mode=False, v3_progress=None):
     from distrikt.app.haos_card_workspace import _open_haos_desktop_card_store
@@ -113,12 +130,13 @@ def _answer_reviewed_read(link, *, peers, credential_id, witness_key, deadline,
         with outbox.lock:
             current = outbox.verify()
             high = delivery_high(outbox.db)
-            if (current["guard_revision"], current["commit_watermark"], current["stream_sequence"], high) == (1,0,0,0):
+            empty_offer=_empty_offer_for_current_journal(outbox.db,current,high)
+            if empty_offer is not None:
                 # The initial comparison witnessed this exact sealed baseline.
                 # Keep the Desktop store and live transport pinned until
                 # Portal publishes its independently checked response.
                 authorize()
-                _frame(link,b"T",MAX_SYNC,deadline,_EMPTY_BROWSER_OFFER)
+                _frame(link,b"T",MAX_SYNC,deadline,empty_offer)
                 require(_read(link,1,deadline) == b"1")
                 require(outbox.verify() == current)
                 authorize()

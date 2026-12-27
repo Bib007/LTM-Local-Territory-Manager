@@ -11,6 +11,7 @@ from .haos_invite_mail import _open_private
 from .storage import _private_directory, _slot_lock
 
 MODES = ("off", "local", "public")
+ADOPTION_STATUS = {"action": "status", "include_local_adoption": True}
 _MAX_GENERATION = (1 << 53) - 1
 
 
@@ -66,7 +67,7 @@ class PortalOriginPolicy:
         return {"mode": value["mode"] if value["mode"] in self.eligible else "off",
                 "generation": value["generation"], "eligible": sorted(self.eligible)}
 
-    def status(self):
+    def status(self, *, include_local_adoption=False):
         _private_directory(self.path)
         with _slot_lock(self.path):
             value = self._read(migrate=True)
@@ -79,7 +80,11 @@ class PortalOriginPolicy:
                 value = dict(self.identity, mode="off", generation=value["generation"] + 1,
                              operation=str(uuid4()))
                 self._save(value, recheck=lambda: True)
-            return self._status(value)
+            result = self._status(value)
+            if include_local_adoption is True:
+                result["local_adopted"] = (self.eligible == frozenset({"off", "local"})
+                                           and value.get("desktop_local") is True)
+            return result
 
     def desktop_owns_local(self):
         """Read an explicit private-only adoption for this paired installation, without creating policy."""
@@ -151,9 +156,10 @@ class PortalOriginController:
             self.active = mode
 
     def request(self, body, recheck):
-        if body == {"action":"status"}:
+        adoption_status = body == ADOPTION_STATUS and body["include_local_adoption"] is True
+        if body == {"action":"status"} or adoption_status:
             require(recheck() is True)
-            result = self.policy.status()
+            result = self.policy.status(include_local_adoption=adoption_status)
         else:
             require(type(body) is dict and body.keys() == {"action","intent"} and body["action"] == "configure")
             result = self.policy.apply(body["intent"], recheck=recheck)

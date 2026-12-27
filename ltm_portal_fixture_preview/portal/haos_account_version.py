@@ -16,16 +16,20 @@ _TABLES = ("instance", "haos_installation", "groups", "publishers", "accounts",
 
 
 def _digest(db, key):
+    from .invitations import device_invitation_table
+
     value = hmac.new(key, b"ltm-haos-account-version-v1\0", "sha256")
     for name in (_TABLES + (("haos_last_sign_in",) if last_sign_in_table(db) else ())
                  + (("haos_group_quarantine",) if group_quarantine_table(db) else ())
                  + (("haos_group_target_ready",) if group_target_ready_table(db) else ())
                  + (("haos_group_recovery_ticket",) if group_recovery_ticket_table(db) else ())
                  + (("haos_group_registration",) if group_registration_table(db) else ())
-                 + (("haos_group_pending_remap",) if group_pending_remap_table(db) else ())):
+                  + (("haos_group_pending_remap",) if group_pending_remap_table(db) else ())
+                 + (("device_invitations",) if device_invitation_table(db) else ())):
         value.update(name.encode("ascii") + b"\0")
-        # Each protected table has a unique first-column key.
-        for row in db.execute("SELECT * FROM " + name + " ORDER BY 1"):
+        # Additive invitations share an account, so order by their full key.
+        order="account_id,sequence" if name=="device_invitations" else "1"
+        for row in db.execute("SELECT * FROM " + name + " ORDER BY " + order):
             value.update(json.dumps(row, ensure_ascii=True, separators=(",", ":"),
                 default=lambda data: {"sqlite_blob":bytes(data).hex()}).encode("ascii") + b"\n")
     return value.hexdigest()

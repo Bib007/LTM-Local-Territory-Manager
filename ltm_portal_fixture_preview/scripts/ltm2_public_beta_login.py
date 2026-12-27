@@ -82,7 +82,7 @@ def owned_guarded_origin(runtime, *, bundle, certificate, key, ca_bundle, runtim
     _private(key)
     tls = verified_server_context(BETA_ORIGIN,certificate,key,ca_bundle)
     runtime.pointer()
-    app = create_haos_browser_login(runtime,bundle=bundle)
+    app = create_haos_browser_login(runtime,bundle=bundle,primary_sign_in=True)
     with _origin_socket(runtime_directory) as listener:
         config = uvicorn.Config(
             app,uds=str(runtime_directory / SOCKET_NAME),ssl_context_factory=lambda *_: tls,

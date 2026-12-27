@@ -1029,6 +1029,13 @@ def serve_portal_pairing(options,state,*,open_owned_accounts=None,open_owned_ori
                                 os.environ.get("LTM_CATALOG_V3_SUPERVISOR_REHEARSAL")=="1")))
                     except (ValueError, OSError, TypeError, RuntimeError, SQLiteError):
                         state.card_startup = "unverified"
+                    card_status_message = {
+                        "listening": "Portalens interne kortmodtager lytter. Kortlisterne er ikke testet.",
+                        "not_configured": "Portalens interne kortmodtager er ikke konfigureret. Login kan stadig virke.",
+                        "unverified": "Portalens interne kortmodtager kunne ikke startes. Login kan stadig virke.",
+                    }.get(state.card_startup)
+                    if card_status_message:
+                        print(card_status_message, flush=True)
                 stopped.wait()
         except (ValueError, OSError, TypeError, RuntimeError, SubprocessError):
             if paired and open_owned_accounts is not None:

@@ -37,7 +37,7 @@ from setup_jobs import SetupJobs
 from photo_ocr import PhotoOCR
 from ui_errors import UIError,error_payload
 from profile_accounts import ProfileAccounts
-from profile_routes import ProfileRoutes,ProfileRuntime,profile_error
+from profile_routes import ProfileRoutes,ProfileRuntime,PortalInvitationQueue,PortalInvitationQueueBusy,profile_error
 from runtime_status import RuntimeStatus
 from runtime_probe import http_probe
 from update_notice import UpdateChecker
@@ -70,6 +70,7 @@ class Server(ThreadingHTTPServer):
         self.store=store
         self.portal_transport_probe=portal_transport_probe  # OS-local composition, never request data.
         self.portal_probe_lock=threading.Lock()
+        self.portal_invitation_queue=PortalInvitationQueue()
         self.portal_last_probe=None  # Local display only. Never evidence of pairing.
         self.haos_deployment_state=None  # Installed only by the HAOS beta launcher.
         self.haos_pairing_state=None
@@ -81,8 +82,10 @@ class Server(ThreadingHTTPServer):
         self.haos_transport_at_startup=None
         self.haos_data_version_at_startup=None
         self.haos_invitation_at_startup=None
+        self.haos_card_startup=None
         self.haos_publisher_preview=None
         self.haos_publisher_confirm=None
+        self.haos_publisher_confirm_queued=None
         self.haos_publisher_access=None
         self.haos_card_plan_save=None
         self.haos_card_plan_ids=None
@@ -211,6 +214,8 @@ class Server(ThreadingHTTPServer):
                     required={'cards.view','loans.view','loans.issue','settings.manage','users.manage','roles.manage'}
                     if self.haos_invitation_at_startup is not None and not user['desk_only'] and required <= user['permissions']:
                         scoped['haos_invitation_at_startup']=self.haos_invitation_at_startup
+                    if self.haos_card_startup is not None and not user['desk_only'] and required <= user['permissions']:
+                        scoped['haos_card_startup']=self.haos_card_startup
                     if (self.store._desktop_outbox is not None
                             and not user['desk_only'] and required <= user['permissions']):
                         statuses=self.store._desktop_outbox.targeted_delivery_status()
@@ -515,10 +520,12 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                 self.send({'error':'Forespørgslen blev ikke modtaget fuldt. Ingen ændring er udført.'},status=408);return
             self.geo_preview_work=None
             self.portal_probe_work=None
+            self.portal_invitation_work=None
             with self.profile_scope(post=True) as permitted:
                 if permitted:self._post(restore_upload=upload)
             if self.geo_preview_work is not None:self.finish_geo_preview()
             if self.portal_probe_work is not None:self.finish_portal_probe()
+            if self.portal_invitation_work is not None:self.finish_portal_invitation()
             self.send_pending_archive()
         finally:
             if upload:upload.close()
@@ -613,25 +620,16 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
             if self.path=='/api/portal/publisher-confirm':
                 if not self.server.profiles.enabled or not self.profile_user or self.server.haos_publisher_confirm is None:
                     raise PermissionError()
-                try:
-                    result=self.server.haos_publisher_confirm(self.profile_token(), data)
-                except (ValueError,TypeError,KeyError) as error:
-                    # Source coordinates only; never log the request or exception message.
-                    frames={'server.py','haos_publisher_selection.py','haos_publisher_approvals.py',
-                            'haos_version_gate.py','ltm2_fictional_pair_marker.py',
-                            'haos_deployment.py','haos_peer_transport.py','haos_peer_registry.py',
-                            'access_policy.py','beta_data_version.py','storage.py'}
-                    points=[]
-                    trace=error.__traceback__
-                    while trace is not None:
-                        name=trace.tb_frame.f_code.co_filename.rsplit('/',1)[-1]
-                        if name in frames:
-                            points.append(f'{name}:{trace.tb_lineno}')
-                        trace=trace.tb_next
-                    kind='type' if isinstance(error,TypeError) else 'missing-key' if isinstance(error,KeyError) else 'value'
-                    print(f"LTM-INVITE-CHECKPOINT {kind} {' '.join(points[-3:])}",flush=True)
-                    raise
-                return self.send(result)
+                queue=self.server.haos_publisher_confirm_queued
+                if callable(queue) and data.keys() in ({"confirmation","recipient"},{"confirmation","recipient","activate"}):
+                    if (type(data["confirmation"]) is not str or len(data["confirmation"])!=32
+                            or type(data["recipient"]) is not str or len(data["recipient"])>254
+                            or ("activate" in data and data["activate"] is not True)):
+                        raise ValueError("Ugyldige data.")
+                    self.portal_invitation_work=(self.profile_token(),self.profile_user["id"],queue,data)
+                    return
+                return self.send(self._commit_portal_invitation(self.server.haos_publisher_confirm,
+                                                               self.profile_token(),data))
             if self.path=='/api/portal/publisher-access':
                 if not self.server.profiles.enabled or not self.profile_user or self.server.haos_publisher_access is None:
                     raise PermissionError()
@@ -849,6 +847,49 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
         except Exception as error:
             self._log_directory_review_error(error)
             self.send({'error':'Ændringen blev ikke gemt. Prøv igen; eksisterende data er bevaret.'},status=500)
+
+    def _commit_portal_invitation(self, callback, token, data):
+        try:
+            return callback(token,data)
+        except (ValueError,TypeError,KeyError) as error:
+            # Source coordinates only; never log addresses, codes or requests.
+            known={'server.py','haos_publisher_selection.py','haos_publisher_approvals.py',
+                   'haos_version_gate.py','ltm2_fictional_pair_marker.py','haos_deployment.py',
+                   'haos_peer_transport.py','haos_peer_registry.py','access_policy.py','beta_data_version.py','storage.py'}
+            points=[]
+            trace=error.__traceback__
+            while trace is not None:
+                name=trace.tb_frame.f_code.co_filename.rsplit('/',1)[-1]
+                if name in known:
+                    points.append(f'{name}:{trace.tb_lineno}')
+                trace=trace.tb_next
+            kind='type' if isinstance(error,TypeError) else 'missing-key' if isinstance(error,KeyError) else 'value'
+            print(f"LTM-INVITE-CHECKPOINT {kind} {' '.join(points[-3:])}",flush=True)
+            raise
+
+    def finish_portal_invitation(self):
+        token,actor,callback,data=self.portal_invitation_work
+        self.portal_invitation_work=None
+        result=None
+        try:
+            with self.server.portal_invitation_queue.slot(self.server.portal_probe_lock,self.server.accounts.lock):
+                with self.profile_scope(post=True) as permitted:
+                    if not permitted or not self.allowed(token=True):return
+                    if (not self.profile_user or self.profile_user["id"]!=actor or self.profile_token()!=token
+                            or self.server.haos_publisher_confirm_queued is not callback):
+                        raise PermissionError()
+                    result=self._commit_portal_invitation(callback,token,data)
+            if result is not None:self.send(result)
+        except PortalInvitationQueueBusy:
+            self.send({'error':'Invitationen kom ikke til afsendelse. Vælg Næste for at bekræfte den igen.'},status=409)
+        except PermissionError:
+            self.send({'error':'Du har ikke rettighed til denne handling.'},status=403)
+        except (ValueError,KeyError,TypeError) as error:
+            self.send(error_payload(profile_error(error)),status=400)
+        except (BrokenPipeError,ConnectionResetError):
+            pass
+        except Exception:
+            self.send({'error':'Afsendelsen kunne ikke bekræftes. Kontrollér indbakken før et nyt forsøg.'},status=500)
 
     def _log_directory_review_error(self,error):
         if (self.path=='/api/portal/publisher-group-intent'

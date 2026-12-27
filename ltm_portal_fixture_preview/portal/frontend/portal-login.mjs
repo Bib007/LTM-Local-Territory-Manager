@@ -7,6 +7,8 @@ const words = {
   da: {
     title:'Log ind på Portal', login:'Log ind med adgangsnøgle', invite:'Jeg har en invitation',
     inviteHelp:'Indsæt hele koden fra invitationen, og vælg Næste. Du bruger kun koden, når du opretter din adgangsnøgle.',
+    deviceTitle:'Tilføj en adgangsnøgle', deviceHelp:'Indsæt engangskoden fra mailen. Din gamle nøgle forbliver aktiv.',
+    deviceAdded:'Adgangsnøglen er tilføjet. Du kan nu logge ind.',
     inviteStep:'1. Indtast engangskoden', setupStep:'2. Opret din adgangsnøgle',
     token:'Invitationskode', otp:'Engangskode', verify:'Næste',
     ready:'Videre', logout:'Log ud af testen',
@@ -29,6 +31,8 @@ const words = {
   en: {
     title:'Sign in to Portal', login:'Sign in with a passkey', invite:'I have an invitation',
     inviteHelp:'Enter the full code from your invitation and select Next. You only need the code to set up your passkey.',
+    deviceTitle:'Add a passkey', deviceHelp:'Enter the one-time code from the email. Your old passkey stays active.',
+    deviceAdded:'Passkey added. You can now sign in.',
     inviteStep:'1. Enter the one-time code', setupStep:'2. Create your passkey',
     token:'Invitation code', otp:'One-time code', verify:'Next',
     ready:'Continue', logout:'Sign out of the test',
@@ -120,19 +124,26 @@ const actionCopies = {
 const availableCopies = {
   da:{territory:'Distrikt',available:'Ledige kort',availableLoad:'Hent ledige kort',availableRefresh:'Opdater ledige kort',
     availableLoading:'Henter ledige kort…',availableEmpty:'Der er ingen ledige digitale kort.',
-    availableError:'Ledige kort kunne ikke hentes sikkert.',availableVisits:'Besøgspunkter',
+    availableError:'Ledige kort kunne ikke hentes sikkert.',
+    cardReadDenied:'Du er logget ind, men Portal kunne ikke bekræfte kortlisten. Hvis det fortsætter, så bed administratoren tjekke status under Portal i Desktop.',availableVisits:'Besøgspunkter',
     coverIllustration:'Illustration',availableCompleted:'Sidst gennemgået', issued:'Udleveret', claim:'Tag kort', claimConfirm:'Bekræft udlevering',
     claimCancel:'Annuller', claimPending:'Afventer kvittering…', claimDone:'Kortet er gemt i Portal. Desktop synkroniserer særskilt.',
     claimUnknown:'Udleveringen kunne ikke bekræftes. Log ind igen, og se Mine distrikter før et nyt forsøg.'},
   en:{territory:'Territory',available:'Available territories',availableLoad:'Load available territories',availableRefresh:'Refresh available territories',
     availableLoading:'Loading available territories…',availableEmpty:'No digital territories are available.',
-    availableError:'Available territories could not be loaded securely.',availableVisits:'Visit points',
+    availableError:'Available territories could not be loaded securely.',
+    cardReadDenied:'You are signed in, but Portal could not verify the territory list. If this continues, ask the administrator to check Portal status in Desktop.',availableVisits:'Visit points',
     coverIllustration:'Illustration',availableCompleted:'Last completed', issued:'Assigned', claim:'Take territory', claimConfirm:'Confirm assignment',
     claimCancel:'Cancel', claimPending:'Waiting for a receipt…', claimDone:'The territory is saved in Portal. Desktop syncs separately.',
     claimUnknown:'Assignment could not be confirmed. Sign in again and check My territories before trying again.'}
 };
 const availableKeys = ['area','boundary_simplified','card_id','card_revision','generation',
                        'last_completed_date','name','number','projection_revision','visit_count'];
+
+// Classify only the fixed, public denial code from a resolved protected read.
+export function isProtectedListDenial(result) {
+  return result?.status==='rejected' && result.error?.code==='DENIED';
+}
 
 export function availableTerritoryRows(result, includeBinding=false) {
   const invalid=()=>{throw new Error('Unconfirmed available territories');};
@@ -256,7 +267,20 @@ export function projectTerritory(rings) {
   return {outline,center:cy.toFixed(5)+','+longitude.toFixed(5)};
 }
 
-export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null, showMine=false, showMap=false, showActions=false, returnOnly=false, reviewOnReturn=false, showAvailable=false, autoLoadAvailable=false, showClaim=showAvailable, mapBrowserBack=false, localOnly=false, mountIbList=null, mountIbNote=null, mountIbCases=null, editIb=false, mountProposal=null, mountStatistics=null, mountCongregation=null, renderS12=null, readS12Back=null, shellLanguage=null}={}) {
+// A visually wrapped code may arrive from mobile mail with ASCII whitespace.
+// Use only clipboard data from the ordinary paste gesture and never submit it.
+function pasteInvitationCode(event,input,otpId){
+ if(otpId!==null||event.defaultPrevented)return false;
+ const copied=event.clipboardData?.getData('text/plain');
+ if(typeof copied!=='string'||copied.length>256)return false;
+ const code=copied.replace(/[ \t\r\n]+/g,'');
+ if(!token.test(code))return false;
+ event.preventDefault();
+ input.value=code;
+ return true;
+}
+
+export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null, showMine=false, showMap=false, showActions=false, returnOnly=false, reviewOnReturn=false, showAvailable=false, autoLoadAvailable=false, showClaim=showAvailable, mapBrowserBack=false, localOnly=false, mountIbList=null, mountIbNote=null, mountIbCases=null, editIb=false, mountProposal=null, mountStatistics=null, mountCongregation=null, renderS12=null, readS12Back=null, shellLanguage=null, activatePasskeyOnSignIn=false,deviceInvitation=false,onDeviceAdded=()=>{}}={}) {
   if (!root || root.children.length || typeof createReadyClient !== 'function'
       || (shellLanguage!==null && (!(shellLanguage instanceof HTMLSelectElement) || shellLanguage.ownerDocument!==root.ownerDocument))
       || (mountProposal !== null && (typeof mountProposal!=='function' || showMine || showAvailable))
@@ -270,6 +294,9 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       || (mountIbList !== null && (typeof mountIbList !== 'function' || !showMap))
       || typeof showMine !== 'boolean' || typeof showMap !== 'boolean' || typeof showActions !== 'boolean' || typeof returnOnly !== 'boolean' || typeof reviewOnReturn !== 'boolean' || (reviewOnReturn && !showActions) || typeof showAvailable !== 'boolean' || typeof autoLoadAvailable !== 'boolean' || (autoLoadAvailable && !showAvailable) || typeof showClaim !== 'boolean' || (showClaim && !showAvailable) || typeof localOnly !== 'boolean' || ((showMap || showActions) && !showMine) || !uuid.test(String(accountId)) || (otpId !== null && !token.test(String(otpId))))
     throw new TypeError('Trusted Portal login composition required');
+  if(typeof deviceInvitation!=='boolean'||(deviceInvitation&&otpId!==null)||typeof onDeviceAdded!=='function')
+    throw new TypeError('Invalid additional passkey setup');
+  let deviceMode=deviceInvitation;
   // Constant markup. No account IDs, codes, server errors or receipts enter HTML.
   root.innerHTML = `<h2 data-auth-copy="title"></h2>
     <div class="auth-actions">
@@ -324,6 +351,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       <h2 id="available-territories-title" data-auth-copy="available"></h2>
       ${autoLoadAvailable ? '<p class="territory-section-intro" data-available-intro></p>' : ''}
       <p data-available-status role="status"></p>
+      <p data-available-help class="hint" hidden></p>
       <ul data-available-list hidden></ul>
       <button type="button" data-available-load></button>
       ${showMine?`<fieldset data-claim hidden>
@@ -462,6 +490,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   const mineList = q('[data-mine-list]'), mineRetry = q('[data-mine-retry]'), mineHelp = q('[data-mine-help]');
   let mineState = '', mineRows = [], mineRead = null, mineAbort = null, mineVersion = 0;
   const available=q('[data-available]'), availableStatus=q('[data-available-status]');
+  const availableHelp=q('[data-available-help]');
   const availableList=q('[data-available-list]'), availableLoad=q('[data-available-load]');
   const claim=q('[data-claim]'), claimTarget=q('[data-claim-target]'), claimResult=q('[data-claim-result]');
   const claimConfirm=q('[data-claim-confirm]'), claimCancel=q('[data-claim-cancel]');
@@ -600,6 +629,8 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   function paint() {
     const lang = document.documentElement.lang === 'en' ? 'en' : 'da';
     const t = {...words[lang], ...availableCopies[lang]};
+    if(deviceMode){t.title=t.deviceTitle;t.inviteHelp=t.deviceHelp;}
+    login.hidden=deviceMode;
     if(localOnly) t.claimDone=lang==='en'
       ? 'Test card saved here. Nothing was sent to Desktop.'
       : 'Testkortet er gemt her. Intet er sendt til Desktop.';
@@ -686,7 +717,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     if (mineHelp) {
       mineHelp.hidden = !['mineEmpty','mineError'].includes(mineState);
       mineHelp.textContent = mineState==='mineError'
-        ? (lang==='en'?'The list was not loaded. Try again before asking for another assignment.':'Listen blev ikke hentet. Prøv igen, før du beder om en ny udlevering.')
+        ? (mineStatus.dataset.readFailure==='protected-rejected'?t.cardReadDenied:lang==='en'?'The list was not loaded. Try again before asking for another assignment.':'Listen blev ikke hentet. Prøv igen, før du beder om en ny udlevering.')
         : (lang==='en'?'Only digital assignments appear here. Paper assignments stay in Desktop.':'Kun digitale udleveringer vises her. Papirudleveringer bliver i Desktop.');
     }
     mineList.hidden = !mineRows.length;
@@ -874,6 +905,11 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     if (!available) return;
     available.hidden=stage!=='confirmed'||!!mapRow||!!actionDraft;
     availableStatus.textContent=t[availableState]||'';
+    if(availableHelp){
+      const denied=availableState==='availableError'&&availableStatus.dataset.readFailure==='protected-rejected';
+      availableHelp.hidden=!denied;
+      availableHelp.textContent=denied?t.cardReadDenied:'';
+    }
     availableList.hidden=!availableRows.length;
     availableList.setAttribute('aria-busy',String(availableState==='availableLoading'));
     availableLoad.textContent=t[availableState==='availableError'?'mineRetry':availableState?'availableRefresh':'availableLoad'];
@@ -933,20 +969,21 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     availableRows=[];availableState='availableLoading';
     const read=Promise.resolve().then(()=>current.send('cards.available',{},undefined,controller.signal));
     availableRead=read;paint();
-    let timedOut=false, responseArrived=false;
+    let timedOut=false, responseArrived=false, protectedRejected=false;
     const limit=setTimeout(()=>{timedOut=true;controller.abort();},10000);
     try {
       const result=await read;
       responseArrived=true;
       if (!live()) return;
       if (controller.signal.aborted) throw new Error('Unconfirmed list');
+      protectedRejected=isProtectedListDenial(result);
       availableRows=availableTerritoryRows(result,!!claim);
       availableState=availableRows.length?'availableReady':'availableEmpty';
     } catch {
       if (live()) {
         // Deliberately coarse: a rejection before a payload reaches this
         // view does not establish an HTTP failure or a network outage.
-        availableStatus.dataset.readFailure=timedOut?'timeout':responseArrived?'response-validation':'request-rejected';
+        availableStatus.dataset.readFailure=timedOut?'timeout':protectedRejected?'protected-rejected':responseArrived?'response-validation':'request-rejected';
         availableState='availableError';
       }
     }
@@ -1040,13 +1077,14 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     // not look enabled and then get silently ignored by the read guard.
     mineRead = read;
     paint();
-    let timedOut=false, responseArrived=false;
+    let timedOut=false, responseArrived=false, protectedRejected=false;
     const limit = setTimeout(()=>{timedOut=true;controller.abort();}, 10000);
     try {
       const out = await read;
       responseArrived=true;
       if (!live()) return;
       if (controller.signal.aborted) throw new Error('Unconfirmed list');
+      protectedRejected=isProtectedListDenial(out);
       if (!Array.isArray(out?.assignments) || Object.keys(out).length !== 1)
         throw new Error('Unconfirmed list');
       // B62/C17 authenticate and select the current actor server-side.
@@ -1063,7 +1101,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       if (live()) {
         // Deliberately coarse: a rejection before a payload reaches this
         // view does not establish an HTTP failure or a network outage.
-        mineStatus.dataset.readFailure=timedOut?'timeout':responseArrived?'response-validation':'request-rejected';
+        mineStatus.dataset.readFailure=timedOut?'timeout':protectedRejected?'protected-rejected':responseArrived?'response-validation':'request-rejected';
         mineState='mineError';
       }
     }
@@ -1134,8 +1172,8 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     invite.setAttribute('aria-expanded', String(open));
     if (open) input.focus(); else input.value = '';
   }
-  async function prepare(invitation=null) {
-    if (stage !== 'idle' || disposed) return;
+  async function prepare(invitation=null, fromSignInGesture=false) {
+    if (stage !== 'idle' || disposed || (deviceMode&&!invitation)) return;
     if (!globalThis.isSecureContext || !globalThis.PublicKeyCredential || !navigator.credentials) {
       reset('unavailable'); return;
     }
@@ -1145,13 +1183,15 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       const current = await createReadyClient();
       if (disposed) { try { current.discard(); } catch {} return; }
       client = current;
-      if (invitation) {
+      if (invitation && !deviceMode) {
         const grant = await current.send('auth.invitation.verify', invitation);
         if (disposed) { try { current.discard(); } catch {} return; }
         if (grant.kind !== 'recovery_only') { reset('denied'); return; }
       }
       const started = performance.now();
-      const challenge = await current.send('auth.options', {account_id: accountId});
+      const challenge = deviceMode
+        ? await current.send('auth.device.invitation.verify',{...invitation,account_id:accountId})
+        : await current.send('auth.options',{account_id:accountId});
       if (disposed) { try { current.discard(); } catch {} return; }
       const kind = invitation ? 'registration' : 'authentication';
       if (challenge.kind !== kind || !Number.isSafeInteger(challenge.publicKey?.timeout)
@@ -1160,7 +1200,14 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       expires = started + Math.min(challenge.publicKey.timeout, 90000);
       if (performance.now() >= expires) { reset('expired'); return; }
       timer = setTimeout(() => { if (stage === 'ready') reset('expired'); }, expires - performance.now());
-      stage = 'ready'; note = invitation ? 'readyEnroll' : 'prepared'; paint(); next.focus();
+      stage = 'ready'; note = invitation ? 'readyEnroll' : 'prepared';
+      // An explicit sign-in click may still carry activation when the
+      // existing challenge arrives. Otherwise preserve the original step.
+      if (!invitation && fromSignInGesture && navigator.userActivation?.isActive === true) {
+        void complete();
+      } else {
+        paint(); next.focus();
+      }
     } catch { if (!disposed) reset('uncertain'); }
   }
   async function complete() {
@@ -1174,8 +1221,15 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       const credential = await collectPasskey(challenge);
       if (disposed) { try { current.discard(); } catch {} return; }
       if (performance.now() >= expires) { reset('expired'); return; }
-      const result = await current.send('auth.complete', {credential});
+      const result = await current.send(deviceMode?'auth.device.invitation.complete':'auth.complete',{credential});
       if (disposed) { try { current.discard(); } catch {} return; }
+      if(deviceMode){
+        if(result?.added!==true){reset('denied');return;}
+        deviceMode=false;
+        try{onDeviceAdded();}catch{}
+        reset('deviceAdded');
+        return;
+      }
       if (result.kind !== 'authenticated') { reset('denied'); return; }
       stage = 'confirmed'; note = showMine ? 'verified' : 'confirmed'; paint();
       (mobileNav?.querySelector('[data-territory-tab="mine"]')??logout).focus();
@@ -1193,9 +1247,15 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
         : error?.message === 'WEBAUTHN_UNAVAILABLE' ? 'unavailable' : 'uncertain');
     }
   }
-  login.addEventListener('click', () => prepare());
+  login.addEventListener('click', event => prepare(null,
+    activatePasskeyOnSignIn === true && event.isTrusted && navigator.userActivation?.isActive === true));
   invite.addEventListener('click', () => {
     if (stage === 'idle') showForm(form.hidden);
+  });
+  input.addEventListener('paste',event=>{
+    if(stage==='idle'&&!disposed&&!form.hidden&&pasteInvitationCode(event,input,otpId)){
+      note='';paint();
+    }
   });
   form.addEventListener('submit', event => {
     event.preventDefault();
@@ -1443,6 +1503,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   document.addEventListener('portal-language-change', paint);
   root.hidden = false;
   paint();
+  if(deviceMode) showForm(true);
   return () => {
     accountShortcut?.remove();
     disposed = true; showForm(false); drop();ibPanel?.dispose();ibCases?.dispose();ibNote?.dispose();ibAddress?.dispose();
@@ -1469,7 +1530,8 @@ export function mountReviewedTransferRecovery(root,{createReadyClient,onBusy=()=
   const label=node('label',text('Engangskode til gruppeflytning','One-time group transfer code'));
   const input=node('input');
   input.type='password';input.autocomplete='off';input.spellcheck=false;input.maxLength=64;
-  label.append(input);
+  const labelCopy=node('span',label.textContent);
+  label.textContent='';label.append(labelCopy,input);
   const prepare=node('button',text('Næste','Next'));
   prepare.type='submit';
   const create=node('button',text('Opret ny adgangsnøgle','Create new passkey'));
@@ -1479,7 +1541,23 @@ export function mountReviewedTransferRecovery(root,{createReadyClient,onBusy=()=
   form.append(label,prepare,create,status);
   root.replaceChildren(form);
   root.hidden=false;
-  let stage='idle', client, options, expires=0, timer;
+  const copy={
+    invalid:['Ugyldig kode.','Invalid code.'],
+    ready:['Bekræft på din enhed for at oprette nøglen.','Confirm on your device to create the passkey.'],
+    uncertain:['Kunne ikke bekræfte handlingen. Bed ejeren kontrollere status før et nyt forsøg.',
+      'The action could not be confirmed. Ask the owner to check its status before trying again.'],
+    staged:['Adgangsnøglen er registreret. Afvent ejerens godkendelse, før du logger ind.',
+      'The passkey is registered. Wait for the owner’s approval before signing in.']
+  };
+  let stage='idle', client, options, expires=0, timer, message;
+  function paint() {
+    labelCopy.textContent=text('Engangskode til gruppeflytning','One-time group transfer code');
+    prepare.textContent=text('Næste','Next');
+    create.textContent=text('Opret ny adgangsnøgle','Create new passkey');
+    status.textContent=message?text(...copy[message]):'';
+  }
+  doc.addEventListener('portal-language-change',paint);
+  paint();
   function clear() {
     clearTimeout(timer);options=null;
     try{client?.discard();}catch{}
@@ -1490,18 +1568,16 @@ export function mountReviewedTransferRecovery(root,{createReadyClient,onBusy=()=
     stage='finished';
     clear();
     input.disabled=true;prepare.disabled=true;
-    status.textContent=message;
+    setMessage(message);
   }
-  function uncertain() {
-    finish(text('Kunne ikke bekræfte handlingen. Bed ejeren kontrollere status før et nyt forsøg.',
-      'The action could not be confirmed. Ask the owner to check its status before trying again.'));
-  }
+  function setMessage(next) {message=next;paint();}
+  function uncertain() {finish('uncertain');}
   form.addEventListener('submit', async event=>{
     event.preventDefault();
     if(stage!=='idle')return;
     const token=input.value.trim();
     input.value='';
-    if(!/^[a-f0-9]{64}$/.test(token)){status.textContent=text('Ugyldig kode.','Invalid code.');return;}
+    if(!/^[a-f0-9]{64}$/.test(token)){setMessage('invalid');return;}
     stage='redeeming';input.disabled=true;prepare.disabled=true;onBusy(true);
     try {
       const transport=await createReadyClient();
@@ -1517,7 +1593,7 @@ export function mountReviewedTransferRecovery(root,{createReadyClient,onBusy=()=
       if(performance.now()>=expires){uncertain();return;}
       stage='ready';options=reply;create.hidden=false;
       timer=setTimeout(uncertain,expires-performance.now());
-      status.textContent=text('Bekræft på din enhed for at oprette nøglen.','Confirm on your device to create the passkey.');
+      setMessage('ready');
       create.focus();
     } catch {uncertain();}
   });
@@ -1530,11 +1606,10 @@ export function mountReviewedTransferRecovery(root,{createReadyClient,onBusy=()=
       if(stage!=='registering'||performance.now()>=expires)return;
       const result=await transport.send('auth.transfer.register',{credential});
       if(result?.status!=='credential_staged'){uncertain();return;}
-      finish(text('Adgangsnøglen er registreret. Afvent ejerens godkendelse, før du logger ind.',
-        'The passkey is registered. Wait for the owner’s approval before signing in.'));
+      finish('staged');
     } catch {uncertain();}
   });
   return ()=>{
-    stage='closed';clear();root.hidden=true;root.replaceChildren();
+    stage='closed';doc.removeEventListener('portal-language-change',paint);clear();root.hidden=true;root.replaceChildren();
   };
 }

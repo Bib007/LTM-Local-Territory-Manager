@@ -84,7 +84,7 @@ class PasskeyAuth:
         db.execute("""CREATE TEMP TABLE b12_challenges (
             session_id TEXT PRIMARY KEY NOT NULL, account_id TEXT NOT NULL,
             publisher_id TEXT NOT NULL, revision INTEGER NOT NULL,
-            purpose TEXT NOT NULL CHECK(purpose IN ('registration','authentication')),
+            purpose TEXT NOT NULL CHECK(purpose IN ('registration','authentication','invited_registration')),
             binding_hash TEXT NOT NULL, challenge BLOB NOT NULL UNIQUE,
             mono_until REAL NOT NULL, utc_until REAL NOT NULL
         ) STRICT""")
@@ -141,11 +141,11 @@ class PasskeyAuth:
                     (digest, minute))
         return allowed
 
-    def _context(self, ctx, evidence, operation):
+    def _context(self, ctx, evidence, operation, *, kinds=("pre_auth","recovery_only")):
         self._transaction()
         p.require(type(ctx) is Context and type(evidence) is VerifiedEnvelope
                   and evidence.operation == operation
-                  and ctx.kind in ("pre_auth", "recovery_only")
+                  and ctx.kind in kinds
                   and (ctx.session_id, ctx.installation_id, ctx.epoch_id, ctx.revision, self.origin)
                   == (evidence.session_id, evidence.installation_id, evidence.epoch_id,
                       evidence.auth_revision, evidence.origin))
@@ -247,19 +247,61 @@ class PasskeyAuth:
             (state.account_id, state.publisher_id, ctx.installation_id, ctx.epoch_id,
              state.revision, self.origin, self.rp_id, MAX_CREDENTIALS+1)).fetchall()
 
+    def _device_invitation_binding(self,ctx,evidence):
+        return bytes.fromhex(p.digest(dict(purpose="ltm-device-invitation-browser-v1",origin=self.origin,
+            installation_id=ctx.installation_id,epoch_id=ctx.epoch_id,session_id=ctx.session_id,
+            client_id=evidence.client_id,signing_kid=evidence.signing_kid,encryption_kid=evidence.encryption_kid,
+            server_signing_kid=evidence.server_signing_kid,server_encryption_kid=evidence.server_encryption_kid)))
+
+    def start_invited_device(self,ctx,evidence,ledger):
+        """Additive registration only; do not call ordinary B11 recovery."""
+        from .invitations import DEVICE_INVITATION, DeviceInvitations
+
+        p.require(type(ledger) is DeviceInvitations and ledger.db is self.db)
+        body=self._context(ctx,evidence,DEVICE_INVITATION,kinds=("pre_auth",))
+        p.require(body.keys()=={"account_id","invitation_token"})
+        binding=self._device_invitation_binding(ctx,evidence)
+        decision,until=ledger.claim_locked(body["invitation_token"],account_id=body["account_id"],binding=binding,
+                                           installation_id=ctx.installation_id,epoch_id=ctx.epoch_id)
+        state=self._state(ctx,decision.account_id)
+        p.require((state.publisher_id,state.revision)==(decision.publisher_id,decision.revision))
+        mono,utc=self._times()
+        return self._options(ctx,evidence,state,"invited_registration",cap=(mono+(until-utc),until))
+
+    def complete_invited_device(self,ctx,evidence,ledger):
+        """Add a key without replacing keys or returning an authenticated session."""
+        from .invitations import DEVICE_INVITATION_COMPLETE, DeviceInvitations
+
+        p.require(type(ledger) is DeviceInvitations and ledger.db is self.db)
+        body=self._context(ctx,evidence,DEVICE_INVITATION_COMPLETE,kinds=("pre_auth",))
+        binding=self._device_invitation_binding(ctx,evidence)
+        decision,_=ledger.pending_locked(binding=binding)
+        proof=self._complete(ctx,evidence,body,"invited_registration")
+        p.require((proof.account_id,proof.publisher_id,proof.revision)==(
+                  decision.account_id,decision.publisher_id,decision.revision))
+        ledger.complete_locked(decision,binding=binding)
+        return {"added":True}
+
     def options(self, ctx, evidence):
         body = self._context(ctx, evidence, "auth.options")
         p.require(set(body) == {"account_id"})
         state = self._state(ctx, body["account_id"])
         purpose = "registration" if ctx.kind == "recovery_only" else "authentication"
+        return self._options(ctx,evidence,state,purpose)
+
+    def _options(self,ctx,evidence,state,purpose,*,cap=None):
+        registration = purpose in ("registration","invited_registration")
         challenge = secrets.token_bytes(32)
         mono, utc = self._times()
         until = mono+CHALLENGE_TTL, utc+CHALLENGE_TTL
+        if cap is not None:
+            until=min(until[0],cap[0]),min(until[1],cap[1])
+        self._live(*until)
         self.db.execute("""DELETE FROM temp.b12_challenges WHERE
             mono_until<=? OR utc_until<=? OR session_id NOT IN
             (SELECT session_id FROM temp.b11_sessions)""", (mono, utc))
         self.db.execute("DELETE FROM temp.b12_challenges WHERE session_id=?", (ctx.session_id,))
-        if purpose == "registration":
+        if registration:
             ids = self.db.execute("""SELECT credential_id,revoked FROM b12_credentials
                 WHERE account_id=? LIMIT ?""", (state.account_id, MAX_CREDENTIALS)).fetchall()
             p.require(len(ids)<MAX_CREDENTIALS and self.db.execute(
@@ -269,7 +311,7 @@ class PasskeyAuth:
                           displayName="LTM account"),
                 pubKeyCredParams=[dict(type="public-key", alg=-7)],
                 authenticatorSelection=dict(residentKey="required", userVerification="required"),
-                attestation="none", timeout=CHALLENGE_TTL*1000,
+                attestation="none", timeout=int((until[0]-mono)*1000),
                 # Exclude only live credentials. A revoked credential on the
                 # same authenticator must not block enrollment of a fresh ID.
                 # All historical IDs remain unique tombstones in SQLite.
@@ -284,10 +326,13 @@ class PasskeyAuth:
             (ctx.session_id,state.account_id,state.publisher_id,state.revision,purpose,
              self._binding_hash(ctx,evidence,state,purpose),challenge,*until))
         self._deadline(evidence,*until)
-        return dict(kind=purpose, publicKey=public)
+        return dict(kind="registration" if registration else "authentication", publicKey=public)
 
     def complete(self, ctx, evidence):
         body = self._context(ctx,evidence,"auth.complete")
+        return self._complete(ctx,evidence,body,"registration" if ctx.kind=="recovery_only" else "authentication")
+
+    def _complete(self,ctx,evidence,body,expected_purpose):
         p.require(set(body)=={"credential"} and type(body["credential"]) is dict)
         raw = body["credential"]
         p.require(raw.get("type")=="public-key" and raw.get("id")==raw.get("rawId")
@@ -307,9 +352,9 @@ class PasskeyAuth:
         state = self._state(ctx,account)
         p.require((state.publisher_id,state.revision)==(publisher,revision)
                   and binding==self._binding_hash(ctx,evidence,state,purpose)
-                  and purpose==("registration" if ctx.kind=="recovery_only" else "authentication"))
+                  and purpose==expected_purpose)
         try:
-            if purpose=="registration":
+            if purpose in ("registration","invited_registration"):
                 verified = verify_registration_material(raw,challenge=challenge,origin=self.origin,rp_id=self.rp_id)
                 self._live(mono_until,utc_until)
                 p.require(self.db.execute("SELECT count(*) FROM b12_credentials WHERE account_id=?",

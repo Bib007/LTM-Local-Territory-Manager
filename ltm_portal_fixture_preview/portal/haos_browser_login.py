@@ -102,21 +102,35 @@ def publisher_start_link(login, invitation):
     return _account_start_link(login, invitation.account_id)
 
 
+def device_invitation_start_link(login,invitation):
+    """Only the opted-in Portal may advertise the separate additive flow."""
+    if (type(invitation) is not PublisherInvitation or invitation.origin!=BETA_ORIGIN
+            or getattr(_internal(login),"_device_invitation_browser",False) is not True):
+        raise ValueError("An enabled local extra-device invitation is required")
+    return _account_start_link(login,invitation.account_id)+"&setup=extra-device"
+
+
 def _account_start_link(login, account):
     """The fragment carries the verified device fingerprint, never a recovery code."""
     return BETA_ORIGIN + "/#" + urlencode({"account": uuid(account), "device-key": digest(_descriptor(login))})
 
 
-def create_haos_browser_login(login, *, bundle):
+def create_haos_browser_login(login, *, bundle, primary_sign_in=False):
     """Mount only on the owned tunnel socket; no startup, cards or account lookup."""
     descriptor = _descriptor(login)
     routes = _internal(login)._routes
     reviewed = getattr(_internal(login),"_reviewed_card_lease",None) is not None
     attrs = "data-reviewed-card-reads" if reviewed else ("data-owned-card-reads" if routes else "")
+    if primary_sign_in is True:
+        if type(login) is not HAOSAccountRuntime:
+            raise TypeError("One-click entry requires the installed account runtime")
+        attrs += " data-primary-haos-sign-in"
     if _OWNED_CARD_ACTIONS <= routes.keys():
         attrs += " data-reviewed-card-actions" if reviewed else " data-owned-card-actions"
     if getattr(_internal(login),"_transfer_browser",False) is True:
         attrs += " data-reviewed-transfer-recovery"
+    if getattr(_internal(login),"_device_invitation_browser",False) is True:
+        attrs += " data-reviewed-device-invitations"
     extra_assets = ()
     directory_group = reviewed and (_internal(login)._directory_views is not None
                                     or _internal(login)._directory_statistics is not None)
@@ -148,6 +162,8 @@ def create_haos_browser_login(login, *, bundle):
     async def private_headers(request: Request, call_next):
         response = await call_next(request)
         response.headers.update(SECURITY_HEADERS)
+        if request.url.path == "/" and response.status_code == 200:
+            response.headers["Content-Security-Policy"] += "; img-src 'self'; manifest-src 'self'"
         return response
 
     _install_checked_content_route(app, login, thread_safe=type(login) is HAOSAccountRuntime)
@@ -157,11 +173,15 @@ def create_haos_browser_login(login, *, bundle):
         return HTMLResponse("""<!doctype html>
 <html lang="da"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>LTM Portal Beta</title><link rel="stylesheet" href="/portal.css">
+<title>LTM Portal Beta</title>
+<meta name="apple-mobile-web-app-title" content="LTM Portal Beta">
+<link rel="icon" type="image/svg+xml" href="/portal-home-icon.svg">
+<link rel="apple-touch-icon" sizes="180x180" href="/portal-home-180.png">
+<link rel="manifest" href="/portal-home.webmanifest"><link rel="stylesheet" href="/portal.css">
 <script type="module" src="/haos-login.mjs"></script></head>
 <body class="haos-portal">
 <header class="shell-header"><div class="frame haos-header">
-<div class="brand"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" class="haos-mark" aria-hidden="true"><defs><linearGradient id="blue" x1="0" y1="0" x2=".8" y2="1"><stop stop-color="#04afff"/><stop offset="1" stop-color="#0879ee"/></linearGradient><radialGradient id="black" cx=".2" cy="0" r="1.15"><stop stop-color="#24282d"/><stop offset="1" stop-color="#08090b"/></radialGradient></defs><rect x="1" y="1" width="94" height="94" rx="24" fill="url(#black)" stroke="#30363c" stroke-width=".6"/><g fill="url(#blue)" stroke="#39a7ff" stroke-width=".35" stroke-linejoin="round"><path d="M20 34Q20 30 24 28L37 21Q38 20 38 22V67L25 75Q20 78 20 73Z"/><path d="M43 21Q42 20 42 22V68L56 77Q57 78 57 76V31Z"/><path d="M62 30 73 23Q79 19 79 26V66Q79 70 75 72L62 80Q61 81 61 79V32Q61 31 62 30Z"/></g><g transform="translate(43 39) scale(.58)" stroke-linecap="round" stroke-linejoin="round"><path d="M33 84 H68 A11.5 11.5 0 0 0 68 61 Q66 61 64 62 A15 15 0 0 0 35 62 A11 11 0 1 0 33 84Z" fill="#101820" stroke="#080c12" stroke-width="5"/><path d="M33 84 H68 A11.5 11.5 0 0 0 68 61 Q66 61 64 62 A15 15 0 0 0 35 62 A11 11 0 1 0 33 84Z" fill="#101820" stroke="#f3f8ff" stroke-width="2.6"/><g transform="translate(40.4 60.5) scale(.8)" fill="none" stroke="#22adff" stroke-width="2.5"><path d="M3 12a9 9 0 0 1 9-9 9 9 0 0 1 6.7 3L21 8 M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9 9 0 0 1-6.7-3L3 16 M8 16H3v5"/></g></g></svg><span>LTM Portal</span><span class="haos-beta">Beta</span></div>
+<div class="brand"><img class="haos-mark" src="/portal-home-icon.svg" alt="" width="96" height="96"><span>LTM Portal</span><span class="haos-beta">Beta</span></div>
 <label class="locale"><span data-entry-copy="language">Sprog</span>
 <select id="language" aria-label="Sprog"><option value="da">Dansk</option><option value="en">English</option></select></label>
 </div></header>
@@ -203,6 +223,19 @@ def create_haos_browser_login(login, *, bundle):
                 return FileResponse(FRONTEND / asset, media_type=media)
             return asset_route
         app.add_api_route("/" + name, route_for(name), methods=["GET"])
+
+    for asset, media_type in {
+        "portal-home-icon.svg": "image/svg+xml",
+        "portal-home-180.png": "image/png",
+        "portal-home-192.png": "image/png",
+        "portal-home-512.png": "image/png",
+        "portal-home.webmanifest": "application/manifest+json",
+    }.items():
+        def home_asset(filename, media):
+            async def icon_route():
+                return FileResponse(FRONTEND / filename, media_type=media)
+            return icon_route
+        app.add_api_route("/" + asset, home_asset(asset, media_type), methods=["GET"])
 
     return _tunnel_socket_only(app)
 

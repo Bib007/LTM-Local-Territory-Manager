@@ -55,7 +55,9 @@ try {
   }
 } catch {}
 const params = new URLSearchParams(location.hash.slice(1));
-const fromLink = [...params.keys()].length === 2 && params.has('account') && params.has('device-key')
+const extraDevice = [...params.keys()].length===3 && params.get('setup')==='extra-device'
+  && root.hasAttribute('data-reviewed-device-invitations');
+const fromLink = [...params.keys()].length === (extraDevice ? 3 : 2) && params.has('account') && params.has('device-key')
   ? [params.get('account'),params.get('device-key')] : [];
 // A broken invitation never silently opens a different saved account.
 const [accountId, fingerprint] = hasInvitation ? fromLink : saved ?? [];
@@ -111,12 +113,49 @@ forget.addEventListener('click', () => {
 language.addEventListener('change', paint);
 paint();
 
+// Keep the transfer code out of regular sign-in. The recovery form does not
+// exist until someone deliberately opens help, and it never opens a session.
+function mountTransferHelp({transfer,language,login,mount}) {
+  const support=document.createElement('details');
+  support.className='portal-transfer-support';
+  const summary=document.createElement('summary');
+  const copy=document.createElement('p');
+  copy.className='hint';
+  const paintHelp=()=>{
+    const en=language.value==='en';
+    summary.textContent=en?'Help with group transfer':'Hjælp til gruppeflytning';
+    copy.textContent=en
+      ? 'Only use this if your territory servant gave you a code to move groups. For ordinary sign-in, use your existing passkey.'
+      : 'Brug kun dette, hvis din distriktstjener har givet dig en kode til at skifte gruppe. Til almindeligt login bruger du din eksisterende adgangsnøgle.';
+  };
+  paintHelp();
+  language.addEventListener('change',paintHelp);
+  transfer.before(support);
+  support.append(summary,copy,transfer);
+  let stop=null;
+  support.addEventListener('toggle',()=>{
+    if(support.open&&login.dataset.authState!=='confirmed'&&!stop)stop=mount();
+    else if(!support.open){
+      const input=transfer.querySelector('input');
+      if(input)input.value='';
+    }
+  });
+  const observer=new MutationObserver(()=>{
+    if(login.dataset.authState!=='confirmed')return;
+    stop?.();
+    support.remove();
+    language.removeEventListener('change',paintHelp);
+    observer.disconnect();
+  });
+  observer.observe(login,{attributes:true,attributeFilter:['data-auth-state']});
+}
+
 if (globalThis.isSecureContext && valid(accountId,fingerprint)) {
   try {
     const response = await fetch('/haos-sign-in', {cache:'no-store', credentials:'omit', redirect:'error'});
     if (!response.ok) throw new Error('Unavailable');
     const {descriptor} = await response.json();
-    const makeClient = () => createContentClient(descriptor, fingerprint);
+    const makeClient = () => createContentClient(descriptor,fingerprint,{reviewedDeviceInvitation:extraDevice});
     // Never use a pin reported by the endpoint itself.
     (await makeClient()).discard();
     const reviewedCards = root.hasAttribute('data-reviewed-card-reads');
@@ -150,8 +189,11 @@ if (globalThis.isSecureContext && valid(accountId,fingerprint)) {
       if (current.state !== 'ready') throw new Error('Unconfirmed S-12 back');
       return current.entries;
     } : null;
-    mountPortalLogin(root, {accountId, showMine:protectedCards,showAvailable:protectedCards,
-      autoLoadAvailable:reviewedActions,shellLanguage:language,
+    mountPortalLogin(root, {accountId,deviceInvitation:extraDevice,onDeviceAdded:()=>{
+      params.delete('setup');
+      history.replaceState(null,'','#'+params.toString());
+    },showMine:protectedCards,showAvailable:protectedCards,
+      autoLoadAvailable:reviewedActions,shellLanguage:language,activatePasskeyOnSignIn:reviewedCards||root.hasAttribute('data-primary-haos-sign-in'),
       mountCongregation, mountIbList, mountIbNote, readS12Back, editIb:editableIb,
       mountIbCases:caseSummary?.mountIbCaseSummary ?? null,
       showMap:protectedCards,mapBrowserBack:reviewedCards,showClaim:cardActions,showActions:cardActions,returnOnly:testActions&&!reviewedActions,reviewOnReturn:reviewedActions,
@@ -161,15 +203,14 @@ if (globalThis.isSecureContext && valid(accountId,fingerprint)) {
       return client;
     }});
     if (root.hasAttribute('data-reviewed-transfer-recovery')) {
-      const transfer = document.querySelector('#portal-transfer-recovery');
-      const closeTransfer = mountReviewedTransferRecovery(transfer,{onBusy:busy=>{root.inert=busy;},createReadyClient:async()=>{
-        const client=await createContentClient(descriptor,fingerprint,{reviewedTransfer:true});
-        await client.bootstrap();
-        return client;
+      const transfer=document.querySelector('#portal-transfer-recovery');
+      mountTransferHelp({transfer,language,login:root,mount:()=>{
+        return mountReviewedTransferRecovery(transfer,{onBusy:busy=>{root.inert=busy;},createReadyClient:async()=>{
+          const client=await createContentClient(descriptor,fingerprint,{reviewedTransfer:true});
+          await client.bootstrap();
+          return client;
+        }});
       }});
-      new MutationObserver(()=>{
-        if(root.dataset.authState==='confirmed')closeTransfer();
-      }).observe(root,{attributes:true,attributeFilter:['data-auth-state']});
     }
     mounted = true;
     help.hidden = true;

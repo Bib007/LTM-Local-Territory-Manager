@@ -33,9 +33,16 @@ class HAOSReviewedBrowserLease:
             self._pending = job
             self._changed.notify_all()
         try:
-            require(job.ready.wait(max(0,deadline-monotonic())))
+            signalled = job.ready.wait(max(0,deadline-monotonic()))
             with self._changed:
-                require(_approved_reader(job.reader) and self._pending is job and not job.done.is_set())
+                if not signalled or job.reader is None:
+                    # Only fixed codes; this does not change the generic
+                    # browser denial or disclose the account or card.
+                    phase = ("peer-ended-without-reader" if signalled else
+                             "peer-reader-timeout" if job.claimed else "peer-not-claimed")
+                    print(f"LTM-CARD-HANDOFF {phase}",flush=True)
+                require(signalled and _approved_reader(job.reader)
+                        and self._pending is job and not job.done.is_set())
             yield job.reader
         finally:
             with self._changed:
@@ -76,9 +83,14 @@ class HAOSReviewedBrowserLease:
     @contextmanager
     def claim(self, deadline):
         with self._changed:
-            self._changed.wait_for(lambda:self._pending is not None,timeout=max(0,min(.4,deadline-monotonic())))
+            # Desktop is notified after answering account scope; Portal still
+            # has to finish its version check before it can enqueue a read.
+            # Keep both absolute deadlines and the single-consumer rule.
+            self._changed.wait_for(lambda:self._pending is not None,
+                                   timeout=max(0,min(1.25,deadline-monotonic())))
             job = self._pending
-            if job is not None and not job.claimed and not job.done.is_set() and monotonic() < job.deadline:
+            if (job is not None and not job.claimed and not job.done.is_set()
+                    and monotonic() < min(deadline,job.deadline)):
                 job.claimed = True
             else:
                 job = None

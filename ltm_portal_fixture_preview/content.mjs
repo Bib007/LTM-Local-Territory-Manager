@@ -1421,6 +1421,7 @@ var uuid4RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{
 var hexRE = /^[0-9a-f]{64}$/;
 var encoder2 = new TextEncoder();
 var decoder2 = new TextDecoder("utf-8", { fatal: true });
+var deviceInvite = ["auth.device.invitation.verify", "auth.device.invitation.complete"];
 var domain = new Set("me cards.available cards.mine cards.detail cards.s12 cards.claim loans.retain loans.return loans.physical.retain requests.status groups.mine groups.proposals groups.publisher.propose groups.publisher.fixture.receipt groups.publisher.receipt statistics.congregation ib.address.reports ib.note.requests ib.delete.requests ib.date.requests ib.cases ib.cases.mine ib.entries".split(" "));
 function require2(ok) {
   if (!ok) throw new Error("DENIED");
@@ -1485,9 +1486,9 @@ function nonce() {
 function newIds() {
   return { request_id: crypto.randomUUID(), operation_id: crypto.randomUUID() };
 }
-async function createContentClient(descriptor, trustedFingerprint, { reviewedTransfer = false } = {}) {
-  require2(typeof reviewedTransfer === "boolean");
-  return createPinnedClient(descriptor, trustedFingerprint, V1, reviewedTransfer);
+async function createContentClient(descriptor, trustedFingerprint, { reviewedTransfer = false, reviewedDeviceInvitation = false } = {}) {
+  require2(typeof reviewedTransfer === "boolean" && typeof reviewedDeviceInvitation === "boolean");
+  return createPinnedClient(descriptor, trustedFingerprint, V1, reviewedTransfer, reviewedDeviceInvitation);
 }
 async function createFixtureV2ContentClient(descriptor, trustedFingerprint) {
   const match = /^https:\/\/ltm-portal-fixture[.]test:([1-9][0-9]{3,4})$/.exec(location.origin);
@@ -1495,7 +1496,7 @@ async function createFixtureV2ContentClient(descriptor, trustedFingerprint) {
   require2(port >= 1024 && port <= 65535 && port !== 8787 && port !== 8788);
   return createPinnedClient(descriptor, trustedFingerprint, FIXTURE_V2);
 }
-async function createPinnedClient(descriptor, trustedFingerprint, spec, reviewedTransfer = false) {
+async function createPinnedClient(descriptor, trustedFingerprint, spec, reviewedTransfer = false, reviewedDeviceInvitation = false) {
   require2(reviewedTransfer === false || reviewedTransfer === true && spec === V1);
   const [profile, version, endpoint] = spec;
   exact(descriptor, descriptorFields);
@@ -1655,7 +1656,7 @@ async function createPinnedClient(descriptor, trustedFingerprint, spec, reviewed
       require2(phase === "ready" && !busy && context);
       require2(signal === void 0 || ["cards.mine", "cards.detail", "cards.available", "ib.entries", "ib.cases.mine", "cards.s12"].includes(operation) && signal instanceof AbortSignal);
       const kind = context.kind;
-      require2(operation === "session.logout" || kind === "authenticated" && (domain.has(operation) || operation === "session.rotate") || kind !== "authenticated" && (operation === "auth.options" || operation === "auth.complete") || kind === "pre_auth" && ["auth.recover", "auth.invitation.verify"].includes(operation) || kind === "pre_auth" && reviewedTransfer && spec === V1 && ["auth.transfer.redeem", "auth.transfer.register"].includes(operation));
+      require2(operation === "session.logout" || kind === "authenticated" && (domain.has(operation) || operation === "session.rotate") || kind !== "authenticated" && (operation === "auth.options" || operation === "auth.complete") || kind === "pre_auth" && ["auth.recover", "auth.invitation.verify"].includes(operation) || kind === "pre_auth" && reviewedTransfer && spec === V1 && ["auth.transfer.redeem", "auth.transfer.register"].includes(operation) || kind === "pre_auth" && reviewedDeviceInvitation && spec === V1 && deviceInvite.includes(operation));
       busy = true;
       const transition = [
         "auth.complete",
@@ -1664,7 +1665,8 @@ async function createPinnedClient(descriptor, trustedFingerprint, spec, reviewed
         "session.rotate",
         "session.logout",
         "auth.transfer.redeem",
-        "auth.transfer.register"
+        "auth.transfer.register",
+        ...deviceInvite
       ].includes(operation);
       try {
         const out = await exchange(operation, payload, ids, signal);

@@ -569,6 +569,25 @@ class HAOSAccountRuntime:
         require(self._receiver is not None and monotonic() < deadline)
         return self._invoke(self._receiver, enrollment, desktop_pointer, recheck, deadline)
 
+    def receive_device_enrollment(self,enrollment,desktop_pointer,recheck,deadline):
+        """Use the same owned writer as all HAOS account decisions."""
+        from .haos_first_publisher import issue_guarded_device_enrollment
+        from .haos_version_gate import VersionPointer
+
+        require(self._login._device_invitation_browser is True
+                and not self._login._fictional_session and self._login._reviewed_card_lease is not None
+                and type(desktop_pointer) is VersionPointer and desktop_pointer.role=="desktop"
+                and callable(recheck) and monotonic()<deadline)
+        return self._invoke(issue_guarded_device_enrollment,self._login._account_store,self._login._gate,
+                            enrollment,read_desktop=lambda:desktop_pointer,
+                            verify_enrollment=lambda value:value==enrollment and recheck() is True,
+                            deadline=deadline,_owned_db=self._login._db)
+
+    def _device_invitation_link(self,invitation):
+        from .haos_browser_login import device_invitation_start_link
+
+        return self._invoke(device_invitation_start_link,self._login,invitation)
+
     def _close(self, stack):
         self._wake_owner.shutdown(wait=True,cancel_futures=True)
         with self._slot:
@@ -581,7 +600,7 @@ def open_haos_account_runtime(store, gate, *, read_desktop, verify_desktop_decis
                               freshness_for,on_committed=None,clock=None,scope_broker=None,fictional_session=False,
                               issuance_scope_only=False,_card_lease=None,_card_actions=False,reviewed_read_lease=None,
                               open_directory=None, reviewed_ib_providers=None, directory_statistics=False,_reviewed_transfer_browser=False,_transfer_handoff_sink=None,
-                              _transfer_mail_handoff=False):
+                              _transfer_mail_handoff=False,_reviewed_device_invitation_browser=False):
     """Keep TEMP sessions and durable account writes on the same owned connection.
 
     Missing authority is not replaced with the enrollment message, the TLS
@@ -599,7 +618,8 @@ def open_haos_account_runtime(store, gate, *, read_desktop, verify_desktop_decis
                 verify_desktop_decision=verify_desktop_decision,freshness_for=freshness_for,clock=clock,
                 scope_broker=scope_broker,fictional_session=fictional_session,_card_lease=_card_lease,
                 _card_actions=_card_actions,reviewed_read_lease=reviewed_read_lease,
-                _reviewed_transfer_browser=_reviewed_transfer_browser))
+                _reviewed_transfer_browser=_reviewed_transfer_browser,
+                _reviewed_device_invitation_browser=_reviewed_device_invitation_browser))
             require(type(directory_statistics) is bool and (not directory_statistics or open_directory is None))
             if open_directory is not None:
                 login._bind_directory_views(open_directory=open_directory)
@@ -629,11 +649,12 @@ def open_haos_account_runtime(store, gate, *, read_desktop, verify_desktop_decis
 
 
 @contextmanager
-def serve_owned_peer_transport(runtime, *, scope_broker=None, origin_policy_control=None):
+def serve_owned_peer_transport(runtime, *, scope_broker=None, origin_policy_control=None,
+                               device_invitations=False):
     """Mount only the one owned account worker, not a standalone writer."""
     from .haos_peer_transport import portal_transport_service
 
-    require(type(runtime) is HAOSAccountRuntime)
+    require(type(runtime) is HAOSAccountRuntime and type(device_invitations) is bool)
     if scope_broker is None:
         scope_broker = runtime._scope_broker
     if scope_broker is not None:
@@ -650,7 +671,12 @@ def serve_owned_peer_transport(runtime, *, scope_broker=None, origin_policy_cont
     if not isolated_owned_login_image() and not runtime._login._fictional_session:
         catalog_owner = lambda body,recheck,current,deadline: record_catalog_review_from_paired_admin(
             runtime,body=body,recheck=recheck,account_pointer=current,deadline=deadline)
+    require(device_invitations is runtime._login._device_invitation_browser)
+    require(not device_invitations or (scope_broker is not None and not isolated_owned_login_image()
+            and not runtime._login._fictional_session and runtime._login._reviewed_card_lease is not None))
     with portal_transport_service(enrollment_rechecked=enrollment,account_pointer=runtime.pointer,
+            device_enrollment_rechecked=runtime.receive_device_enrollment if device_invitations else None,
+            device_enrollment_handoff=runtime._device_invitation_link if device_invitations else None,
             enrollment_handoff=runtime._invitation_handoff,origin_policy_control=origin_policy_control,
             catalog_owner_control=catalog_owner,
             account_scope_requested=scope_broker.claim if scope_broker is not None else None,
@@ -669,7 +695,7 @@ def serve_owned_peer_transport(runtime, *, scope_broker=None, origin_policy_cont
 def open_existing_haos_beta_login(*, fictional_session=False, _isolated_sink=None,
                                   _isolated_card_lease=None, _isolated_card_actions=False, _normal_sink=None,
                                   _reviewed_transfer_browser=False,_transfer_handoff_sink=None,
-                                  _transfer_mail_handoff=False):
+                                  _transfer_mail_handoff=False,_reviewed_device_invitation_browser=False):
     """Own the paired store for existing accounts without an invitation publisher.
 
     A staged operator or rehearsal can supply its private origin separately.
@@ -725,7 +751,8 @@ def open_existing_haos_beta_login(*, fictional_session=False, _isolated_sink=Non
                 issuance_scope_only=sink is not None,_card_lease=_isolated_card_lease,
                 _card_actions=_isolated_card_actions,reviewed_read_lease=reviewed_read_lease,
                 directory_statistics=use_statistics,_reviewed_transfer_browser=_reviewed_transfer_browser,
-                _transfer_handoff_sink=_transfer_handoff_sink,_transfer_mail_handoff=_transfer_mail_handoff) as runtime:
+                _transfer_handoff_sink=_transfer_handoff_sink,_transfer_mail_handoff=_transfer_mail_handoff,
+                _reviewed_device_invitation_browser=_reviewed_device_invitation_browser) as runtime:
             yield runtime
     finally:
         broker.close()

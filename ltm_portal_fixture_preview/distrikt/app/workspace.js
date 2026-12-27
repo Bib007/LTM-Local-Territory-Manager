@@ -940,10 +940,25 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   // Only the administrator's server projection carries setup state.
   // Saved pairing is separate from connectivity and synchronization.
   if(state.settings?.portal_setup?.state!=='setup')return '';
+  const setup=state.settings.portal_setup;
+  const lastProbe=typeof PortalProbeDisplay==='undefined'?'':PortalProbeDisplay.label(setup);
+  const freshProbe=typeof PortalProbeDisplay!=='undefined'&&
+   PortalProbeDisplay.remaining(PortalProbeDisplay.deadlines.get(setup))>0;
+  const recentProblem=freshProbe&&['unverified','unreachable'].includes(setup.last_probe);
+  let notice='';
+  if(state.haos_pairing_state!=='paired')notice=this.portalPairingLabel();
+  else if(recentProblem)notice=lastProbe;
+  else if(state.haos_transport_at_startup==='unverified'&&!(freshProbe&&setup.last_probe==='verified'))
+   notice='Transportforbindelsen kunne ikke bekræftes ved opstart.';
+  else if(state.haos_data_version_at_startup==='unverified')notice='Dataversionerne kunne ikke bekræftes ved opstart.';
+  else if(state.haos_card_startup==='not_configured')notice='Kortforbindelsen er ikke klargjort. Behold parringen og adgangsnøglen.';
+  else if(state.haos_card_startup==='unverified')notice='Kortdata kunne ikke bekræftes ved opstart. Login kan stadig virke.';
+  else if(state.haos_invitation_at_startup==='unverified')notice='Portal svarede ved opstart, men invitationsmodtageren kunne ikke bekræftes.';
+  if(!notice)return '';
   return `<section class="panel dashboardStart" data-portal-setup-notice aria-labelledby="dashboard-portal-setup-title">
     <div><h3 id="dashboard-portal-setup-title">${ui('LTM Portal')} · ${ui('Opsætning')}</h3>
-    <p class="hint" role="status">${ui(this.portalPairingLabel())}</p></div>
-    ${typeof ProfilesUI!=='undefined'&&ProfilesUI.pageAllowed('Portal')?'<button type="button" class="attentionLink" data-navigation="2:3">'+ui('Åbn Portaladministration')+'</button>':this.settingsTabs().some(([key])=>key==='connections')?'<button type="button" class="attentionLink" data-work="connections">'+ui('Åbn forbindelsesindstillinger')+'</button>':''}
+    <p class="hint" role="status">${ui(notice)}</p></div>
+    ${typeof ProfilesUI!=='undefined'&&ProfilesUI.pageAllowed('Portal')?'<button type="button" class="attentionLink" data-navigation="'+Navigation.indexFor('Portal')+'">'+ui('Åbn Portaladministration')+'</button>':this.settingsTabs().some(([key])=>key==='connections')?'<button type="button" class="attentionLink" data-work="connections">'+ui('Åbn forbindelsesindstillinger')+'</button>':''}
   </section>`;
  },
  dashboard(){
@@ -1255,7 +1270,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
  },
  settingsTabs(){
   const allowed=k=>typeof ProfilesUI==='undefined'||ProfilesUI.settingsAllowed(k);
-  return [['general','Menighedstilpasning'],['areas','Områder'],['printing','Print'],...(typeof UsageStatsUI!=='undefined'?[['usage','Brugsstatistik']]:[]),['connections','Forbindelser'],...(this.separatePortalSettings()?[['portal','LTM Portal']]:[]),['import','Import'],['data','Backup og eksport'],['sharing','Deling og QR'],...(typeof ProfilesUI!=='undefined'?[['users','Brugere og roller']]:[])].filter(([k])=>allowed(k));
+  return [['general','Menighedstilpasning'],['areas','Områder'],['printing','Print'],...(typeof UsageStatsUI!=='undefined'?[['usage','Brugsstatistik']]:[]),['connections','Forbindelser'],['import','Import'],['data','Backup og eksport'],['sharing','Deling og QR'],...(typeof ProfilesUI!=='undefined'?[['users','Brugere og roller']]:[])].filter(([k])=>allowed(k));
  },
  normalizeSettingsSection(){
   const tabs=this.settingsTabs();

@@ -151,12 +151,14 @@ class Restores:
                 settings=[json.loads(r[1]) for r in rows['settings'] if r[0]=='config' and r[2] is None]
                 if len(settings)!=1:raise ValueError('Sikkerhedskopien mangler indstillinger.')
                 from overdue_templates import validate_overdue_templates
-                from publisher_data import normalize_contact_phone
+                from publisher_data import normalize_contact_phone, normalize_contact_email
                 validate_overdue_templates(settings[0])
                 for _,payload,_,_ in rows['publishers']:
                     person=json.loads(payload)
                     if 'contact_phone' in person and normalize_contact_phone(person['contact_phone'])!=person['contact_phone']:
                         raise ValueError('Sikkerhedskopien indeholder et ugyldigt telefonnummer.')
+                    if 'contact_email' in person and normalize_contact_email(person['contact_email'])!=person['contact_email']:
+                        raise ValueError('Sikkerhedskopien indeholder en ugyldig mailadresse.')
                 cards={ident:json.loads(payload) for ident,payload,_,_ in rows['cards']}
                 publishers={r[0] for r in rows['publishers']}
                 active_publishers={r[0] for r in rows['publishers'] if r[2] is None}
