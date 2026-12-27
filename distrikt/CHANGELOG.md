@@ -1,5 +1,14 @@
 # Ændringslog
 
+## 1.16.0 · 2026-12-18
+
+- **Daglig brug:** Find en bestemt forkynders kort, sortér efter kortnummer eller ældste udlevering, og udlevér flere kort til samme forkynder. Kort ude åbner den filtrerede distriktsliste. Hurtige handlinger, opfølgninger, lånekø og kortfiltre er lettere at bruge på små skærme.
+- **Kort og navigation:** Aktive filtre er tydelige; søgning og placering i oversigten bevares. Se og justér opdelingsforslag med forhåndsvisning, og flyt skillelinjer uden at ødelægge gyldige grænser. Midlertidige Overture-fejl forsøges igen inden for en fast grænse.
+- **Sket siden sidst og ændringshistorik:** Åbn listen i et popupvindue med detaljer pr. hændelse og en læsestatus pr. konto. Historikken har direkte links til det, rollen må se. Fortryd handling findes under Indstillinger.
+- **Brugsstatistik og login:** Vis antal online brugere uden at tælle flere faner, og se de seneste 200 registrerede login, udlogninger, afgange og tilbagevendinger. Et kendt browsernavn kan vises på loginsiden; en frisk anonym browser viser kun LTM. Den syv dage lange huskede loginmulighed er fjernet.
+- **Forside og rapporter:** Stil selv grænser for ældste ledige kort og gennemsnitlig udlånstid. Lad månedsgrafen følge tjenesteår eller kalenderår. KTM-markeringer skelner planlagt fra gennemført; rapporten har en ny printforside med LTM-logo.
+- **Indstillinger og rettigheder:** Mere overskuelig adgang til forbindelser, eksport og backup; bedre afgrænsning af blandt andet opgaver, import, IB, print og områder. Gendannelse af historiske udlån og advarsler om ugemte ændringer beskytter eksisterende data.
+
 ## 1.16.0-beta.10 · 2026-12-17
 
 - **Login og indlæsning:** LTM-logoet er lidt større på brede skærme. Mobilvisning og privat håndtering af menighedsnavnet er uændret.
