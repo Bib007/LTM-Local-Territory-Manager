@@ -39,6 +39,7 @@ jobs:
           test "$(git rev-parse HEAD^{tree})" = ac5159af2bf13be8d1e9b12bfb4779fb0b32d645
           test "$(gh api "/repos/$GITHUB_REPOSITORY/actions/runs/52137759028" --jq '[.head_sha,.status,.conclusion]|join(" ")')" = '694b372f467e150f6a5baf19d9173a8e54db9489 completed success'
           test "$(gh api "/repos/$GITHUB_REPOSITORY/actions/runs/52134848175" --jq '[.head_sha,.status,.conclusion]|join(" ")')" = '982a9fb5af83f30cf0835108f9d4adced21aab22 completed success'
+          git fetch --no-tags --depth=1 origin 356e1562ac6d6f42236d19b4a0eb80d26a5e2590 66f3a22101b0360886640bda275f8b873a513076
           npm --prefix portal install --ignore-scripts --no-audit --no-fund
           scratch="$(mktemp -d "$RUNNER_TEMP/ltm7-release.XXXXXXXX")"
           bundle="$scratch/content.mjs"
