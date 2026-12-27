@@ -501,6 +501,8 @@ class IBChanges(ProtectedCardDelivery):
             if existing is not None:
                 return self._finish(policy,session,binding,before,proofs,self._accepted(existing),evidence)
             require(not retry_only)
+            from .storage import require_open_d21_admission
+            require_open_d21_admission(self._db,session)
             # Exact authorized retries above must still return the original
             # receipt. A new request must never use incomplete IB knowledge
             # for address/note deduplication or an expected IB revision.

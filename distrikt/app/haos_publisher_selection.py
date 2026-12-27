@@ -1,5 +1,5 @@
 """One local, administrator-selected candidate for a Portal invitation."""
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 import os
 import secrets
@@ -29,6 +29,14 @@ class PublisherSelection:
         # Keep the older explicitly fictional fixture lane working unchanged.
         return self.portal_role == "publisher" and (self.fictional_workspace is True
                 or (self.name.startswith("TEST-") and self.group.startswith("TEST-")))
+
+    @property
+    def reset_mail_eligible(self):
+        # Staff can only replace an already approved account. The separate
+        # reviewed staff lane retains its existing labels and role checks.
+        return self.fictional_workspace is True and (self.mail_eligible or (
+            self.portal_role in ("group_assistant","group_overseer")
+            and self.name.startswith("TEST-") and self.group.startswith("TEST-")))
 
     def preview(self):
         # The browser only sees what is necessary to confirm the selection.
@@ -127,8 +135,9 @@ class SelectionConfirmation:
     @classmethod
     def for_peer(cls, journal, store, accounts, *, mailer=None):
         """Compose the Desktop confirmation with its guarded peer adapter."""
-        def mail(token, selected, recipient):
-            approval = journal.approve_peer(store, accounts, token, expected=selected, for_mail=True)
+        def mail(token, selected, recipient, *, reset=False):
+            approval = journal.approve_peer(store, accounts, token, expected=selected, for_mail=True,
+                                            **({"reset":True} if reset else {}))
             # The pinned paired endpoint releases a handoff only after a new
             # enrollment commit, never via an account ID supplied by the UI.
             result = journal.deliver_peer(store, accounts, token, expected=selected,
@@ -158,8 +167,16 @@ class SelectionConfirmation:
                 store, accounts, token, expected=selected, approval=approval),
         )
 
-    def prepare(self, session, selection):
+    def can_reset(self, selection):
+        return bool(self._mail is not None and selection.reset_mail_eligible
+                    and self._mail[0].reviewed_address)
+
+    def prepare(self, session, selection, *, reset=False):
+        if reset and not self.can_reset(selection):
+            raise PermissionError()
         result = selection.preview()
+        if reset:
+            result["reset"] = True
         if self._approve is None:
             return result
         with self._lock:
@@ -168,8 +185,8 @@ class SelectionConfirmation:
             if len(self._pending) >= 32:
                 raise ValueError("For mange åbne forhåndsvisninger. Prøv igen.")
             permit = secrets.token_urlsafe(24)
-            self._pending[permit] = (session, selection, now+60, None)
-        if self._test_mail_target(selection):
+            self._pending[permit] = (session, selection, now+60, None, reset)
+        if reset or self._test_mail_target(selection):
             mailer = self._mail[0] if self._mail is not None else None
             if mailer is None or not mailer.reviewed_address:
                 result["mail_recipients"] = mailer.choices() if mailer is not None else []
@@ -192,7 +209,7 @@ class SelectionConfirmation:
             if item is None or item[0] != session or item[2] <= self._tick():
                 raise PermissionError()
             if "review_recipient" in request:
-                if (self._mail is None or not self._test_mail_target(item[1])
+                if (self._mail is None or not (self.can_reset(item[1]) if item[4] else self._test_mail_target(item[1]))
                         or not self._mail[0].reviewed_address or item[1].fictional_workspace is not True
                         or item[3] is not None):
                     raise PermissionError()
@@ -200,18 +217,22 @@ class SelectionConfirmation:
                 self._mail[0].authorize(recipient)
                 reviewed = secrets.token_urlsafe(24)
                 self._pending.pop(permit)
-                self._pending[reviewed] = (*item[:3], recipient)
+                self._pending[reviewed] = (*item[:3], recipient, item[4])
                 return {"status": "recipient_reviewed", "confirmation": reviewed, "recipient": recipient}
             self._pending.pop(permit)
         if "recipient" in request:
-            if self._mail is None or not self._test_mail_target(item[1]):
+            if self._mail is None or not (self.can_reset(item[1]) if item[4] else self._test_mail_target(item[1])):
                 raise PermissionError()
             recipient = request["recipient"]
             self._mail[0].authorize(recipient)
             if self._mail[0].reviewed_address and item[3] != recipient:
                 raise PermissionError()
+            if item[4]:
+                if item[3] != recipient or not self.can_reset(item[1]):
+                    raise PermissionError()
+                return self._mail[1](session, item[1], recipient, reset=True)
             return self._mail[1](session, item[1], recipient)
-        if item[3] is not None:
+        if item[3] is not None or item[4]:
             raise PermissionError()
         approval = self._approve(session, item[1])
         if self._deliver is None:
@@ -224,6 +245,57 @@ class SelectionConfirmation:
             outcome = EnrollmentDelivery.RECEIPT_UNKNOWN
         return {"status": outcome.value}
 
+
+
+class ReviewedGroupMailConfirmation:
+    """One-use address review for a specific already-reviewed group move.
+
+    The caller must obtain the selection and wake from the current authenticated
+    Desktop and witnessed group journal, never from browser-provided IDs.
+    This object only approves an address; it cannot issue or send a code.
+    """
+
+    def __init__(self, *, monotonic=time.monotonic):
+        self._tick = monotonic
+        self._pending = {}
+        self._lock = RLock()
+
+    @staticmethod
+    def _checked(session, selection, wake, mailer, recipient):
+        from portal.haos_invite_mail import BetaInviteMail
+        from portal.haos_peer_transport import ReviewedGroupWake
+
+        if (type(session) is not str or not session
+                or type(selection) is not PublisherSelection or not selection.mail_eligible
+                or selection.fictional_workspace is not True
+                or type(wake) is not ReviewedGroupWake or type(mailer) is not BetaInviteMail):
+            raise PermissionError()
+        wake.body()
+        mailer.authorize(recipient)
+        return (session,selection,wake,mailer,recipient)
+
+    def prepare(self, session, selection, wake, mailer, recipient):
+        reviewed = self._checked(session,selection,wake,mailer,recipient)
+        with self._lock:
+            now = self._tick()
+            self._pending = {key: item for key,item in self._pending.items() if item[0] > now}
+            if len(self._pending) >= 32:
+                raise ValueError("For mange åbne mailgodkendelser. Prøv igen.")
+            confirmation = secrets.token_urlsafe(24)
+            self._pending[confirmation] = (now+60,reviewed)
+        return {"status":"group_transfer_recipient_reviewed","confirmation":confirmation,
+                "recipient":recipient}
+
+    def consume(self, session, selection, wake, mailer, recipient, confirmation):
+        reviewed = self._checked(session,selection,wake,mailer,recipient)
+        if type(confirmation) is not str or len(confirmation) != 32:
+            raise PermissionError()
+        with self._lock:
+            item = self._pending.get(confirmation)
+            if item is None or item[0] <= self._tick() or item[1] != reviewed:
+                raise PermissionError()
+            self._pending.pop(confirmation)
+        return recipient
 
 
 @contextmanager
@@ -256,6 +328,191 @@ def guarded_publisher_access(journal, store, accounts, token, request, *, lock):
             enable=request["enabled"],gate=gate,read_portal=lambda:pointer,deadline=time.monotonic()+6)
     return {"status":"enabled" if changed.enabled else "disabled"}
 
+def _handle_reviewed_transfer_mail(store, token, request, actual, wake, *,
+                                   journal, portal, revalidate, permits, mailer, request_handoff):
+    """Review or send exactly one code, never expose the handoff to the browser."""
+    from portal.haos_version_gate import VersionPointer
+
+    desktop=journal.pointer()
+    if revalidate(desktop,portal,time.monotonic()+3) is not True:
+        raise PermissionError()
+    recipient=request["recipient"]
+    if request.get("review_transfer_mail") is True:
+        return permits.prepare(token,actual,wake,mailer,recipient)
+    recipient=permits.consume(token,actual,wake,mailer,recipient,request["confirmation"])
+    receipt=request_handoff(store,wake,stage="issue_mail_handoff",revalidate=revalidate)
+    if (type(receipt) is not dict or receipt.keys()!={"status","portal","private_handoff"}
+            or receipt["status"]!="reviewed_transfer_mail_handoff_issued"):
+        print("LTM-GROUP-MAIL-CHECKPOINT desktop private-handoff-unconfirmed",flush=True)
+        return {"status":"group_transfer_mail_unconfirmed"}
+    after=VersionPointer("portal",**receipt["portal"])
+    if after.revision!=portal.revision+1 or revalidate(desktop,after,time.monotonic()+3) is not True:
+        print("LTM-GROUP-MAIL-CHECKPOINT desktop owner-recheck-unconfirmed",flush=True)
+        return {"status":"group_transfer_mail_unconfirmed"}
+    result=mailer.send(receipt["private_handoff"],wake.account,recipient,
+                       context=_invite_mail_context(store,actual),group_transfer=True)
+    return {"status":result}
+
+
+def guarded_group_intent(journal, store, accounts, token, request, *, lock, mail_state=None):
+    from portal.haos_peer_transport import (GroupIntentQuery,ReviewedGroupWake,
+        read_verified_portal_pointer,wake_reviewed_group_intent,request_reviewed_group_ib_fence,_request_reviewed_retired_stage)
+    from portal.haos_version_gate import HAOSVersionGate, VersionPointer
+
+    intent_shape=({"publisher_id","target_group"},{"publisher_id","target_group","review"})
+    target_shape=({"publisher_id","target_review"},{"publisher_id","target_review","review"})
+    post_fields={"stage_adopt_retirement":"adopt_retirement","stage_prepare_target":"prepare_target",
+                 "stage_issue_handoff":"issue_handoff","stage_key_offer":"key_offer","stage_key_ack":"key_ack",
+                 "send_transfer_mail":"issue_mail_handoff","review_transfer_mail":"issue_mail_handoff"}
+    phases=frozenset(("stage_wake","stage_ib_fence","stage_prepare_first_card_account","stage_card_fence","stage_joined_drain","stage_retire_old","stage_prospective_sides","stage_disabled_target","stage_active_target_cards","stage_publish_target",*post_fields))
+    mail_actions={"review_transfer_mail","send_transfer_mail"}
+    phase_shapes=tuple({"publisher_id",phase} for phase in phases-mail_actions)
+    mail_shapes=({"publisher_id","review_transfer_mail","recipient"},
+                 {"publisher_id","send_transfer_mail","recipient","confirmation"})
+    if (type(request) is not dict or set(request) not in (*intent_shape,*target_shape,*phase_shapes,*mail_shapes)
+            or ("review" in request and type(request["review"]) is not dict)
+            or any(request[key] is not True for key in request.keys() & (phases|{"target_review"}))):
+        raise PermissionError()
+    with verified_selection(store,accounts,token,journal.settings,{"publisher_id":request["publisher_id"]},
+                            extra_rights=frozenset(("publishers.manage",))) as actual:
+        if not actual.fictional_workspace or actual.portal_role != "publisher":
+            raise PermissionError()
+    with ExitStack() as probe:
+        probe.enter_context(_available_portal_lock(lock))
+        if request.keys() & mail_actions:
+            from portal.haos_invite_mail import BetaInviteMail
+
+            if not callable(mail_state):
+                raise PermissionError()
+            mail_permits,mailer=mail_state()
+            if type(mail_permits) is not ReviewedGroupMailConfirmation or type(mailer) is not BetaInviteMail:
+                raise PermissionError()
+            mailer.authorize(request["recipient"])
+        gate = HAOSVersionGate.load(journal.root,role="desktop")
+        portal = read_verified_portal_pointer()
+        if type(portal) is not VersionPointer or portal.role != "portal":
+            raise PermissionError()
+        fields=dict(local_id=request["publisher_id"],review=request.get("review"),
+                    gate=gate,read_portal=lambda:portal,deadline=time.monotonic()+6)
+        if request.keys() & phases:
+            saved=journal.read_publisher_group_intent(local_id=fields["local_id"],gate=gate,
+                                                      read_portal=fields["read_portal"],deadline=fields["deadline"])
+            if saved is None:
+                raise PermissionError()
+            query=GroupIntentQuery(saved.publisher_id,saved.old_group_id,saved.access_revision,saved.target_group).checked()
+            wake=ReviewedGroupWake(saved.account_id,query,saved.desktop_revision+1)
+            post=next((stage for field,stage in post_fields.items() if request.get(field) is True),None)
+            prospective=bool(request.keys() & {"stage_prospective_sides","stage_disabled_target","stage_active_target_cards","stage_publish_target"})
+
+            def revalidate(current,remote,deadline):
+                with verified_selection(store,accounts,token,journal.settings,{"publisher_id":saved.local_id},
+                                        extra_rights=frozenset(("publishers.manage",))) as owner:
+                    if owner!=actual or journal.pointer()!=current:
+                        raise PermissionError()
+                    member=journal.read_portal_access(store,account_id=saved.account_id,gate=gate,
+                                                    read_portal=lambda:remote,deadline=deadline)
+                    if post is None and not prospective:
+                        return journal.verified_group_intent_revision(store,account=saved.account_id,query=query,
+                            member=member,current=current)==wake.intent_revision
+                    retired=journal.verified_group_retirement(account=saved.account_id,query=query,member=member,current=current)
+                    if post!="adopt_retirement":
+                        target=journal.verified_reviewed_group_target(store,account=saved.account_id,query=query,
+                                                                    member=member,current=current)
+                        if post=="key_ack" or prospective:
+                            journal.verified_pending_group_remap(account=saved.account_id,target=target,
+                                                                revision=member.revision,current=current)
+                    return retired>=wake.intent_revision
+            if prospective:
+                from distrikt.app.haos_reviewed_card_sender import stage_reviewed_transfer_sides
+
+                return stage_reviewed_transfer_sides(store,owner=journal,wake=wake,desktop=journal.pointer(),
+                    portal=portal,gate=gate,revalidate=revalidate,deadline=fields["deadline"],
+                    disabled_owner=(accounts,token,saved.local_id) if request.get("stage_disabled_target") is True else None,
+                    active_owner=(accounts,token,saved.local_id) if request.keys() & {"stage_active_target_cards","stage_publish_target"} else None,
+                    terminal=request.get("stage_publish_target") is True)
+            if post=="issue_mail_handoff":
+                return _handle_reviewed_transfer_mail(store,token,request,actual,wake,
+                    journal=journal,portal=portal,revalidate=revalidate,permits=mail_permits,mailer=mailer,
+                    request_handoff=_request_reviewed_retired_stage)
+            if post is not None:
+                receipt=_request_reviewed_retired_stage(store,wake,stage=post,revalidate=revalidate)
+                return {"status":receipt["status"] if receipt is not None else "retired_stage_unconfirmed"}
+            if request.get("stage_joined_drain") is True or request.get("stage_retire_old") is True:
+                from distrikt.app.haos_reviewed_card_sender import prepare_or_retire_reviewed_group
+
+                desktop=journal.pointer()
+                retire=request.get("stage_retire_old") is True
+                def drain(deadline):
+                    return prepare_or_retire_reviewed_group(store,accounts,token,owner=journal,local_id=saved.local_id,
+                        wake=wake,desktop=desktop,portal=portal,revalidate=revalidate,gate=gate,
+                        deadline=deadline,retire=retire)
+
+                result=drain(fields["deadline"])
+                if retire or result!={"status":"old_group_obligations_pending","cards_pending":True,"ib_pending":False}:
+                    return result
+                from distrikt.app.haos_reviewed_card_return import reconcile_return_for_group
+
+                # The live V1 scope broker must be free while the stock V2
+                # closure validates the old publisher on the paired link.
+                probe.close()
+                end=time.monotonic()+12
+                def check_owner():
+                    if not revalidate(desktop,portal,end):
+                        raise PermissionError()
+
+                if not reconcile_return_for_group(wake=wake,root=journal.root,recheck=check_owner,deadline=end):
+                    return result
+                with _available_portal_lock(lock):
+                    check_owner()
+                    return drain(time.monotonic()+6)
+            if request.get("stage_prepare_first_card_account") is True:
+                from distrikt.app.haos_reviewed_card_sender import prepare_first_reviewed_card_account
+
+                desktop=journal.pointer()
+                # As in stock card issue, Portal will independently ask the
+                # normal account worker to read live v1 membership twice.
+                # That worker cannot perform its approved query under this lock.
+                probe.close()
+                return prepare_first_reviewed_card_account(store,accounts,token,journal=journal,local_id=saved.local_id,
+                    wake=wake,desktop=desktop,portal=portal,gate=gate,revalidate=revalidate,deadline=fields["deadline"])
+            if request.get("stage_card_fence") is True:
+                from distrikt.app.haos_reviewed_card_sender import fence_reviewed_group_cards
+
+                receipt=fence_reviewed_group_cards(store,wake=wake,desktop=journal.pointer(),portal=portal,
+                                                   revalidate=revalidate,deadline=fields["deadline"])
+                return {"status":"old_card_admissions_fenced","obligations_pending":
+                    receipt["cards_pending"] or receipt["card_ib_pending"]}
+            if request.get("stage_ib_fence") is True:
+                receipt=request_reviewed_group_ib_fence(store,wake,revalidate=revalidate)
+                return {"status":"pilot_ib_admission_fenced" if receipt is not None else "pilot_ib_fence_unconfirmed"}
+            ready=wake_reviewed_group_intent(store,wake,revalidate=revalidate)
+            return {"status":"intent_scope_exchanged" if ready else "intent_scope_unconfirmed"}
+
+        if request.get("target_review") is True:
+            return journal.review_quarantined_group_target(store,accounts,token,**fields)
+        return journal.publisher_group_intent(store,accounts,token,target_group=request["target_group"],**fields)
+
+
+def guarded_last_sign_in(journal, store, accounts, token, expected, *, lock):
+    """Fetch exact current Portal metadata only for the existing admin preview."""
+    from portal.haos_peer_transport import read_portal_last_sign_in
+    from portal.haos_version_gate import HAOSVersionGate
+
+    with _available_portal_lock(lock):
+        member = journal.admin_activity_target(store,accounts,token,expected=expected)
+        if member is None:
+            return None
+        gate = HAOSVersionGate.load(journal.root,role="desktop")
+
+        def recheck(portal_pointer, deadline):
+            current = journal.admin_activity_target(store,accounts,token,expected=expected)
+            if current != member:
+                return None
+            return journal.read_portal_access(store,account_id=member.account_id,gate=gate,
+                                             read_portal=lambda:portal_pointer,deadline=deadline)
+        return read_portal_last_sign_in(member,recheck)
+
+
 def bind_haos_publisher_selection(server, deployment_root):
     """Connect the existing administrator UI only for the paired HAOS launcher."""
     from haos_publisher_approvals import DesktopPublisherApprovals
@@ -272,8 +529,10 @@ def bind_haos_publisher_selection(server, deployment_root):
         return DesktopPublisherApprovals(deployment_root).approve(store, accounts, token, expected=expected)
 
     confirm = SelectionConfirmation()
+    transfer_mail_permits = ReviewedGroupMailConfirmation()
     mail_settings = getattr(server,"haos_beta_invitation_settings",None)
     mail_admin = None
+    group_intent = None
     access = None
     path = deployment_root / "desktop-approvals" / "approvals.sqlite3"
     if path.is_file():
@@ -299,8 +558,12 @@ def bind_haos_publisher_selection(server, deployment_root):
                 confirm = current_confirmation()
 
                 def manage_mail(token, request):
-                    nonlocal confirm
-                    if type(request) is not dict or set(request) != {"action"}:
+                    nonlocal confirm, transfer_mail_permits
+                    if type(request) is not dict:
+                        raise PermissionError()
+                    action = request.get("action")
+                    if (type(action) is not str
+                            or set(request) != ({"action","key"} if action == "configure" else {"action"})):
                         raise PermissionError()
                     with _available_portal_lock(server.portal_probe_lock):
                         with accounts.authorized_session(token) as admin,store.lock:
@@ -310,21 +573,27 @@ def bind_haos_publisher_selection(server, deployment_root):
                                     or cfg.get("portal_browser_origin") != BETA_ORIGIN
                                     or not _reviewed_fictional_workspace(store)):
                                 raise PermissionError()
-                            action = request["action"]
                             if action == "status":
                                 return mail_settings.state()
-                            if action not in ("use_existing","pause","resume"):
+                            if action not in ("use_existing","pause","resume","configure"):
                                 raise PermissionError()
                             # Invalidate every existing confirmation before a storage write.
                             confirm = SelectionConfirmation.for_peer(journal,store,accounts)
+                            transfer_mail_permits = ReviewedGroupMailConfirmation()
                             handlers = {"use_existing":mail_settings.adopt_legacy,
-                                        "pause":mail_settings.pause,"resume":mail_settings.resume}
-                            result = handlers[action]()
-                            confirm = current_confirmation()
+                                        "pause":mail_settings.pause,"resume":mail_settings.resume,
+                                        "configure":lambda:mail_settings.configure(request["key"])}
+                            try:
+                                result = handlers[action]()
+                            finally:
+                                confirm = current_confirmation()
                             return result
 
                 if mail_settings is not None:
                     mail_admin = manage_mail
+                def group_intent(token, request):
+                    return guarded_group_intent(journal,store,accounts,token,request,lock=server.portal_probe_lock,
+                        mail_state=lambda:(transfer_mail_permits,confirm._mail[0] if confirm._mail else None))
                 access = lambda token, request: guarded_publisher_access(
                     journal,store,accounts,token,request,lock=server.portal_probe_lock)
         else:
@@ -332,28 +601,90 @@ def bind_haos_publisher_selection(server, deployment_root):
 
     def preview(token, request):
         settings = HAOSDeployment.load(deployment_root, role="desktop")
-        selected = select_publisher(store, accounts, token, settings, request)
-        stage = journal.local_access_stage(store,accounts,token,expected=selected) if access is not None else None
-        # A recorded denial cannot be resumed by preparing another invitation.
-        # Full credential replacement needs its own witnessed recovery flow.
-        result = selected.preview() if stage == "disabled" else confirm.prepare(token, selected)
+        reset = type(request) is dict and set(request) == {"publisher_id","reset"} and request["reset"] is True
+        selected = select_publisher(store, accounts, token, settings,
+                                    {"publisher_id":request["publisher_id"]} if reset else request)
+        stage,last_approval = (journal.local_access_summary(store,accounts,token,expected=selected)
+                               if access is not None else (None,None))
+        # A normal invitation cannot undo a deny. Only an expressly
+        # reviewed mail reset advances the witnessed membership revision.
+        can_reset = stage in ("enabled","disabled") and confirm.can_reset(selected)
+        if reset and not can_reset:
+            raise PermissionError()
+        result = selected.preview() if stage == "disabled" and not reset else confirm.prepare(
+            token,selected,reset=reset)
+        if can_reset:
+            result["reset_action"] = True
         if stage is not None:
             result["access_stage"] = stage
             result["access_action"] = stage != "disabled"
+            if last_approval is not None:
+                result["last_desktop_approval_at"] = last_approval
+        if stage == "enabled" and not reset and selected.fictional_workspace is True:
+            if callable(group_intent) and selected.portal_role == "publisher":
+                from portal.haos_peer_transport import _group_transfer_label
+
+                try:
+                    with verified_selection(store,accounts,token,settings,{"publisher_id":selected.publisher_id},
+                                            extra_rights=frozenset(("publishers.manage",))) as owner:
+                        if owner==selected:
+                            result["group_transfer_intent_targets"]=sorted({row["group"] for row in store.all("publishers")
+                                if _group_transfer_label(row.get("group")) and row["group"]!=owner.group
+                                and row.get("name")})[:64]
+                except PermissionError:
+                    pass
+            try:
+                stamp = guarded_last_sign_in(journal,store,accounts,token,selected,
+                                             lock=server.portal_probe_lock)
+            except (OSError,ValueError,TypeError):
+                stamp = None
+            if stamp is not None:
+                result["last_portal_sign_in_at"] = stamp
         if stage == "disabled":
+            if callable(group_intent) and not reset:
+                try:
+                    target=journal.quarantined_target_review_label(store,accounts,token,local_id=selected.publisher_id)
+                    resumed=(journal.reviewed_target_resume_label(store,accounts,token,local_id=selected.publisher_id)
+                             if target is None else None)
+                    if target is not None:
+                        result["group_transfer_target_review"]=target
+                    if resumed is not None:
+                        result["group_transfer_resume_target"]=resumed
+                    if (target is not None or resumed is not None) and confirm._mail is not None:
+                        mailer=confirm._mail[0]
+                        result["group_transfer_mail"]={"reviewed_address":mailer.reviewed_address,
+                                                        "recipients":mailer.choices()}
+                except PermissionError:
+                    pass
             return result
         ready = getattr(server,"haos_directory_available",None)
         if callable(ready) and ready():
             if selected.portal_role in ("group_assistant","group_overseer"):
-                result["directory_action"] = True
+                # This preference is omitted from /api/state. Return only the
+                # authorized selected group's limit, not the full group map.
+                with verified_selection(store,accounts,token,settings,
+                        {"publisher_id":selected.publisher_id}) as current:
+                    if current != selected:
+                        raise PermissionError()
+                    cutoffs = store.require("settings","config").get("portal_group_overdue_months",{})
+                    cutoff = cutoffs.get(current.group,4) if type(cutoffs) is dict else None
+                    if type(cutoff) is int and 1 <= cutoff <= 24:
+                        result["group_overdue_months"] = cutoff
+                    result["directory_action"] = True
             elif callable(getattr(server,"haos_fictional_ib_review",None)):
                 result["fictional_ib_action"] = True
         return result
 
     def commit(token,request):
+        if type(request) is dict and set(request) == {"confirmation","review_recipient"}:
+            # Exact address review only rotates the authenticated session's
+            # in-memory permit under SelectionConfirmation's own lock.
+            # No Desktop journal write, Portal call or mail send happens here.
+            return confirm.commit(token,request)
         with _available_portal_lock(server.portal_probe_lock):
             return confirm.commit(token,request)
 
+    server.haos_publisher_group_intent = group_intent
     server.haos_publisher_preview = preview
     server.haos_publisher_confirm = commit
     server.haos_publisher_access = access

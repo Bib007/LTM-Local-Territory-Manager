@@ -46,10 +46,10 @@ const words = {
   }
 };
 const navCopy = {
-  da:{label:'Portal-navigation',mine:'Mine kort',available:'Ledige kort',account:'Min konto',
-      state:'Du er logget ind med din adgangsnøgle.'},
-  en:{label:'Portal navigation',mine:'My cards',available:'Available cards',account:'My account',
-      state:'You are signed in with your passkey.'}
+  da:{label:'Portal-navigation',mine:'Mine kort',available:'Ledige kort',account:'Min konto',openAccount:'Åbn Min konto',
+      keyHelp:'Brug enhedens skærmlås, når Portal beder om din adgangsnøgle.',state:'Du er logget ind med din adgangsnøgle.',display:'Visning',language:'Sprog i Portal',back:'Tilbage til Mine distrikter',mineIntro:'Her er dine aktuelle distriktskort.',availableIntro:'Tag et ledigt digitalt distriktskort, når du har brug for det.',seeAvailable:'Se ledige digitale distrikter →',accessTitle:'Adgangsnøgle',shortcutTitle:'Føj Portal til hjemmeskærmen',shortcut:'På iPhone: Åbn Del i Safari og vælg Føj til hjemmeskærm. På Android: Åbn menuen i Chrome og vælg Føj til startskærm.'},
+  en:{label:'Portal navigation',mine:'My cards',available:'Available cards',account:'My account',openAccount:'Open my account',
+      keyHelp:'Use your device screen lock when Portal asks for your passkey.',state:'You are signed in with your passkey.',display:'Display',language:'Portal language',back:'Back to My territories',mineIntro:'Here are your current territories.',availableIntro:'Take an available digital territory when you need one.',seeAvailable:'See available digital territories →',accessTitle:'Passkey',shortcutTitle:'Add Portal to your home screen',shortcut:'On iPhone, use Share in Safari and choose Add to Home Screen. On Android, open the Chrome menu and choose Add to Home screen.'}
 };
 const navIcons = {
   mine:'<path d="M5 5h14v14H5zM8 8h8v8H8z"/>',
@@ -74,7 +74,7 @@ const mapCopies = {
     zoomHint:'Du ser kun en del af kortet. Nulstil visningen for at se hele distriktet.',
     lock:'Lås kort',unlock:'Lås kort op',locked:'Kortet er låst. Stryg for at rulle på siden.',
     instructions:'Træk for at flytte kortet. Zoom med to fingre eller brug knapperne. Lås kortet for at rulle på siden.',
-    tools:'Kortbetjening',plus:'Zoom ind',minus:'Zoom ud',turn:'Rotér 45°',reset:'Nulstil visning'},
+    cover:'Distriktskort',beta:'Portal Beta',documents:'Distriktsformular · S-12',tools:'Kortbetjening',plus:'Zoom ind',minus:'Zoom ud',turn:'Rotér 45°',reset:'Nulstil visning'},
   en:{open:'View map',title:'Territory map',close:'Back to My territories',loading:'Loading the territory map…',
     error:'The map could not be loaded securely.',retry:'Try again',shape:'Geographical territory boundary',
     front:'Show S-12 front',hideFront:'Hide S-12 front',frontTitle:'S-12 front',
@@ -87,7 +87,7 @@ const mapCopies = {
     zoomHint:'Only part of the map may be visible. Reset the view to see the whole territory.',
     lock:'Lock map',unlock:'Unlock map',locked:'Map locked. Swipe to scroll the page.',
     instructions:'Drag to pan. Pinch or use the controls to zoom. Lock the map to scroll the page.',
-    tools:'Map controls',plus:'Zoom in',minus:'Zoom out',turn:'Rotate 45°',reset:'Reset view'}
+    cover:'Territory card',beta:'Portal Beta',documents:'Territory record · S-12',tools:'Map controls',plus:'Zoom in',minus:'Zoom out',turn:'Rotate 45°',reset:'Reset view'}
 };
 const actionCopies = {
   da:{return:'Aflever kort',retain:'Meld gennemgået og behold kort',complete:'Markér som gennemgået',
@@ -95,7 +95,7 @@ const actionCopies = {
     returnIntro:'Kortet afleveres direkte, og du mister adgangen til kortet.',
     returnWithoutReview:'Kortet afleveres uden at registrere en gennemgang. Derefter har du ikke længere adgang til kortet.',
     returnWithReview:'Kortet afleveres, og dagens dato registreres som gennemgang. Derefter har du ikke længere adgang til kortet.',
-    retainIntro:'Du melder distriktet gennemgået og beholder kortet.',
+    detailTitle:'Hvad vil du gøre med kortet?',retainIntro:'Du melder distriktet gennemgået og beholder kortet.',
     saving:'Afventer sikker kvittering fra Portal…',
     returned:'Afleveringen er gemt i Portal. Synkronisering med Desktop sker særskilt.',
     retained:'Gennemgangen er gemt i Portal, og du beholder kortet. Synkronisering med Desktop sker særskilt.',
@@ -106,7 +106,7 @@ const actionCopies = {
     returnIntro:'The territory is returned directly and you lose access to it.',
     returnWithoutReview:'The territory will be returned without recording a completion. Afterward you can no longer open it.',
     returnWithReview:'The territory will be returned and today will be recorded as its completion date. Afterward you can no longer open it.',
-    retainIntro:'You report the territory completed and keep it assigned.',
+    detailTitle:'What would you like to do with this territory?',retainIntro:'You report the territory completed and keep it assigned.',
     saving:'Waiting for a secure Portal receipt…',
     returned:'The return is saved in Portal. Desktop sync happens separately.',
     retained:'The completion is saved in Portal, and you keep the territory. Desktop sync happens separately.',
@@ -114,16 +114,16 @@ const actionCopies = {
     refresh:'Refresh My territories'}
 };
 const availableCopies = {
-  da:{available:'Ledige kort',availableLoad:'Hent ledige kort',availableRefresh:'Opdater ledige kort',
+  da:{territory:'Distrikt',available:'Ledige kort',availableLoad:'Hent ledige kort',availableRefresh:'Opdater ledige kort',
     availableLoading:'Henter ledige kort…',availableEmpty:'Der er ingen ledige digitale kort.',
     availableError:'Ledige kort kunne ikke hentes sikkert.',availableVisits:'Besøgspunkter',
-    availableCompleted:'Sidst gennemgået', issued:'Udleveret', claim:'Tag kort', claimConfirm:'Bekræft udlevering',
+    coverIllustration:'Illustration',availableCompleted:'Sidst gennemgået', issued:'Udleveret', claim:'Tag kort', claimConfirm:'Bekræft udlevering',
     claimCancel:'Annuller', claimPending:'Afventer kvittering…', claimDone:'Kortet er gemt i Portal. Desktop synkroniserer særskilt.',
     claimUnknown:'Udleveringen kunne ikke bekræftes. Log ind igen, og se Mine distrikter før et nyt forsøg.'},
-  en:{available:'Available territories',availableLoad:'Load available territories',availableRefresh:'Refresh available territories',
+  en:{territory:'Territory',available:'Available territories',availableLoad:'Load available territories',availableRefresh:'Refresh available territories',
     availableLoading:'Loading available territories…',availableEmpty:'No digital territories are available.',
     availableError:'Available territories could not be loaded securely.',availableVisits:'Visit points',
-    availableCompleted:'Last completed', issued:'Assigned', claim:'Take territory', claimConfirm:'Confirm assignment',
+    coverIllustration:'Illustration',availableCompleted:'Last completed', issued:'Assigned', claim:'Take territory', claimConfirm:'Confirm assignment',
     claimCancel:'Cancel', claimPending:'Waiting for a receipt…', claimDone:'The territory is saved in Portal. Desktop syncs separately.',
     claimUnknown:'Assignment could not be confirmed. Sign in again and check My territories before trying again.'}
 };
@@ -165,6 +165,45 @@ export function mineCardFacts(row) {
   return {name:clean(row.name,160), area:clean(row.area,160),
     visits:Number.isSafeInteger(row.visit_count) && row.visit_count>=0 ? row.visit_count : null,
     completed:day(row.last_completed_date), issued:day(row.issued_date)};
+}
+// Only reviewed list facts reach the visual card. A generic illustration is
+// deliberate: the list view never requests addresses or real map geometry.
+function cardNode(tag, className='', text='') {
+  const node=document.createElement(tag);
+  if(className) node.className=className;
+  if(text) node.textContent=text;
+  return node;
+}
+function cardFact(label,value) {
+  const fact=cardNode('div','territory-card-fact');
+  fact.append(cardNode('dt','',label),cardNode('dd','',String(value)));
+  return fact;
+}
+function cardFacts(facts,t,{includeIssued=false}={}) {
+  const list=cardNode('dl','territory-card-facts');
+  if(facts.visits!==null) list.append(cardFact(t.availableVisits,facts.visits));
+  if(facts.completed) list.append(cardFact(t.availableCompleted,facts.completed));
+  if(includeIssued&&facts.issued) list.append(cardFact(t.issued,facts.issued));
+  return list;
+}
+function reviewedListCard(number,facts,tag,t) {
+  const row=cardNode('li','territory-list-card');
+  const cover=cardNode('div','territory-list-cover');
+  cover.setAttribute('aria-hidden','true');
+  // The reference demo has a full-width map at this position. In Portal
+  // this list never fetches a real map; no data is used in the illustration.
+  cover.append(cardNode('span','territory-cover-outline'),
+    cardNode('span','territory-cover-label',t.coverIllustration));
+  const body=cardNode('div','territory-list-body');
+  const heading=cardNode('div','territory-list-heading');
+  const title=cardNode('strong','',facts.name ? number+' · '+facts.name : t.territory+' '+number);
+  heading.append(title,cardNode('span','territory-badge',tag));
+  body.append(heading);
+  if(facts.area&&facts.area!==facts.name) body.append(cardNode('p','territory-list-area',facts.area));
+  const metrics=cardFacts(facts,t,{includeIssued:true});
+  if(metrics.childElementCount) body.append(metrics);
+  row.append(cover,body);
+  return {row,body};
 }
 export function claimReceiptMatches(receipt, binding) {
   return !!receipt && Object.keys(receipt).length===5 &&
@@ -213,8 +252,9 @@ export function projectTerritory(rings) {
   return {outline,center:cy.toFixed(5)+','+longitude.toFixed(5)};
 }
 
-export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null, showMine=false, showMap=false, showActions=false, returnOnly=false, reviewOnReturn=false, showAvailable=false, autoLoadAvailable=false, showClaim=showAvailable, mapBrowserBack=false, localOnly=false, mountIbList=null, mountIbNote=null, mountIbCases=null, editIb=false, mountProposal=null, mountStatistics=null, mountCongregation=null, renderS12=null, readS12Back=null}={}) {
+export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null, showMine=false, showMap=false, showActions=false, returnOnly=false, reviewOnReturn=false, showAvailable=false, autoLoadAvailable=false, showClaim=showAvailable, mapBrowserBack=false, localOnly=false, mountIbList=null, mountIbNote=null, mountIbCases=null, editIb=false, mountProposal=null, mountStatistics=null, mountCongregation=null, renderS12=null, readS12Back=null, shellLanguage=null}={}) {
   if (!root || root.children.length || typeof createReadyClient !== 'function'
+      || (shellLanguage!==null && (!(shellLanguage instanceof HTMLSelectElement) || shellLanguage.ownerDocument!==root.ownerDocument))
       || (mountProposal !== null && (typeof mountProposal!=='function' || showMine || showAvailable))
       || (mountStatistics !== null && (typeof mountStatistics!=='function' || mountProposal))
       || (mountCongregation !== null && (typeof mountCongregation!=='function' || mountProposal || mountStatistics || !showMine))
@@ -224,7 +264,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       || (renderS12 !== null && (typeof renderS12 !== 'function' || !showMap))
       || (mountIbCases !== null && (typeof mountIbCases !== 'function' || !mountIbList))
       || (mountIbList !== null && (typeof mountIbList !== 'function' || !showMap))
-      || typeof showMine !== 'boolean' || typeof showMap !== 'boolean' || typeof showActions !== 'boolean' || typeof returnOnly !== 'boolean' || typeof reviewOnReturn !== 'boolean' || (reviewOnReturn && (!returnOnly || !showActions)) || typeof showAvailable !== 'boolean' || typeof autoLoadAvailable !== 'boolean' || (autoLoadAvailable && !showAvailable) || typeof showClaim !== 'boolean' || (showClaim && !showAvailable) || typeof localOnly !== 'boolean' || ((showMap || showActions) && !showMine) || !uuid.test(String(accountId)) || (otpId !== null && !token.test(String(otpId))))
+      || typeof showMine !== 'boolean' || typeof showMap !== 'boolean' || typeof showActions !== 'boolean' || typeof returnOnly !== 'boolean' || typeof reviewOnReturn !== 'boolean' || (reviewOnReturn && !showActions) || typeof showAvailable !== 'boolean' || typeof autoLoadAvailable !== 'boolean' || (autoLoadAvailable && !showAvailable) || typeof showClaim !== 'boolean' || (showClaim && !showAvailable) || typeof localOnly !== 'boolean' || ((showMap || showActions) && !showMine) || !uuid.test(String(accountId)) || (otpId !== null && !token.test(String(otpId))))
     throw new TypeError('Trusted Portal login composition required');
   // Constant markup. No account IDs, codes, server errors or receipts enter HTML.
   root.innerHTML = `<h2 data-auth-copy="title"></h2>
@@ -239,13 +279,22 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       <button type="submit" data-auth-copy="verify"></button>
     </form>
     <button type="button" data-auth-continue data-auth-copy="ready" hidden></button>
-    <button type="button" data-auth-logout data-auth-copy="logout" hidden></button>
+    ${autoLoadAvailable ? '' : '<button type="button" data-auth-logout data-auth-copy="logout" hidden></button>'}
     ${autoLoadAvailable ? `<nav class="haos-territory-nav" hidden>
       ${Object.entries(navIcons).map(([key,path])=>`<button type="button" data-territory-tab="${key}">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">${path}</svg><span></span>
       </button>`).join('')}
-    </nav><section class="mine-territories" data-portal-account hidden>
-      <h2></h2><p></p>
+    </nav><section class="mine-territories" data-portal-account aria-labelledby="portal-account-title" hidden>
+      <button type="button" class="territory-nav-back" data-list-return></button>
+      <h2 id="portal-account-title"></h2>
+      <p class="territory-section-intro" data-account-state></p>
+      <section class="territory-account-card"><h3 data-account-access></h3><p data-account-key-help></p></section>
+      ${shellLanguage ? `<section class="territory-account-card territory-account-display"><h3 data-account-display></h3>
+        <label><span data-account-language-label></span><select data-account-language>
+          <option value="da" lang="da">Dansk</option><option value="en" lang="en">English</option>
+        </select></label></section>` : ''}
+      <section class="territory-account-card"><h3 data-account-shortcut-title></h3><p data-account-shortcut></p></section>
+      <button type="button" data-auth-logout data-auth-copy="logout" hidden></button>
     </section><p data-claim-navigation-result role="status" hidden></p>` : ''}
     ${mountProposal ? '<section class="mine-territories" data-proposal hidden></section>' : ''}
     ${mountStatistics && showMine ? '<button type="button" data-stats-toggle aria-expanded="false" aria-controls="portal-fixture-statistics" hidden></button>' : ''}
@@ -254,13 +303,17 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     <p data-auth-status role="status" tabindex="-1"></p>
     ${showMine ? `<section class="mine-territories" aria-labelledby="mine-territories-title" hidden>
       <h2 id="mine-territories-title" data-auth-copy="mine"></h2>
+      ${autoLoadAvailable ? '<p class="territory-section-intro" data-mine-intro></p>' : ''}
       <p data-mine-status role="status"></p>
       ${autoLoadAvailable ? '<p data-mine-help hidden></p>' : ''}
       <ul data-mine-list hidden></ul>
       <button type="button" data-mine-retry data-auth-copy="mineRetry" hidden></button>
+      ${autoLoadAvailable ? '<button type="button" data-see-available></button>' : ''}
     </section>` : ''}
     ${showAvailable ? `<section class="mine-territories" data-available aria-labelledby="available-territories-title" hidden>
+      ${autoLoadAvailable ? '<button type="button" class="territory-nav-back" data-list-return></button>' : ''}
       <h2 id="available-territories-title" data-auth-copy="available"></h2>
+      ${autoLoadAvailable ? '<p class="territory-section-intro" data-available-intro></p>' : ''}
       <p data-available-status role="status"></p>
       <ul data-available-list hidden></ul>
       <button type="button" data-available-load></button>
@@ -273,35 +326,58 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     </section>` : ''}
     ${showMap ? `<section class="territory-map" aria-labelledby="territory-map-title" hidden>
       <button type="button" data-map-close data-map-copy="close"></button>
-      <h2 id="territory-map-title" tabindex="-1"></h2>
+      ${autoLoadAvailable ? '<div class="territory-detail-cover"><div class="territory-detail-mast"><span data-map-copy="cover"></span><span data-map-copy="beta"></span></div>' : ''}
+      <div class="territory-detail-heading">
+        ${autoLoadAvailable ? '<span class="territory-detail-number" aria-hidden="true"></span>' : ''}
+        <div><h2 id="territory-map-title" tabindex="-1"></h2>${autoLoadAvailable ? '<p class="territory-detail-area"></p>' : ''}</div>
+      </div>
+      ${autoLoadAvailable ? '<div data-map-facts></div>' : ''}
       <p data-map-status role="status"></p>
       <button type="button" data-map-retry data-map-copy="retry" hidden></button>
       <dialog data-map-dialog aria-labelledby="territory-map-title"></dialog>
       <div data-map-body hidden>
+        <svg data-map-viewport viewBox="0 0 360 260" role="img" tabindex="0" aria-describedby="territory-map-help">
+          <g data-map-transform><path data-map-outline vector-effect="non-scaling-stroke"/></g>
+        </svg>
+        ${autoLoadAvailable ? '<div class="territory-map-openers">' : ''}
         <button type="button" data-map-size></button>
+        ${autoLoadAvailable ? '<button type="button" data-map-google data-map-copy="maps"></button></div>' : ''}
         <p data-map-rotate data-map-copy="rotateHint"></p>
         <p data-map-zoom data-map-copy="zoomHint" role="status" hidden></p>
         <p id="territory-map-help" data-map-copy="instructions"></p>
         <div class="territory-map-tools" role="group">
-          <button type="button" data-map-google data-map-copy="maps"></button>
+          ${autoLoadAvailable ? '' : '<button type="button" data-map-google data-map-copy="maps"></button>'}
           <button type="button" data-map-lock></button>
           <button type="button" data-map-command="plus" data-map-copy="plus"></button>
           <button type="button" data-map-command="minus" data-map-copy="minus"></button>
           <button type="button" data-map-command="turn" data-map-copy="turn"></button>
           <button type="button" data-map-command="reset" data-map-copy="reset"></button>
         </div>
-        <svg data-map-viewport viewBox="0 0 360 260" role="img" tabindex="0" aria-describedby="territory-map-help">
-          <g data-map-transform><path data-map-outline vector-effect="non-scaling-stroke"/></g>
-        </svg>
       </div>
-      ${renderS12 ? `<button type="button" data-front hidden aria-controls="portal-s12-front"></button>
-        ${readS12Back ? '<button type="button" data-back hidden aria-controls="portal-s12-back"></button>' : ''}
+      ${autoLoadAvailable ? '</div>' : ''}
+      ${renderS12 ? `
+        ${autoLoadAvailable ? '<section class="territory-document-section" data-map-documents aria-labelledby="portal-front-title" hidden><h3 id="portal-front-title" data-map-copy="frontTitle"></h3>' : ''}
+        <button type="button" data-front hidden aria-controls="portal-s12-front"></button>
         <p data-s12-status role="status"></p>
         <div id="portal-s12-front" data-front-view></div>
-        ${readS12Back ? '<div id="portal-s12-back" data-back-view></div>' : ''}` : ''}
+        ${autoLoadAvailable ? '</section>' : ''}
+        ${readS12Back ? `
+          ${autoLoadAvailable ? '<section class="territory-document-section" data-map-back-panel aria-labelledby="portal-back-title" hidden><h3 id="portal-back-title" data-map-copy="backTitle"></h3>' : ''}
+          <button type="button" data-back hidden aria-controls="portal-s12-back"></button>
+          <p data-back-status role="status"></p>
+          <div id="portal-s12-back" data-back-view></div>
+          ${autoLoadAvailable ? '</section>' : ''}` : ''}` : ''}
       ${mountIbNote ? '<section data-map-address hidden></section><section data-map-note hidden></section>' : ''}
       ${mountIbList ? '<div data-map-ib hidden></div>' : ''}
       ${mountIbCases ? '<section data-map-ib-cases hidden></section>' : ''}
+      ${autoLoadAvailable&&showActions ? `<section class="territory-document-section territory-detail-actions"
+          data-map-loan-actions aria-labelledby="territory-detail-actions-title" hidden>
+        <h3 id="territory-detail-actions-title"></h3>
+        <div class="territory-loan-choices">
+          ${returnOnly ? '' : '<button type="button" data-map-loan="retain"></button>'}
+          <button type="button" data-map-loan="return"></button>
+        </div>
+      </section>` : ''}
     </section>` : ''}
     ${showActions ? `<section class="territory-actions" aria-labelledby="territory-action-title" hidden>
       <h2 id="territory-action-title" tabindex="-1"></h2>
@@ -313,7 +389,16 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     </section>
     <p data-loan-result role="status" tabindex="-1" hidden></p>
     <button type="button" data-loan-refresh hidden></button>` : ''}`;
+  if(autoLoadAvailable) root.classList.add('reviewed-portal-cards');
   const q = key => root.querySelector(key);
+  const accountLanguage=q('[data-account-language]');
+  accountLanguage?.addEventListener('change',()=>{
+    if(stage!=='confirmed'||disposed||territoryTab!=='account'||!['da','en'].includes(accountLanguage.value)) return;
+    if(shellLanguage.value!==accountLanguage.value){
+      shellLanguage.value=accountLanguage.value;
+      shellLanguage.dispatchEvent(new Event('change'));
+    }
+  });
   const login = q('[data-auth-login]'), invite = q('[data-auth-invite]'), form = q('form');
   const input = q('input'), next = q('[data-auth-continue]'), logout = q('[data-auth-logout]');
   const status = q('[data-auth-status]');
@@ -321,6 +406,24 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   const mountAuxPanel=mountProposal??mountStatistics??mountCongregation;
   const statsToggle=q('[data-stats-toggle]');
   const mobileNav=q('.haos-territory-nav'), accountView=q('[data-portal-account]');
+  const header = mobileNav && root.ownerDocument.querySelector('.haos-portal .haos-header');
+  const accountShortcut = header ? document.createElement('button') : null;
+  if(accountShortcut){
+    accountShortcut.type='button';
+    accountShortcut.className='portal-account-shortcut';
+    accountShortcut.hidden=true;
+    accountShortcut.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 6 0 0 1 16 0v2"/></svg>';
+    accountShortcut.addEventListener('click',()=>{
+      if(mobileNav.hidden || root.inert || disposed) return;
+      mobileNav.querySelector('[data-territory-tab="account"]').click();
+      if(!accountView.hidden){
+        const title=accountView.querySelector('h2');
+        title.tabIndex=-1;
+        title.focus();
+      }
+    });
+    header.append(accountShortcut);
+  }
   const navigationResult=q('[data-claim-navigation-result]');
   let territoryTab='mine',statsOpen=false;
   mobileNav?.addEventListener('click', event=>{
@@ -330,6 +433,18 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     if(!Object.hasOwn(navIcons,territoryTab))return;
     if(navigationResult){navigationResult.hidden=true;navigationResult.textContent='';}
     paint();
+  });
+  for(const back of root.querySelectorAll('[data-list-return]')){
+    back.addEventListener('click',()=>{
+      mobileNav.querySelector('[data-territory-tab="mine"]').click();
+      const title=q('#mine-territories-title');
+      if(mine&&!mine.hidden&&title){title.tabIndex=-1;title.focus();}
+    });
+  }
+  q('[data-see-available]')?.addEventListener('click',()=>{
+    mobileNav.querySelector('[data-territory-tab="available"]').click();
+    const title=q('#available-territories-title');
+    if(!available.hidden) {title.tabIndex=-1;title.focus();}
   });
   const auxiliaryOps=mountCongregation?['groups.mine','statistics.congregation','groups.publisher.propose','groups.publisher.receipt']:
     mountStatistics?['statistics.congregation']:['groups.mine','groups.publisher.propose','groups.publisher.fixture.receipt'];
@@ -386,6 +501,11 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   function paintBack(t) {
     if(!backButton)return;
     backButton.hidden=mapState!=='ready'||mapRow?.type!=='digital'||mapDialog.open;
+    const panel=map.querySelector('[data-map-back-panel]');
+    if(panel) panel.hidden=backButton.hidden;
+    const status=q('[data-back-status]');
+    const message=backState==='loading'?t.backLoading:backState==='backError'?t.backError:'';
+    if(status.textContent!==message) status.textContent=message;
     backButton.disabled=!!mapRead;
     backButton.textContent=backState==='visible'?t.hideBack:t.back;
     backButton.setAttribute('aria-expanded',String(backState==='visible'));
@@ -485,6 +605,11 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     if (mobileNav) {
       const nav=navCopy[lang];
       mobileNav.hidden=stage!=='confirmed'||!!mapRow||!!actionDraft||!!claimRow||statsOpen;
+      if(accountShortcut){
+        accountShortcut.hidden=mobileNav.hidden||territoryTab==='account';
+        accountShortcut.setAttribute('aria-label',nav.openAccount);
+        accountShortcut.title=nav.openAccount;
+      }
       mobileNav.setAttribute('aria-label',nav.label);
       for(const button of mobileNav.querySelectorAll('button')){
         button.querySelector('span').textContent=nav[button.dataset.territoryTab];
@@ -493,7 +618,21 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       }
       accountView.hidden=stage!=='confirmed'||territoryTab!=='account'||statsOpen||!!mapRow||!!actionDraft;
       accountView.querySelector('h2').textContent=nav.account;
-      accountView.querySelector('p').textContent=nav.state;
+      for(const back of root.querySelectorAll('[data-list-return]')) back.textContent='‹ '+nav.back;
+      accountView.querySelector('[data-account-access]').textContent=nav.accessTitle;
+      accountView.querySelector('[data-account-state]').textContent=nav.state;
+      accountView.querySelector('[data-account-key-help]').textContent=nav.keyHelp;
+      if(accountLanguage){
+        q('[data-account-display]').textContent=nav.display;
+        q('[data-account-language-label]').textContent=nav.language;
+        accountLanguage.value=lang;
+      }
+      accountView.querySelector('[data-account-shortcut-title]').textContent=nav.shortcutTitle;
+      accountView.querySelector('[data-account-shortcut]').textContent=nav.shortcut;
+      const mineIntro=q('[data-mine-intro]'),seeAvailable=q('[data-see-available]');
+      if(mineIntro) mineIntro.textContent=nav.mineIntro;
+      if(seeAvailable) seeAvailable.textContent=nav.seeAvailable;
+      q('[data-available-intro]').textContent=nav.availableIntro;
     }
     if (statsToggle) {
       statsToggle.hidden=stage!=='confirmed' || !!mapRow || !!actionDraft || !!claimRow;
@@ -544,7 +683,10 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       const badge=document.createElement('span'); badge.className='territory-badge';
       label.textContent = `${t.territory} ${number}`; badge.textContent=t[type];
       row.append(label,badge);
-      const {facts}=item, ft=availableCopies[document.documentElement.lang === 'en' ? 'en' : 'da'];
+      const {facts}=item, ft=availableCopies[lang];
+      const layout=autoLoadAvailable
+        ? reviewedListCard(number,facts,type==='physical'?t.physical:lang==='en'?'Assigned':'Udleveret',ft) : null;
+      const content=layout?.body??row;
       const metadata=document.createElement('div');
       metadata.className='mine-card-facts';
       for (const value of [facts.name,facts.area === facts.name ? '' : facts.area,
@@ -555,14 +697,14 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
         const detail=document.createElement('span');
         detail.textContent=value; metadata.append(detail);
       }
-      if(metadata.childElementCount) row.append(metadata);
+      if(!layout&&metadata.childElementCount) row.append(metadata);
       if(binding&&showMap){
         const button=document.createElement('button'), mt=mapCopies[document.documentElement.lang==='en'?'en':'da'];
         button.type='button';button.className='territory-primary';button.dataset.mapIndex=String(index);button.textContent=mt.open;
         // A cancelled read can still be settling when focus returns here.
         // Keep the button focusable but let the read guard block activation.
         button.setAttribute('aria-disabled',String(cardsBusy));
-        button.setAttribute('aria-label',mt.open+' · '+label.textContent);row.append(button);
+        button.setAttribute('aria-label',mt.open+' · '+label.textContent);content.append(button);
       }
       if(binding&&showActions&&type==='digital'){
         const group=document.createElement('div'), at=actionLanguage();
@@ -573,9 +715,9 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
           button.disabled=!!(actionRead||mapRead||mineRead||availableRead||actionMessage==='problem');
           button.setAttribute('aria-label',at[kind]+' · '+label.textContent);group.append(button);
         }
-        row.append(group);
+        content.append(group);
       }
-      return row;
+      return layout?.row??row;
     }));
     paintMap();paintActions();
   }
@@ -592,6 +734,30 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     map.querySelectorAll('[data-map-copy]').forEach(el=>{el.textContent=t[el.dataset.mapCopy];});
     map.hidden=!mapRow||stage!=='confirmed';
     mapTitle.textContent=mapRow?t.title+' · '+mapRow.number:t.title;
+    if(autoLoadAvailable) {
+      map.querySelector('.territory-detail-number').textContent=mapRow?.number??'';
+      const facts=mapRow?.facts;
+      if(facts?.name) mapTitle.textContent=facts.name;
+      map.querySelector('.territory-detail-area').textContent=facts?.area!==facts?.name ? facts?.area??'' : '';
+      const card=map.querySelector('[data-map-facts]');
+      card.replaceChildren();
+      if(facts) {
+        const lang=document.documentElement.lang==='en'?'en':'da';
+        const metrics=cardFacts(facts,availableCopies[lang],{includeIssued:true});
+        if(metrics.childElementCount) card.append(metrics);
+      }
+    }
+    const mapLoanActions=map.querySelector('[data-map-loan-actions]');
+    if(mapLoanActions){
+      const copy=actionLanguage();
+      mapLoanActions.hidden=mapState!=='ready'||mapRow?.type!=='digital'||!mapRow.binding;
+      mapLoanActions.querySelector('h3').textContent=copy.detailTitle;
+      mapLoanActions.querySelectorAll('[data-map-loan]').forEach(button=>{
+        button.textContent=copy[button.dataset.mapLoan];
+        button.disabled=!!(mineRead||mapRead||actionRead||availableRead||mapDialog.open||
+          frontState==='loading'||backState==='loading'||proposalPending||actionMessage==='problem');
+      });
+    }
     mapStatus.textContent=t[mapState]||'';
     map.querySelector('[data-map-retry]').hidden=mapState!=='error';
     map.querySelector('[data-map-retry]').disabled=!!mapRead;
@@ -600,13 +766,14 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     map.querySelector('[data-map-copy="instructions"]').textContent=mapLocked?t.locked:t.instructions;
     map.querySelectorAll('[data-map-command]').forEach(button=>{button.disabled=mapLocked;});
     if(frontButton) {
+      const documents=map.querySelector('[data-map-documents]');
+      if(documents) documents.hidden=mapState!=='ready';
       frontButton.hidden=mapState!=='ready';
       frontButton.disabled=!!mapRead;
       frontButton.textContent=frontState==='visible'?t.hideFront:t.front;
       frontButton.setAttribute('aria-expanded',String(frontState==='visible'));
       if(frontState==='visible') frontView.firstChild.setAttribute('aria-label',t.frontTitle);
-      const message=frontState==='loading'?t.frontLoading:frontState==='error'?t.frontError:
-        backState==='loading'?t.backLoading:backState==='backError'?t.backError:'';
+      const message=frontState==='loading'?t.frontLoading:frontState==='error'?t.frontError:'';
       if(s12Status.textContent!==message) s12Status.textContent=message;
     }
     paintBack(t);
@@ -640,6 +807,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     if (statsOpen||!map||!row?.binding||stage!=='confirmed'||disposed||mineRead||mapRead||actionRead||availableRead||actionDraft||mapBackTimer) return;
     const opening=!mapRow;
     if (opening) {
+      if(autoLoadAvailable) mapLocked=true;
       // Keep the list position only in this mounted view, not in history or storage.
       mapReturnScroll={left:window.scrollX,top:window.scrollY};
       if (mapHistoryKey&&!ownsMapEntry()) {
@@ -710,7 +878,10 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       const row=document.createElement('li'), label=document.createElement('strong');
       label.textContent=[`${t.territory} ${item.number}`,item.name].filter(Boolean).join(' · ');
       row.append(label);
-      for (const value of [item.area,item.visits===null?'':`${t.availableVisits}: ${item.visits}`,
+      const layout=autoLoadAvailable
+        ? reviewedListCard(item.number,item,document.documentElement.lang==='en'?'Available':'Ledigt',t) : null;
+      const content=layout?.body??row;
+      if(!layout) for (const value of [item.area,item.visits===null?'':`${t.availableVisits}: ${item.visits}`,
                            item.completed?`${t.availableCompleted}: ${item.completed}`:'']) {
         if (!value) continue;
         const detail=document.createElement('span');
@@ -721,9 +892,9 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
         button.type='button';button.dataset.claimIndex=String(index);
         button.textContent=t.claim;button.disabled=busy||claimBlocked||!!claimRow;
         button.setAttribute('aria-label',`${t.claim} · ${t.territory} ${item.number}`);
-        row.append(button);
+        content.append(button);
       }
-      return row;
+      return layout?.row??row;
     }));
   }
   function clearAvailable() {
@@ -866,6 +1037,19 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       if (mineRead === read) { mineRead = null; mineAbort = null; }
       if (!disposed && client === current && stage === 'confirmed') paint();
     }
+  }
+  async function refreshAfterAction(current, version, kind) {
+    const expected=mineVersion+1;
+    await loadMine();
+    if (mineVersion!==expected || mineState!=='mineError') return;
+    // The witnessed receipt is already final on Portal, but Desktop may
+    // still be adopting it on the single-flight card peer. Try one fresh
+    // read, never rerun a mutation and never display stale card bindings.
+    await new Promise(resolve=>setTimeout(resolve,850));
+    if (!disposed && client===current && stage==='confirmed' && actionVersion===version
+        && mineVersion===expected && mineState==='mineError'
+        && actionMessage===(kind==='return'?'returned':'retained'))
+      await loadMine();
   }
   function clearProposal() {
     proposalPanel?.dispose(); proposalPanel=null;
@@ -1032,13 +1216,13 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   function clearActions() {
     actionVersion++;
     actionDraft=null;actionMessage='';
-    if(actions) {actionComplete.checked=!returnOnly;paintActions();}
+    if(actions) {actionComplete.checked=!returnOnly&&!reviewOnReturn;paintActions();}
   }
-  function prepareAction(row,kind) {
+  function prepareAction(row,kind,{fromDetail=false}={}) {
     if(!actions||!row?.binding||row.type!=='digital'||!['return','retain'].includes(kind)||
       stage!=='confirmed'||disposed||mineRead||mapRead||actionRead||availableRead||actionMessage==='problem') return;
-    actionDraft={row,kind};actionMessage='';actionComplete.checked=!returnOnly;paint();
-    actionQuestion.focus({preventScroll:true});
+    actionDraft={row,kind};actionMessage='';actionComplete.checked=!returnOnly&&!reviewOnReturn;paint();
+    actionQuestion.focus({preventScroll:!fromDetail});
   }
   async function submitAction() {
     if(!actionDraft||disposed||stage!=='confirmed'||mineRead||mapRead||actionRead||availableRead) return;
@@ -1066,7 +1250,10 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       if(live()) {
         actionDraft=null;paint();
         actionResult.focus(); // Bring the receipt into view on a narrow screen.
-        if(refresh) void loadMine();
+        if(refresh) {
+          if(autoLoadAvailable) void refreshAfterAction(current,version,kind);
+          else void loadMine();
+        }
       }
     }
   }
@@ -1094,6 +1281,17 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       if(button&&button.getAttribute('aria-disabled')!=='true') void loadMap(mineRows[Number(button.dataset.mapIndex)]);
     });
     map.addEventListener('click',event=>{
+      const loan=event.target.closest('button[data-map-loan]');
+      if(loan){
+        if(!loan.disabled&&!actionDraft&&mapState==='ready'&&mapRow?.type==='digital'&&mapRow.binding&&
+           stage==='confirmed'&&!disposed&&!mineRead&&!mapRead&&!actionRead&&!availableRead&&!mapDialog.open&&
+           frontState!=='loading'&&backState!=='loading'&&!proposalPending&&actionMessage!=='problem'){
+          const row=mapRow;
+          closeMapFromUI();
+          prepareAction(row,loan.dataset.mapLoan,{fromDetail:true});
+        }
+        return;
+      }
       if(event.target.closest('[data-map-close]')) closeMapFromUI();
       if(event.target.closest('[data-map-retry]')) void loadMap(mapRow);
       if(event.target.closest('[data-map-lock]')) {
@@ -1211,6 +1409,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   root.hidden = false;
   paint();
   return () => {
+    accountShortcut?.remove();
     disposed = true; showForm(false); drop();ibPanel?.dispose();ibCases?.dispose();ibNote?.dispose();ibAddress?.dispose();
     document.removeEventListener('portal-language-change', paint);
     window.removeEventListener('pagehide', leaving);
@@ -1218,5 +1417,89 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     if (mapHistoryKey) window.removeEventListener('popstate',mapPopped);
     clearTimeout(mapBackTimer);
     root.replaceChildren(); root.hidden = true;
+  };
+}
+
+// Only the owned HAOS composition advertises this independently gated lane.
+export function mountReviewedTransferRecovery(root,{createReadyClient,onBusy=()=>{}}={}) {
+  if(!root||typeof createReadyClient!=='function')throw new TypeError('Invalid transfer panel');
+  const doc=root.ownerDocument;
+  const text=(da,en)=>doc.documentElement.lang==='en'?en:da;
+  const node=(tag,label='')=>{
+    const result=doc.createElement(tag);
+    result.textContent=label;
+    return result;
+  };
+  const form=node('form');
+  const label=node('label',text('Engangskode til gruppeflytning','One-time group transfer code'));
+  const input=node('input');
+  input.type='password';input.autocomplete='off';input.spellcheck=false;input.maxLength=64;
+  label.append(input);
+  const prepare=node('button',text('Kontrollér koden','Check the code'));
+  prepare.type='submit';
+  const create=node('button',text('Opret ny adgangsnøgle','Create new passkey'));
+  create.type='button';create.hidden=true;
+  const status=node('p');
+  status.setAttribute('role','status');
+  form.append(label,prepare,create,status);
+  root.replaceChildren(form);
+  root.hidden=false;
+  let stage='idle', client, options, expires=0, timer;
+  function clear() {
+    clearTimeout(timer);options=null;
+    try{client?.discard();}catch{}
+    client=null;input.value='';create.hidden=true;onBusy(false);
+  }
+  function finish(message) {
+    if(stage==='closed')return;
+    stage='finished';
+    clear();
+    input.disabled=true;prepare.disabled=true;
+    status.textContent=message;
+  }
+  function uncertain() {
+    finish(text('Kunne ikke bekræfte handlingen. Bed ejeren kontrollere status før et nyt forsøg.',
+      'The action could not be confirmed. Ask the owner to check its status before trying again.'));
+  }
+  form.addEventListener('submit', async event=>{
+    event.preventDefault();
+    if(stage!=='idle')return;
+    const token=input.value.trim();
+    input.value='';
+    if(!/^[a-f0-9]{64}$/.test(token)){status.textContent=text('Ugyldig kode.','Invalid code.');return;}
+    stage='redeeming';input.disabled=true;prepare.disabled=true;onBusy(true);
+    try {
+      const transport=await createReadyClient();
+      if(stage==='closed'){transport.discard();return;}
+      client=transport;
+      const started=performance.now();
+      const reply=await transport.send('auth.transfer.redeem',{invitation_token:token});
+      if(stage==='closed')return;
+      if(reply?.kind!=='registration'||!Number.isSafeInteger(reply.publicKey?.timeout)||reply.publicKey.timeout<=0){
+        uncertain();return;
+      }
+      expires=started+Math.min(60000,reply.publicKey.timeout);
+      if(performance.now()>=expires){uncertain();return;}
+      stage='ready';options=reply;create.hidden=false;
+      timer=setTimeout(uncertain,expires-performance.now());
+      status.textContent=text('Bekræft på din enhed for at oprette nøglen.','Confirm on your device to create the passkey.');
+      create.focus();
+    } catch {uncertain();}
+  });
+  create.addEventListener('click',async()=>{
+    if(stage!=='ready'||performance.now()>=expires)return;
+    const requested=options,transport=client;
+    stage='registering';options=null;create.hidden=true;
+    try {
+      const credential=await collectPasskey(requested);
+      if(stage!=='registering'||performance.now()>=expires)return;
+      const result=await transport.send('auth.transfer.register',{credential});
+      if(result?.status!=='credential_staged'){uncertain();return;}
+      finish(text('Adgangsnøglen er registreret. Afvent ejerens godkendelse, før du logger ind.',
+        'The passkey is registered. Wait for the owner’s approval before signing in.'));
+    } catch {uncertain();}
+  });
+  return ()=>{
+    stage='closed';clear();root.hidden=true;root.replaceChildren();
   };
 }

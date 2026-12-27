@@ -50,7 +50,10 @@ class InviteMailSettings:
             return {"mode":"legacy" if self._legacy is not None else "unconfigured"}
         mode = value["mode"]
         if mode == "paused":
-            return {"mode":mode,"can_resume":value["key"] is not None or self._legacy is not None}
+            result = {"mode":mode,"can_resume":value["key"] is not None or self._legacy is not None}
+            if value["key"] is None and self._legacy is not None:
+                result["can_adopt_legacy"] = True
+            return result
         return {"mode":mode}
 
     def state(self):
@@ -72,16 +75,26 @@ class InviteMailSettings:
     def resume(self):
         return self._write("resume")
 
-    def _write(self,action):
+    def configure(self,key):
+        """Install the administrator-provided key without returning or testing it."""
+        return self._write("configure",key=key)
+
+    def _write(self,action,*,key=None):
         _private_directory(self.path)
         with _slot_lock(self.path):
             prior = self._read()
             status = self._state(prior)
-            if action == "use_existing":
+            if action == "configure":
+                # Rotating a key must not implicitly resume a paused sender.
+                mode = "paused" if status["mode"] == "paused" else "reviewed"
+                BetaInviteMail(self.path,recipients=(),key=key,reviewed_address=True)
+            elif action == "use_existing":
                 # Provider credentials remain on the host. The Desktop UI
                 # only requests that the existing mail setup be adopted.
-                require(status["mode"] == "legacy")
-                mode,key = "reviewed",self._legacy._key
+                require(status["mode"] == "legacy" or status.get("can_adopt_legacy") is True)
+                # A pre-existing pause is a deliberate send prohibition.
+                # Persist the older key without briefly enabling legacy mail.
+                mode,key = ("paused" if status["mode"] == "paused" else "reviewed"),self._legacy._key
             elif action == "pause":
                 require(status["mode"] in ("legacy","reviewed"))
                 mode,key = "paused",prior["key"] if status["mode"] == "reviewed" else None

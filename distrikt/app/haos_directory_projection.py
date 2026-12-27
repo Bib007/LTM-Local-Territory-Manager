@@ -10,7 +10,7 @@ from portal.haos_pair_setup import DESKTOP
 
 from haos_normal_desktop_issue import _fictional_source, _paper_fence
 from haos_publisher_approvals import DesktopPublisherApprovals, PublisherAccess
-from portal_statistics import congregation_projection
+from portal_statistics import select_reviewed_congregation_projection
 
 _CPH = ZoneInfo("Europe/Copenhagen")
 
@@ -60,10 +60,18 @@ def _roster(store, approvals, issuer, stamp, revision):
                        "issued_date":when.isoformat(),"cycle_start":day(loan["cycle_start"]).isoformat()})
     for member in members.values():
         member["physical_loans"].sort(key=lambda row:row["card_id"])
-    return {"projection_version":"1.0.0","group_id":issuer.group_id,"group_revision":revision,
-            "as_of":date.isoformat(),"overdue_days":365,
-            "members":sorted(members.values(),key=lambda row:row["publisher_id"]),
-            "physical_cycles":sorted(cycles,key=lambda row:row["card_id"])}
+    value = {"projection_version":"1.0.0","group_id":issuer.group_id,"group_revision":revision,
+             "as_of":date.isoformat(),"overdue_days":365,
+             "members":sorted(members.values(),key=lambda row:row["publisher_id"]),
+             "physical_cycles":sorted(cycles,key=lambda row:row["card_id"])}
+    configured = store.require("settings","config").get("portal_group_overdue_months",{}).get(group,4)
+    require(type(configured) is int and 1 <= configured <= 24)
+    if configured != 4:
+        # The witnessed envelope binds the rule and cycles to the same group revision.
+        value.update(projection_version="1.1.0", overdue_policy={
+            "rule":"calendar_months", "months":configured, "group_revision":revision})
+        del value["overdue_days"]
+    return value
 
 
 def publish_normal_directory_views(store, approvals, receipts, *, kind, read_access, directory_revision,
@@ -103,8 +111,8 @@ def publish_normal_directory_views(store, approvals, receipts, *, kind, read_acc
             require(all(loan.get("card_id") in known_cards and loan.get("publisher_id") in known_people
                         for loan in store.all("loans"))
                     and all(row.get("card_id") in known_cards for row in store.all("completions")))
-            return congregation_projection(store,statistics_revision=revision,
-                as_of=stamp.astimezone(_CPH).date(),projection_version="1.0.0")
+            return select_reviewed_congregation_projection(store,statistics_revision=revision,
+                as_of=stamp.astimezone(_CPH).date(),verify_disclosure=verify_disclosure)
 
         return receipts.publish_projection(kind,read_current_issuer=read_current_issuer,
                                            project=project,verify_disclosure=verify_disclosure)

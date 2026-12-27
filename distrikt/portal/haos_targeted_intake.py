@@ -18,15 +18,23 @@ from .targeted_card_delivery import verified_reservation_recipient
 class _CongregationIntake(SyntheticInbox):
     """Shared D21 transaction only; never mount fixture, browser or offline modes."""
     def __init__(self, *, registry, binding, credential_id, slot, tls, witness_key,
-                 marker, trusted_recipient):
+                 marker, trusted_recipient, active_writer=None):
         from .haos_deployment import isolated_owned_login_image
         from .haos_pair_setup import PORTAL
         from .storage import DB_NAME
         from scripts.ltm2_fictional_pair_marker import PairMarker
 
         self.path = PORTAL / "card-journal" / DB_NAME
+        if active_writer is None:
+            require(read_card_slot(self.path.parent, role="portal", binding=binding) == slot)
+        else:
+            from .haos_offer_active_writer import _ActiveWriterGrant
+            from .haos_shared_card_intake import SharedCardIntake
+
+            require(type(self) is SharedCardIntake and self._fixture_followup and self._allow_browser_return
+                    and type(active_writer) is _ActiveWriterGrant)
+            active_writer.verify_constructor(slot=slot,binding=binding,marker=marker)
         require(not isolated_owned_login_image() and registry.path == self.path
-                and read_card_slot(self.path.parent, role="portal", binding=binding) == slot
                 and type(marker) is PairMarker and marker._writer_role == "portal"
                 and type(marker._send) is BetaDataVersion and marker._send.channel == "cards"
                 and type(witness_key) is bytes and len(witness_key) == 32
@@ -36,15 +44,23 @@ class _CongregationIntake(SyntheticInbox):
         self._normal_card_action = ContextVar("ltm_normal_card_action", default=None)
         self._first_account = ContextVar("ltm_first_card_account", default=None)
         self._return_check = ContextVar("ltm_normal_return_check", default=None)
+        self._closing_ack = ContextVar("ltm_addressed_return_closing_ack", default=None)
+        self._return_release = ContextVar("ltm_addressed_return_release", default=None)
         self._normal_congregation_view = ContextVar("ltm_normal_congregation_view", default=None)
+        self._reviewed_card_action = ContextVar("ltm_reviewed_card_action", default=None)
         self._initialize(registry, binding, credential_id, slot["desktop_stream"], slot["portal_stream"],
                          tls=tls, witness_key=witness_key, synthetic_ib_enabled=False,
                          fixture_marker=marker.participant("portal"), trusted_recipient=trusted_recipient)
 
     def receive(self, raw, *, endpoint, connection, source):
-        require(endpoint == "/v1/sync/exchange" and
-                (self._incoming_offer.get() is not None or self._return_check.get() is not None
-                 or self._first_account.get() is not None))
+        if endpoint == "/v1/sync/ack":
+            closing = self._closing_ack.get()
+            require(closing is not None and closing[0] is source and closing[1] is connection
+                    and self._return_check.get() is not None)
+        else:
+            require(endpoint == "/v1/sync/exchange" and
+                    (self._incoming_offer.get() is not None or self._return_check.get() is not None
+                     or self._first_account.get() is not None or self._transfer_disabled_snapshot.get() is not None))
         return super().receive(raw, endpoint=endpoint, connection=connection, source=source)
 
     def _proof(self, source, window):
@@ -58,6 +74,28 @@ class _CongregationIntake(SyntheticInbox):
 
     def _check_incoming_context(self, db, message, source):
         super()._check_incoming_context(db,message,source)
+        closing = self._closing_ack.get()
+        if closing is not None:
+            closing_source,_,ack,target = closing
+            require(source is closing_source and message["endpoint"]=="/v1/sync/ack"
+                    and message["body"]=={"ack":ack})
+            row = db.execute("""SELECT state,handover_id FROM c64_reservations
+                WHERE card_id=? AND generation=?""",(target.card_id,target.generation)).fetchone()
+            require(row is not None and row[1]==target.handover_id)
+            if row[0]=="digital_return_pending":
+                require(db.execute("""SELECT card_id,generation FROM c64_reservations
+                    WHERE state='digital_return_pending'""").fetchall()==[(target.card_id,target.generation)])
+            else:
+                require(row[0]=="ownership_unresolved" and self._accepted_acks(db).get(ack["contiguous_sequence"])==ack)
+        release = self._return_release.get()
+        if release is not None:
+            release_source,expected,target,proof_id = release
+            require(source is release_source and message["endpoint"]=="/v1/sync/exchange"
+                    and message["body"]==expected)
+            row=db.execute("""SELECT proof_event_id,proof_kind,release_event_id FROM c64_closures
+                WHERE card_id=? AND generation=?""",(target.card_id,target.generation)).fetchone()
+            event=expected["batch"]["events"][0]
+            require(row in ((proof_id,"surrender",None),(proof_id,"surrender",event["event_id"])))
         account = self._first_account.get()
         if account is not None:
             batch = account[0]
@@ -66,6 +104,10 @@ class _CongregationIntake(SyntheticInbox):
                          "receive_after":{"stream_id":self.portal_stream,"sequence":0}}
                     and db.execute("SELECT watermark FROM d21_state WHERE singleton=1").fetchone()
                         in ((start-1,),(start,)))
+            if db.execute("SELECT watermark FROM d21_state WHERE singleton=1").fetchone() == (start-1,):
+                from .storage import require_open_d21_recipient
+                event, = batch["events"]
+                require_open_d21_recipient(db,event["payload"]["account_id"],self.binding.epoch_id)
             if start == 5:
                 source.check_portal_history(db,self)
 
@@ -117,12 +159,24 @@ class _CongregationIntake(SyntheticInbox):
         from .haos_card_source import ReviewedCardSource
 
         if (type(source) is ReviewedCardSource and hasattr(source, "_reviewed_live_access")
-                and operation in ("available", "mine", "detail", "s12", "claim", "return")
+                and operation in ("available", "mine", "detail", "s12", "claim", "return", "retain")
                 and self._normal_card_action.get() == operation):
             return source.current_account_freshness
         return super()._domain_account_freshness(db, source, operation)
 
-    def returned_card_poll(self, request, *, connection, source, scope, recheck):
+    def _normal_card_poll_cursor(self, body):
+        from .card_delivery import NORMAL_CARD_HISTORY_LIMIT
+
+        require(type(body) is dict and body.keys() == {"receive_after","max_events"})
+        cursor = body["receive_after"]
+        require(type(cursor) is dict and cursor.keys() == {"stream_id","sequence"}
+                and cursor["stream_id"] == self.portal_stream and type(cursor["sequence"]) is int
+                and cursor["sequence"] == 0
+                and type(body["max_events"]) is int
+                and 2 <= body["max_events"] <= NORMAL_CARD_HISTORY_LIMIT)
+        return cursor["sequence"]
+
+    def returned_card_poll(self, request, *, connection, source, scope, recheck, surrender_only=False):
         from scripts.ltm2_fictional_a05_exchange import _verify_terminal_return
 
         require(self._return_check.get() is None and self._incoming_offer.get() is None
@@ -130,15 +184,32 @@ class _CongregationIntake(SyntheticInbox):
         message = json.loads(request)
         require(type(message) is dict and _pack(message) == request)
         body = message.get("body")
-        require(type(body) is dict and body.keys() == {"receive_after","max_events"}
-                and body["receive_after"] == {"stream_id":self.portal_stream,"sequence":0}
-                and type(body["max_events"]) is int and 2 <= body["max_events"] <= 3)
+        require(type(body) is dict and body.keys() == {"receive_after","max_events"})
+        require(type(surrender_only) is bool)
+        if surrender_only:
+            from .card_delivery import NORMAL_CARD_HISTORY_LIMIT
+            cursor = body["receive_after"]
+            require(type(cursor) is dict and cursor.keys()=={"stream_id","sequence"}
+                    and cursor["stream_id"]==self.portal_stream and type(cursor["sequence"]) is int
+                    and 2<=cursor["sequence"]<NORMAL_CARD_HISTORY_LIMIT
+                    and type(body["max_events"]) is int and body["max_events"]==1)
+            after = cursor["sequence"]
+        else:
+            after = self._normal_card_poll_cursor(body)
         token = self._return_check.set(recheck)
         try:
             recheck()
-            events = _verify_terminal_return(self, source, owned_scope=scope)
+            history = _verify_terminal_return(self,source,owned_scope=scope,normal_review_history=True,
+                                              include_verified_surrender=surrender_only)
+            if surrender_only:
+                require(len(history)==after+1 and history[-1]["event_type"]=="reservation.surrender")
+            require(after <= len(history) and len(history)-after <= body["max_events"])
+            events = history[after:]
             response = self.receive(request, endpoint="/v1/sync/exchange", connection=connection, source=source)
-            require(json.loads(response).get("result", {}).get("batch", {}).get("events") == events)
+            result = json.loads(response).get("result",{})
+            batch = result.get("batch")
+            require(result.get("more_available") is False
+                    and (batch.get("events") if batch else []) == events)
             recheck()
             receipt = self.committed_poll_receipt(request, response, connection=connection)
             recheck()
@@ -146,13 +217,93 @@ class _CongregationIntake(SyntheticInbox):
         finally:
             self._return_check.reset(token)
 
+    def acknowledge_addressed_return(self, request, *, connection, source, scope, target, closing_wire,
+                                     challenge, marker, recheck):
+        """Apply one witnessed return ACK; this only creates a Portal surrender."""
+        from .haos_card_source import ReviewedCardSource
+        from .haos_return_closure import verify_addressed_return_receipt
+        from scripts.ltm2_fictional_a05_exchange import _verify_terminal_return
+        from scripts.ltm2_fictional_pair_marker import PairMarker, _pointer
+
+        require(type(source) is ReviewedCardSource and type(marker) is PairMarker and connection is not None
+                and source._registry is self.registry and source.binding==self.binding
+                and source.credential_id==self.credential_id and self._return_check.get() is None
+                and self._closing_ack.get() is None and self._incoming_offer.get() is None)
+        account_recheck = getattr(source,"_reviewed_live_access",None)
+        require(callable(account_recheck))
+        account_recheck(source.snapshot["events"][0]["payload"])
+        target.match_current_scope(scope,card_pair=self.binding,witnessed_card_revision=target.authorization_revision)
+        desktop = _pointer("desktop",source.snapshot["state"])
+        require(marker._pair["desktop"]==desktop)
+        recheck()
+        history = _verify_terminal_return(self,source,owned_scope=scope,normal_review_history=True,
+                                          include_verified_surrender=True)
+        returned = history[-2] if history[-1]["event_type"]=="reservation.surrender" else history[-1]
+        ack = verify_addressed_return_receipt(closing_wire,key=self._witness_key,target=target,desktop=desktop,
+                                               challenge=challenge,returned=returned)
+        source._bind_closing_receipt(ack=ack,recheck=recheck)
+        check = self._return_check.set(recheck)
+        closing = self._closing_ack.set((source,connection,ack,target))
+        try:
+            response = self.receive(request,endpoint="/v1/sync/ack",connection=connection,source=source)
+            result = json.loads(response)
+            require(result.get("status")=="committed" and result.get("result",{}).get("accepted_ack")==ack)
+            recheck()
+            return response
+        finally:
+            self._closing_ack.reset(closing)
+            self._return_check.reset(check)
+
+    def commit_addressed_release(self, request, *, connection, source, scope, target, closing_wire,
+                                  challenge, marker, recheck):
+        """Apply one verified Desktop release; never accept an unscoped batch."""
+        from .haos_card_source import ReviewedCardSource
+        from .haos_return_closure import verify_addressed_return_receipt
+        from scripts.ltm2_fictional_a05_exchange import _verify_terminal_return
+        from scripts.ltm2_fictional_pair_marker import PairMarker, _pointer
+
+        require(type(source) is ReviewedCardSource and type(marker) is PairMarker and connection is not None
+                and source._registry is self.registry and source.binding==self.binding
+                and source.credential_id==self.credential_id and self._return_check.get() is None
+                and self._return_release.get() is None and self._incoming_offer.get() is None)
+        account_recheck=getattr(source,"_reviewed_live_access",None)
+        require(callable(account_recheck))
+        account_recheck(source.snapshot["events"][0]["payload"])
+        desktop=_pointer("desktop",source.snapshot["state"])
+        require(marker._pair["desktop"]==desktop)
+        recheck()
+        history=_verify_terminal_return(self,source,owned_scope=scope,normal_review_history=True,
+                                       include_verified_surrender=True,release_source=True)
+        surrender=history[-1]
+        ack=verify_addressed_return_receipt(closing_wire,key=self._witness_key,target=target,desktop=desktop,
+                                             challenge=challenge,returned=surrender,stage="surrender")
+        event=source.snapshot["events"][-1]
+        data=event["payload"]
+        require(event["event_type"]=="reservation.release" and event["stream_sequence"]==5
+                and (data["proof_event_id"],data["closing_stream_id"],data["closing_watermark"],data["closing_commit_id"])
+                    ==(surrender["event_id"],ack["stream_id"],ack["contiguous_sequence"],ack["commit_id"]))
+        batch={k:event[k] for k in ("installation_id","peer_id","security_epoch_id","contract_version","stream_id")}
+        batch.update(from_sequence=5,to_sequence=5,events=[event])
+        body=dict(batch=batch,receive_after={"stream_id":self.portal_stream,"sequence":0},max_events=1)
+        source._bind_closing_receipt(ack=ack,recheck=recheck)
+        return_token=self._return_check.set(recheck)
+        release_token=self._return_release.set((source,body,target,surrender["event_id"]))
+        try:
+            response=self.receive(request,endpoint="/v1/sync/exchange",connection=connection,source=source)
+            receipt=self._committed_receipt(request,response,connection=connection)
+            recheck()
+            return response,receipt
+        finally:
+            self._return_release.reset(release_token)
+            self._return_check.reset(return_token)
+
     def publisher_card_action(self, operation, *, connection, source, session, evidence, recheck):
-        require(operation in ("available", "mine", "claim", "detail", "s12", "return") and callable(recheck)
+        require(operation in ("available", "mine", "claim", "detail", "s12", "return", "retain") and callable(recheck)
                 and self._normal_card_action.get() is None and connection is not None)
         token = self._normal_card_action.set(operation)
         try:
             recheck()
-            write = operation in ("claim", "return")
+            write = operation in ("claim", "return", "retain")
             from .assignment_inbox import _GuardedDomainAction
 
             # Preserve the identical C17 transaction, but add the original
@@ -317,8 +468,8 @@ def use_addressed_card(offer, *, registry, binding, credential_id, tls, connecti
 
 def poll_addressed_card_return(request, offer, *, registry, binding, credential_id, tls, connection,
                                witness_key, source, desktop_state, delivered_account, read_live_scope,
-                               witnessed_card_revision, deadline):
-    """Export the exact witnessed claim and return; never release paper ownership."""
+                               witnessed_card_revision, deadline, _closing=None, _surrender_only=False, _release=None):
+    """Read exact return history; accept a closing ACK only through its private paired adapter."""
     from .haos_card_source import ReviewedCardSource
     from .haos_peer_transport import VerifiedDesktopScope
 
@@ -329,7 +480,8 @@ def poll_addressed_card_return(request, offer, *, registry, binding, credential_
             and source.binding == binding and source.credential_id == credential_id
             and desktop_state == source.snapshot["state"]
             and desktop_state["targeted_tail_sha256"] == sha256(encode_recipient_binding(target)).hexdigest()
-            and len(source.snapshot["events"]) == 4 and batch["events"] == source.snapshot["events"][1:]
+            and len(source.snapshot["events"]) == (5 if _release is not None else 4)
+            and batch["events"] == source.snapshot["events"][1:4]
             and (batch["from_sequence"], batch["to_sequence"]) == (2, 4))
     target.match_current_scope(scope, card_pair=binding, witnessed_card_revision=witnessed_card_revision)
     recipient = verified_reservation_recipient(target, grant=batch["events"][-1]["payload"],
@@ -360,7 +512,20 @@ def poll_addressed_card_return(request, offer, *, registry, binding, credential_
             require(inbox.verify_committed_account_scope(_pack(source.snapshot["events"][0]),
                 stream_id=slot["desktop_stream"], watermark=4, delivery_commit=delivered_account,
                 connection=connection))
-        return inbox.returned_card_poll(request, connection=connection, source=source, scope=scope, recheck=recheck)
+        require(type(_surrender_only) is bool and (not _surrender_only or (_closing is None and _release is None)))
+        if _release is not None:
+            require(_closing is None and type(_release) is tuple and len(_release)==2
+                    and type(source) is ReviewedCardSource)
+            wire,challenge = _release
+            return inbox.commit_addressed_release(request,connection=connection,source=source,scope=scope,
+                target=target,closing_wire=wire,challenge=challenge,marker=marker,recheck=recheck)
+        if _closing is not None:
+            require(type(_closing) is tuple and len(_closing)==2 and type(source) is ReviewedCardSource)
+            wire,challenge = _closing
+            return inbox.acknowledge_addressed_return(request,connection=connection,source=source,scope=scope,
+                target=target,closing_wire=wire,challenge=challenge,marker=marker,recheck=recheck)
+        return inbox.returned_card_poll(request,connection=connection,source=source,scope=scope,recheck=recheck,
+                                        surrender_only=_surrender_only)
 
 
 def receive_reviewed_card(request, offer, snapshot, *, registry, binding, credential_id, tls,

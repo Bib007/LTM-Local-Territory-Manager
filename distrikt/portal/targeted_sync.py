@@ -58,6 +58,9 @@ class TargetedInboxMixin:
                 (binding.card_id,binding.generation)).fetchone()
             require(stored == (wanted.account_id,wanted.publisher_id,wanted.group_id,
                                wanted.authorization_revision))
+        else:
+            from .storage import require_open_d21_recipient
+            require_open_d21_recipient(db,wanted.account_id,binding.epoch_id)
 
     def _match_source(self, source, binding):
         found = self._trusted_recipient(source,binding.card_id,binding.generation,binding.handover_id,

@@ -38,10 +38,11 @@ class InvitationHandoff:
         raw = json.dumps({"link": link, "code": invite.code, "expires_at": invite.expires_at},
                          separators=(",", ":"), ensure_ascii=True).encode("ascii")
         path = self.folder / (account + ".json")
-        require(type(invite.reissued) is bool)
+        require(type(invite.reissued) is bool and type(invite.reset) is bool
+                and (not invite.reset or invite.reissued))
         with _slot_lock(self.folder):
-            # A duplicate never overwrites a live handoff. A verified reissue
-            # may atomically replace an expired one without a restart.
+            # An ordinary reissue only replaces an expired copy. The reset
+            # receiver already revoked its older code in the guarded commit.
             require(self.clock() < invite.expires_at)
             with NamedTemporaryFile(dir=self.folder, prefix=".invite-", delete=False) as staging:
                 staged_path = Path(staging.name)
@@ -55,7 +56,7 @@ class InvitationHandoff:
                         if not invite.reissued:
                             raise
                         expires = self._read(path)["expires_at"]
-                        require(expires <= self.clock() < invite.expires_at)
+                        require((invite.reset or expires <= self.clock()) and self.clock() < invite.expires_at)
                         os.replace(staged_path, path)
                 finally:
                     staged_path.unlink(missing_ok=True)
@@ -123,11 +124,13 @@ def _app_handoff():
 
 
 @contextmanager
-def open_congregation_login():
+def open_congregation_login(*,_reviewed_transfer_sink=None,_transfer_mail_handoff=False):
     """Supply normal paired startup and the private post-commit handoff."""
     from .haos_account_runtime import open_existing_haos_beta_login
     from .haos_browser_login import publisher_start_link
 
+    require(type(_transfer_mail_handoff) is bool
+            and (_reviewed_transfer_sink is None or (not _transfer_mail_handoff and callable(_reviewed_transfer_sink))))
     handoff = _app_handoff()
     handoff.pending()  # Fail on unsafe files, remove expired copies after restart.
     runtime = None
@@ -136,9 +139,19 @@ def open_congregation_login():
         require(runtime is not None)
         handoff.put(invite, publisher_start_link(runtime, invite))
 
-    with open_existing_haos_beta_login(_normal_sink=publish) as runtime:
+    transfer_options = {}
+    if _transfer_mail_handoff:
+        transfer_options.update(_reviewed_transfer_browser=True,_transfer_mail_handoff=True)
+    elif _reviewed_transfer_sink is not None:
+        transfer_options.update(_reviewed_transfer_browser=True,_transfer_handoff_sink=_reviewed_transfer_sink)
+    with open_existing_haos_beta_login(_normal_sink=publish,**transfer_options) as runtime:
         runtime._invitation_handoff = handoff.read_for_new_enrollment
         yield runtime
+
+
+def open_paired_group_mail_login():
+    """Only the normal paired launcher opts in to the stock peer handoff."""
+    return open_congregation_login(_transfer_mail_handoff=True)
 
 
 def main():

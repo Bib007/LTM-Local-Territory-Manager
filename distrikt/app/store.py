@@ -157,7 +157,7 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
         """Explicit test-only opening of an existing guarded fixture."""
         self._open_sealed_d20(contracts, marker)
 
-    def _open_sealed_d20(self, contracts, marker):
+    def _open_sealed_d20(self, contracts, marker, *, isolated_v3_receipt=None, isolated_v3_progress=None):
         """Common sealed journal opener; callers admit their own fixed slot."""
         from desktop_outbox import DesktopOutbox, acquire_instance, read_guard, require
         self.lock = threading.RLock()
@@ -183,7 +183,8 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                 self.db.execute('PRAGMA '+alias+'.secure_delete=ON')
             self.db.execute("SELECT json_extract('{}', '$.id')").fetchone()
             self._sqlite_json = True
-            self._desktop_outbox = DesktopOutbox(self, contracts, fixture_marker=marker)
+            self._desktop_outbox = DesktopOutbox(self, contracts, fixture_marker=marker, isolated_v3_receipt=isolated_v3_receipt,
+                                                 isolated_v3_progress=isolated_v3_progress)
             current = self._desktop_outbox.verify()
             if marker is not None:
                 require(marker("verify", None, dict(current)) is True)
@@ -1246,6 +1247,22 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                 c['overdue_message_template'] = template
             from overdue_templates import validate_overdue_templates
             c.update(validate_overdue_templates(data))
+            if 'portal_group_overdue' in data:
+                setting = data['portal_group_overdue']
+                if type(setting) is not dict or set(setting) != {'group', 'months'}:
+                    raise ValueError('Vælg en tjenestegruppe og en grænse for gamle kort.')
+                group, months = setting['group'], setting['months']
+                if (type(group) is not str or not group or len(group) > 160
+                        or not group.isprintable()
+                        or group not in {person.get('group') for person in self.all('publishers')}
+                        or type(months) is not int or not 1 <= months <= 24):
+                    raise ValueError('Vælg en eksisterende tjenestegruppe og 1–24 kalendermåneder.')
+                cutoffs = dict(c.get('portal_group_overdue_months', {}))
+                if months == 4:
+                    cutoffs.pop(group, None)
+                else:
+                    cutoffs[group] = months
+                c['portal_group_overdue_months'] = cutoffs
             if minimum!=self.require('settings','config')['folder_minimum'] or data.get('folder_minimum_confirmed') is True:
                 c['folder_minimum_configured']=True
             self.put('settings', c)

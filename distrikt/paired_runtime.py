@@ -21,6 +21,28 @@ FRESH_PROFILE = "ltm-2.0-beta-fictional"
 FRESH_STAGE = "fresh-fictional-profile"
 PAIRED_EXISTING_STAGE = "paired-existing-fictional-profile"
 FRESH_MARK = {"profile": FRESH_PROFILE, "schema": 1}
+NORMAL_EMPTY_MARK = {"profile": FRESH_PROFILE, "schema": 1, "origin": "empty-normal-beta"}
+
+
+def normal_empty_profile(volume):
+    """Select a genuinely empty Beta volume, never an unproved migration."""
+    if not stat.S_ISDIR(volume.lstat().st_mode):
+        raise ValueError("The private volume must be a real directory")
+    entries = {entry.name for entry in volume.iterdir()}
+    if entries <= {"options.json"}:
+        return True
+    # Paths and marker are checked again as the fixed runtime owner before
+    # any access to the profile; old layouts must take their existing path.
+    return (FRESH_PROFILE in entries
+            and entries <= {"options.json", FRESH_PROFILE, "ltm-deployment"})
+
+
+def normal_empty_password(options):
+    password = options.get("password")
+    if type(password) is not str or not 12 <= len(password) <= 1024:
+        raise ValueError("Set the Desktop Beta password in HAOS (12 characters or more)")
+    return password
+
 UID = GID = 10002
 
 
@@ -160,28 +182,34 @@ def serve_desktop_scope_queries(answer,ready,lock,*,interval=1,after_answer=None
 
     def work(card_worker):
         pending = None
+        newer_verified_answer = False
         while not stop.wait(interval):
             held = False
+            eligible = False
             try:
-                if not ready() or not lock.acquire(blocking=False):
-                    continue
-                held = True
-                # The paired Portal claims a single live request or declines.
-                # Never persist an answer, and never retry a prior request.
-                result = answer()
-                lock.release()
-                held = False
-                if card_worker is not None and result == "verified" and (pending is None or pending.done()):
-                    # The card exchange can need another live V1 answer
-                    # before releasing its receipt. No card read may delay
-                    # the only account worker, even when it fails to bind.
-                    pending = card_worker.submit(follow)
+                eligible = ready()
+                if eligible and lock.acquire(blocking=False):
+                    held = True
+                    # The paired Portal claims a single live request or declines.
+                    # Never persist an answer, and never retry a prior request.
+                    result = answer()
+                    lock.release()
+                    held = False
+                    if result == "verified":
+                        newer_verified_answer = True
             except (OSError,ValueError,RuntimeError):
                 if stop.wait(interval):
                     return
             finally:
                 if held:
                     lock.release()
+            if (card_worker is not None and newer_verified_answer and not stop.is_set()
+                    and eligible and (pending is None or pending.done())):
+                # Coalesce a newer verified answer while the previous card
+                # worker finishes. The new task reads fresh evidence, never
+                # replays the prior account lookup or a browser mutation.
+                newer_verified_answer = False
+                pending = card_worker.submit(follow)
 
     with ExitStack() as tasks:
         card_worker = (tasks.enter_context(ThreadPoolExecutor(max_workers=1,thread_name_prefix="ltm-card-read"))
@@ -195,8 +223,14 @@ def serve_desktop_scope_queries(answer,ready,lock,*,interval=1,after_answer=None
             thread.join(timeout=8)
 
 
+def background_portal_contact_allowed(store):
+    """An explicit pause survives restart; do not rewrite older HA setups."""
+    with store.lock:
+        return (store.get("settings", "config") or {}).get("portal_opt_in") is not False
+
+
 @contextmanager
-def start_peer_contact(probe, lock, *, delays=(0, 1, 2, 4, 8), confirmed=None):
+def start_peer_contact(probe, lock, *, delays=(0, 1, 2, 4, 8), confirmed=None, allowed=lambda: True):
     """Allow a provisioned Desktop to find a Portal that boots later.
 
     The explicit authenticated HELLO remains a contact observation only.
@@ -212,6 +246,8 @@ def start_peer_contact(probe, lock, *, delays=(0, 1, 2, 4, 8), confirmed=None):
             if not lock.acquire(blocking=False):
                 continue
             try:
+                if not allowed():
+                    continue
                 observation = probe()
             except OSError:
                 continue
@@ -369,12 +405,13 @@ def _prepare_paired_existing_boot(volume):
 
 
 @contextmanager
-def _fresh_workspace(volume, store_factory, lock_factory, *, paired=False):
+def _fresh_workspace(volume, store_factory, lock_factory, *, paired=False, normal_empty=False):
     """An explicit 2.0 fictional profile, independent of the legacy app state."""
     base = volume / FRESH_PROFILE
     inspect(base, folder=True)
     workspace = base / "workspace"
     profile = base / "profile.json"
+    marker = NORMAL_EMPTY_MARK if normal_empty else FRESH_MARK
     with ExitStack() as lifetime:
         lock_path = base / "startup.lock"
         if os.path.lexists(lock_path):
@@ -393,7 +430,7 @@ def _fresh_workspace(volume, store_factory, lock_factory, *, paired=False):
         else:
             inspect(workspace, folder=True)
             inspect(profile)
-            if json.loads(profile.read_text()) != FRESH_MARK:
+            if json.loads(profile.read_text()) != marker:
                 raise ValueError("Unknown fictional profile format")
             for folder, directories, files in os.walk(workspace, followlinks=False):
                 for name in directories:
@@ -405,19 +442,22 @@ def _fresh_workspace(volume, store_factory, lock_factory, *, paired=False):
         if new:
             from access import write_private
             store.mutate("settings.save", {"external_data_enabled": False})
-            for number in range(1, 4):
-                store.mutate("card.save", {"number": f"TEST-{number}", "name": f"Fiktivt distrikt {number}",
-                                           "kind": "By", "temporary": True})
-            store.mutate("publisher.save", {"name": "Fiktiv forkynder", "group": "Fiktiv gruppe"})
-            write_private(profile, FRESH_MARK)
+            if not normal_empty:
+                for number in range(1, 4):
+                    store.mutate("card.save", {"number": f"TEST-{number}", "name": f"Fiktivt distrikt {number}",
+                                               "kind": "By", "temporary": True})
+                store.mutate("publisher.save", {"name": "Fiktiv forkynder", "group": "Fiktiv gruppe"})
+            write_private(profile, marker)
         yield store
 
 
 def launch(volume, *, port=8788, options=None, normal_private_beta=False, operator_root=None,
-           expected_normal_version=None):
+           expected_normal_version=None, normal_empty=False):
     _paired_import_root()
-    fresh_profile = (STAGE / FRESH_STAGE).is_file()
-    same_profile = normal_private_beta or (STAGE / PAIRED_EXISTING_STAGE).is_file()
+    if normal_empty and (not normal_private_beta or operator_root is not None):
+        raise ValueError("Empty profile is only available to the normal fresh Beta")
+    fresh_profile = normal_empty or (STAGE / FRESH_STAGE).is_file()
+    same_profile = (normal_private_beta and not normal_empty) or (STAGE / PAIRED_EXISTING_STAGE).is_file()
     if normal_private_beta and any((STAGE / name).exists() for name in
             (FRESH_STAGE, PAIRED_EXISTING_STAGE, "ci-owned-login", "ci-local-peer",
              "ci-restart.json", "supervisor-loopback-only")):
@@ -453,7 +493,7 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
         inspect(root / "app.lock")
     with ExitStack() as lifetime:
         capsule = volume / "ltm-desktop-peer-fictional-beta1"
-        paired = fresh_profile and os.path.lexists(capsule / "haos-sync.json")
+        paired = fresh_profile and not normal_empty and os.path.lexists(capsule / "haos-sync.json")
         congregation_transport = ((fresh_profile or same_profile) and options.get("congregation_peer_transport") is True
                                   and not is_ci_restart)
         if congregation_transport and paired:
@@ -466,7 +506,8 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
             if paired:
                 from scripts.ltm2_haos_desktop_sync import open_paired_workspace
                 store_factory = open_paired_workspace
-            store = lifetime.enter_context(_fresh_workspace(volume, store_factory, acquire_lock, paired=paired))
+            store = lifetime.enter_context(_fresh_workspace(
+                volume, store_factory, acquire_lock, paired=paired, normal_empty=normal_empty))
         else:
             credential = None
             if same_profile:
@@ -508,19 +549,57 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
                 raise ValueError("Use the existing private password-only fictional HAOS workspace")
             lifetime.enter_context(sync.browser_lease_worker())
         elif congregation_transport:
-            from portal.haos_pair_setup import pair_from_options
+            from portal.haos_pair_setup import (desktop_startup_pairing_input, desktop_startup_pairing_options,
+                                               pair_from_options, retire_desktop_witness)
             try:
-                pairing = pair_from_options("desktop", options)
+                reviewed_options, reviewed_portal = (
+                    desktop_startup_pairing_input(options, store.require("settings", "config"))
+                    if normal_private_beta else (options,None)
+                )
+                pairing = pair_from_options("desktop",reviewed_options,reviewed_portal_witness=reviewed_portal)
             except (ValueError, OSError, TypeError, RuntimeError):
                 print("Parring ikke bekræftet. Kontrollér fingeraftryk, versionsadresse og Portalens status. "
                       "Bevar eksisterende opsætning.", flush=True)
                 pairing = "failed"
+            if normal_private_beta and pairing in ("paired", "existing"):
+                try:
+                    retire_desktop_witness(options)
+                except (ValueError, OSError):
+                    print("Den private kladde til første parring kunne ikke ryddes. "
+                          "Den gemte parring blev ikke ændret.", flush=True)
             if pairing == "paired":
                 print("Desktop har gemt parringen. Forbindelsen kontrolleres nu.", flush=True)
         if congregation_transport:
             from haos_peer_registry import desktop_pairing_status
 
             server.haos_pairing_state = desktop_pairing_status(pairing)
+            if normal_private_beta and pairing in ("setup", "failed"):
+                from portal.haos_pair_setup import (can_stage_desktop_pairing, can_stage_desktop_witness,
+                    desktop_setup_fingerprint, desktop_witness_ready, discard_desktop_witness,
+                    save_desktop_first_peer_review, stage_desktop_witness)
+                witness_from_ui = can_stage_desktop_witness(options)
+                if pairing == "setup" or can_stage_desktop_pairing(options) or witness_from_ui:
+                    server.haos_pairing_fingerprint = desktop_setup_fingerprint
+                if witness_from_ui:
+                    def update_first_pairing_witness(action, data):
+                        with store.lock:
+                            if store.require("settings", "config").get("portal_opt_in") is not True:
+                                raise PermissionError()
+                            if action == "stage_witness":
+                                return stage_desktop_witness(options, data)
+                            if action == "discard_witness":
+                                return discard_desktop_witness(options, data)
+                            raise PermissionError()
+                    server.haos_first_pairing_witness = update_first_pairing_witness
+                    server.haos_first_pairing_witness_ready = lambda: desktop_witness_ready(options)
+                if can_stage_desktop_pairing(options) or witness_from_ui:
+                    # Only the authenticated, explicitly reviewed local settings
+                    # write is exposed. Startup still owns all pairing work.
+                    def save_first_peer_review(data):
+                        return save_desktop_first_peer_review(store,options,data)
+                    server.haos_stage_first_pairing = save_first_peer_review
+                    server.haos_first_pairing_reviewed = lambda: bool(desktop_startup_pairing_options(
+                        options,store.require("settings", "config")).get("peer_fingerprint"))
         scope_work = None
         if congregation_transport and pairing in ("existing", "paired"):
             from portal.haos_peer_transport import (answer_portal_access_once,confirm_startup_connection,
@@ -535,6 +614,8 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
                 mail_root = deployment_root / "invite-mail"
                 server.haos_beta_invitation_settings = InviteMailSettings(
                     mail_root,legacy_mailer=BetaInviteMail.from_options(mail_root,options))
+                from haos_origin_admin import bind_origin_admin
+                bind_origin_admin(server)
             bind_haos_publisher_selection(server, deployment_root)
             from portal.haos_deployment import isolated_owned_login_image
             if isolated_owned_login_image():
@@ -542,7 +623,28 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
                 bind_owned_card_scope_export(server,deployment_root)
             else:
                 from haos_normal_desktop_issue import bind_fictional_card_issue
-                bind_fictional_card_issue(server,deployment_root)
+                from portal.haos_offer_publish_config import catalog_followup_requested
+
+                followup = catalog_followup_requested(options,paired_fictional=(
+                    normal_private_beta and same_profile and getattr(store,"_haos_approved_existing_profile",False) is True))
+                if (followup and os.environ.get("LTM_CATALOG_SUPERVISOR_REHEARSAL")=="1"
+                        and os.environ.get("LTM_CATALOG_V3_SUPERVISOR_REHEARSAL")=="1"):
+                    from haos_normal_catalog_issue import DesktopV3ReceiptHandoff
+
+                    server.haos_v3_read_handoff = DesktopV3ReceiptHandoff(deployment_root)
+                bind_fictional_card_issue(server,deployment_root,catalog_followup_opt_in=followup)
+                if followup and callable(getattr(server,"haos_card_offer_issue",None)):
+                    from haos_normal_catalog_issue import DesktopReviewedCatalogIssueWorker
+
+                    # Eligibility only. No paper action or preview permit until
+                    # both role-owned review receipts match on the live pair.
+                    server.haos_reviewed_catalog_issue_worker = DesktopReviewedCatalogIssueWorker(
+                        server,deployment_root)
+                prepare_catalog = getattr(server,"haos_catalog_prepare",None)
+                if followup and callable(prepare_catalog):
+                    from threading import Thread
+
+                    Thread(target=prepare_catalog,name="haos-catalog-first-floor",daemon=True).start()
                 if normal_private_beta:
                     from haos_directory_projection import bind_normal_directory_publication
                     bind_normal_directory_publication(server,deployment_root)
@@ -564,15 +666,52 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
                 from distrikt.app.haos_shared_card_return import fetch_shared_group_return
 
                 def follow_card_read():
+                    if not ready_for_scope():
+                        return
+                    handoff = getattr(server,"haos_v3_read_handoff",None)
+                    receipt = handoff.current() if handoff is not None else None
+                    if receipt is not None:
+                        from haos_reviewed_browser_peer import serve_disposable_v3_member_work
+
+                        outcome = serve_disposable_v3_member_work(handoff,deadline=monotonic()+3)
+                        if type(outcome) is dict and outcome.get("contiguous_sequence") in (1,2,3):
+                            # Exact signed D23 adoption completed; fixture-only
+                            # status, never expose actor, card or receipt bytes.
+                            print(f"LTM-V3-CI-DESKTOP-ADOPTED {outcome['contiguous_sequence']}",flush=True)
+                        return
+                    from haos_normal_catalog_issue import _V3_ACK11_REOPEN
+
+                    if (normal_private_beta and same_profile
+                            and getattr(store,"_haos_approved_existing_profile",False) is True
+                            and os.path.lexists(deployment_root/"card-journal"/_V3_ACK11_REOPEN)):
+                        from haos_normal_catalog_issue import has_selected_shared_catalog_publication
+                        from haos_reviewed_browser_peer import (serve_owned_catalog_member_work,
+                                                               serve_reviewed_shared_catalog_member_work)
+
+                        # A local selector chooses a purpose, not authority:
+                        # either worker must prove its own exact ACK11 and
+                        # signer before releasing any scope or mutation.
+                        worker = (serve_reviewed_shared_catalog_member_work
+                                  if has_selected_shared_catalog_publication(deployment_root)
+                                  else serve_owned_catalog_member_work)
+                        outcome = worker(deadline=monotonic()+6)
+                        if type(outcome) is dict and outcome.get("contiguous_sequence") in (1,2,3):
+                            print(f"LTM-V3-OWNED-DESKTOP-ADOPTED {outcome['contiguous_sequence']}",flush=True)
+                        return
                     result = supply_pending_card_read(deadline=monotonic()+3)
                     shared = type(result) is tuple and len(result) == 2 and result[0] == "shared_return_ready"
-                    if result != "return_ready" and not shared:
+                    catalog = type(result) is tuple and len(result) == 2 and result[0] == "catalog_progress_ready"
+                    if result != "return_ready" and not (shared or catalog):
                         return
                     # Both operations use the same local card port. Continue
                     # in the single-flight card worker; the independent V1
                     # account worker stays free for the receipt rechecks.
                     try:
-                        if shared:
+                        if catalog:
+                            from distrikt.app.haos_ack_catalog_reconcile import fetch_ack_catalog_progress
+
+                            fetch_ack_catalog_progress(result[1],deadline=monotonic()+7)
+                        elif shared:
                             fetch_shared_group_return(result[1],deadline=monotonic()+7)
                         else:
                             fetch_reviewed_card_return(deadline=monotonic()+7)
@@ -590,6 +729,10 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
 
             def observe_peer():
                 with server.portal_probe_lock:
+                    if normal_private_beta and not background_portal_contact_allowed(store):
+                        server.haos_transport_at_startup = "paused"
+                        print("LTM-PORTAL-STARTUP paused", flush=True)
+                        return
                     link,version = confirm_startup_connection(
                         check_data_version=(deployment_root / "beta-data-version.json").is_file())
                     server.haos_transport_at_startup = link
@@ -602,9 +745,24 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
                         from sqlite3 import Error as SQLiteError
                         from portal.haos_card_startup import probe_desktop_card_startup
 
+                        from haos_normal_catalog_issue import _V3_ACK11_REOPEN, probe_normal_catalog_boot_recovery
+                        candidate = (normal_private_beta and same_profile
+                            and getattr(store,"_haos_approved_existing_profile",False) is True
+                            and os.path.lexists(deployment_root/"card-journal"/_V3_ACK11_REOPEN))
+                        server.haos_catalog_cold_recovery = "not_configured"
                         try:
+                            if candidate:
+                                checked = probe_normal_catalog_boot_recovery()
+                                if checked.get("status") != "verified_read_only":
+                                    raise ValueError("Unconfirmed catalog restart")
+                                server.haos_catalog_cold_recovery = "verified_read_only"
+                                print("LTM-CATALOG-COLD-RECOVERY verified-read-only",flush=True)
+                                return
                             status = probe_desktop_card_startup()
                         except (ValueError, OSError, TypeError, RuntimeError, SQLiteError):
+                            if candidate:
+                                server.haos_catalog_cold_recovery = "unverified"
+                                print("LTM-CATALOG-COLD-RECOVERY unverified",flush=True)
                             print("Kortlagrenes startversion kunne ikke bekræftes. Login fortsætter.", flush=True)
                         else:
                             if status == "verified_baseline":
@@ -640,7 +798,8 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
                 peers.callback(stop_ci_worker)
             if callable(server.portal_transport_probe):
                 peers.enter_context(start_peer_contact(server.portal_transport_probe, server.portal_probe_lock,
-                    confirmed=lambda: print("fictional_beta10_peer_contact_seen", flush=True)))
+                    confirmed=lambda: print("fictional_beta10_peer_contact_seen", flush=True),
+                    allowed=lambda: not normal_private_beta or background_portal_contact_allowed(store)))
             server.serve_forever(poll_interval=.1)
 
 

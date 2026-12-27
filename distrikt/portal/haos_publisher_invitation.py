@@ -17,6 +17,7 @@ class PublisherInvitation:
     account_id: str = field(repr=False)
     expires_at: int | None = field(default=None, repr=False)
     reissued: bool = False
+    reset: bool = False
 
 
 class HAOSPublisherInvitations:
@@ -28,16 +29,17 @@ class HAOSPublisherInvitations:
     """
 
     def __init__(self, settings, authority, *, verify_desktop_decision, clock=None, _enrollment_role="publisher",
-                 _allow_fictional_staff_redemption=False):
+                 _allow_fictional_staff_redemption=False, _allow_revoked_replacement=False):
         require(type(settings) is HAOSDeployment and settings.role == "portal"
                 and settings.browser_origin == BETA_ORIGIN
                 and callable(verify_desktop_decision))
         require(_enrollment_role in (GROUP_ROLES | {"publisher"})
-                and type(_allow_fictional_staff_redemption) is bool)
+                and type(_allow_fictional_staff_redemption) is bool and type(_allow_revoked_replacement) is bool)
         self._enrollment_role = _enrollment_role
         self._authority = authority
         self._verify_desktop_decision = verify_desktop_decision
-        self._issuer = Invitations(authority._db, authority, verify_admin=self._authorize, clock=clock)
+        self._issuer = Invitations(authority._db, authority, verify_admin=self._authorize, clock=clock,
+                                   allow_revoked_replacement=_allow_revoked_replacement)
         self._redeemer = self._issuer
         if _allow_fictional_staff_redemption:
             # Issuance remains pinned to one approved role. The shared normal
@@ -46,7 +48,8 @@ class HAOSPublisherInvitations:
             def authorize_redeem(decision):
                 return self._authorize_roles(decision, GROUP_ROLES | {"publisher"})
 
-            self._redeemer = Invitations(authority._db, authority, verify_admin=authorize_redeem, clock=clock)
+            self._redeemer = Invitations(authority._db, authority, verify_admin=authorize_redeem, clock=clock,
+                                         allow_revoked_replacement=_allow_revoked_replacement)
 
     def _authorize(self, decision):
         return self._authorize_roles(decision, {self._enrollment_role})
