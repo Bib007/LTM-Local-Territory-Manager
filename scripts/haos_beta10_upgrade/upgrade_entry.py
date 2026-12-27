@@ -549,14 +549,14 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
                 raise ValueError("Use the existing private password-only fictional HAOS workspace")
             lifetime.enter_context(sync.browser_lease_worker())
         elif congregation_transport:
-            from portal.haos_pair_setup import (desktop_startup_pairing_options, pair_from_options,
-                                               retire_desktop_witness)
+            from portal.haos_pair_setup import (desktop_startup_pairing_input, desktop_startup_pairing_options,
+                                               pair_from_options, retire_desktop_witness)
             try:
-                reviewed_options = (
-                    desktop_startup_pairing_options(options, store.require("settings", "config"))
-                    if normal_private_beta else options
+                reviewed_options, reviewed_portal = (
+                    desktop_startup_pairing_input(options, store.require("settings", "config"))
+                    if normal_private_beta else (options,None)
                 )
-                pairing = pair_from_options("desktop", reviewed_options)
+                pairing = pair_from_options("desktop",reviewed_options,reviewed_portal_witness=reviewed_portal)
             except (ValueError, OSError, TypeError, RuntimeError):
                 print("Parring ikke bekræftet. Kontrollér fingeraftryk, versionsadresse og Portalens status. "
                       "Bevar eksisterende opsætning.", flush=True)
@@ -576,7 +576,7 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
             if normal_private_beta and pairing in ("setup", "failed"):
                 from portal.haos_pair_setup import (can_stage_desktop_pairing, can_stage_desktop_witness,
                     desktop_setup_fingerprint, desktop_witness_ready, discard_desktop_witness,
-                    load_desktop_witness, save_desktop_pairing_draft, stage_desktop_witness)
+                    save_desktop_first_peer_review, stage_desktop_witness)
                 witness_from_ui = can_stage_desktop_witness(options)
                 if pairing == "setup" or can_stage_desktop_pairing(options) or witness_from_ui:
                     server.haos_pairing_fingerprint = desktop_setup_fingerprint
@@ -596,7 +596,7 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
                     # Only the authenticated, explicitly reviewed local settings
                     # write is exposed. Startup still owns all pairing work.
                     def save_first_peer_review(data):
-                        return save_desktop_pairing_draft(store, load_desktop_witness(options), data)
+                        return save_desktop_first_peer_review(store,options,data)
                     server.haos_stage_first_pairing = save_first_peer_review
                     server.haos_first_pairing_reviewed = lambda: bool(desktop_startup_pairing_options(
                         options,store.require("settings", "config")).get("peer_fingerprint"))

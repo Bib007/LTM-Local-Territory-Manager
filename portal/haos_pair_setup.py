@@ -180,6 +180,97 @@ def _witness_values(value):
     return dict(value)
 
 
+_PORTAL_WITNESS_FIELDS = _WITNESS_TOKEN_FIELDS - {"version_setup_key"}
+_PORTAL_WITNESS_RECEIPT = "portal-desktop-witness-setup.json"
+
+
+
+def _portal_witness_values(value):
+    """Only Portal's own runtime slots; never the Desktop setup authority."""
+    require(type(value) is dict and value.keys() == _PORTAL_WITNESS_FIELDS)
+    require(all(type(token) is str and _TOKEN.fullmatch(token) for token in value.values())
+            and len(set(value.values())) == len(_PORTAL_WITNESS_FIELDS))
+    return dict(value)
+
+
+def _portal_first_pair_input(desktop_tokens, portal_pin, review):
+    """Check that the two role inputs stay disjoint and match public review.
+
+    The result is only for the existing mutually pinned setup transport. It
+    cannot establish a trusted peer or enable a browser origin.
+    """
+    require(type(review) is dict and review.keys() == {"portal_pin", "tokens"})
+    require(type(portal_pin) is str and pin(portal_pin) == portal_pin
+            and review["portal_pin"] == portal_pin)
+    local = _witness_values(desktop_tokens)
+    portal = _portal_witness_values(review["tokens"])
+    require(set(local.values()).isdisjoint(portal.values()))
+    return portal
+
+
+def _portal_bootstrap_frame(config, tokens):
+    """Frame for an already authenticated first-pairing link; not a new auth mode."""
+    require(type(config) is HAOSDeployment and config.role == "desktop"
+            and config.data_version_origin == "https://" + _version_host())
+    return {"setup_mode":"portal-witness-v1", "deployment":vars(config),
+            "portal_witness":_portal_witness_values(tokens)}
+
+
+def _parse_portal_bootstrap(frame, *, allow_witness=False):
+    """Keep the original ceremony shape unless Portal explicitly expects new inputs."""
+    require(type(frame) is dict and type(allow_witness) is bool)
+    if not allow_witness:
+        require(frame.keys() == {"installation", "role", "browser_origin", "data_version_origin"})
+        return HAOSDeployment(**frame), None
+    require(frame.keys() == {"setup_mode", "deployment", "portal_witness"}
+            and frame["setup_mode"] == "portal-witness-v1" and type(frame["deployment"]) is dict
+            and frame["deployment"].keys() == {"installation", "role", "browser_origin", "data_version_origin"})
+    config = HAOSDeployment(**frame["deployment"])
+    require(config.role == "desktop" and config.data_version_origin == "https://" + _version_host())
+    return config, _portal_witness_values(frame["portal_witness"])
+
+
+def _portal_witness_receipt(root, config):
+    """Record only installed identity; the approved input values stay in role slots."""
+    require(config.role == "portal" and config.data_version_origin == "https://" + _version_host())
+    record = {"schema":1,"installation":config.installation}
+    _save(root / _PORTAL_WITNESS_RECEIPT,json.dumps(record,separators=(",",":")).encode("ascii"))
+
+
+def _portal_received_witness(options):
+    """Read the durable first-setup receipt without opening a browser origin."""
+    from .haos_invite_mail import _open_private
+
+    target = PORTAL / _PORTAL_WITNESS_RECEIPT
+    if not os.path.lexists(target) or isolated_owned_login_image():
+        return False
+    _safe_ancestors(PORTAL)
+    _private(PORTAL,directory=True)
+    require(options.get("congregation_peer_transport") is True
+            and options.get("private_device_login") is not True)
+    config = HAOSDeployment.load(PORTAL,role="portal")
+    require(config is not None and config.data_version_origin == "https://" + _version_host())
+    with os.fdopen(_open_private(target),"rb") as stream:
+        raw = stream.read(257)
+    require(0 < len(raw) <= 256)
+    value = json.loads(raw,object_pairs_hook=_unique)
+    require(type(value) is dict and type(value.get("schema")) is int
+            and value == {"schema":1,"installation":config.installation})
+    return True
+
+
+def _portal_first_pair_eligible(options):
+    """Only a blank, private Portal that explicitly opted into first transfer."""
+    return (not isolated_owned_login_image()
+            and options.get("congregation_peer_transport") is True
+            and options.get("accept_desktop_witness_setup") is True
+            and options.get("private_device_login") is not True
+            and options.get("public_beta_login") is not True
+            and options.get("paired_local_origin") is not True
+            and not options.get("version_origin")
+            and not any(options.get(key) for key in _WITNESS_TOKEN_FIELDS))
+
+
 def _can_stage_witness(options):
     return (options.get("congregation_peer_transport") is True
             and not options.get("peer_fingerprint")
@@ -208,9 +299,16 @@ def stage_desktop_witness(options, request):
     from .storage import _slot_lock
 
     require(not isolated_owned_login_image() and _can_stage_witness(options))
-    require(type(request) is dict and request.keys() == _WITNESS_TOKEN_FIELDS | {"confirmed"}
+    fields = _WITNESS_TOKEN_FIELDS | {"confirmed"}
+    require(type(request) is dict and request.keys() in (fields,fields | {"portal_review"})
             and request["confirmed"] is True)
     tokens = _witness_values({key: request[key] for key in _WITNESS_TOKEN_FIELDS})
+    portal_review = request.get("portal_review")
+    if "portal_review" in request:
+        require(type(portal_review) is dict)
+        portal_pin = portal_review.get("portal_pin")
+        portal_review = {"portal_pin":portal_pin,
+                         "tokens":_portal_first_pair_input(tokens,portal_pin,portal_review)}
     _safe_ancestors(DESKTOP)
     _private(DESKTOP, directory=True)
     with _slot_lock(DESKTOP):
@@ -219,37 +317,57 @@ def stage_desktop_witness(options, request):
         expiry = int(time.time()) + 3600
         data = {"desktop_pin":own,"version_origin":"https://" + _version_host(),
                 "expires_at":expiry,"tokens":tokens}
+        if portal_review is not None:
+            require(portal_review["portal_pin"] != own)
+            data["portal_review"] = portal_review
         _save(DESKTOP / _DESKTOP_WITNESS_DRAFT,
               json.dumps(data,sort_keys=True,separators=(",",":")).encode("ascii"))
     return {"state":"staged"}
 
 
-def load_desktop_witness(options):
-    """Merge staged inputs only into the same, unpaired Desktop bootstrap."""
+def _read_desktop_witness(options):
+    """Read one bounded snapshot of the private draft for this local identity."""
     from .haos_invite_mail import _open_private
     from .storage import _slot_lock
 
-    if isolated_owned_login_image() or not _can_stage_witness(options):
-        return options
+    if not can_stage_desktop_witness(options):
+        return None
     target = DESKTOP / _DESKTOP_WITNESS_DRAFT
     if not os.path.lexists(target):
-        return options
+        return None
     _safe_ancestors(DESKTOP)
     _private(DESKTOP, directory=True)
     with _slot_lock(DESKTOP):
         own = desktop_setup_fingerprint()
         if own is None:
-            return options
-        with os.fdopen(_open_private(target),"rb") as stream:
+            return None
+        try:
+            fd = _open_private(target)
+        except FileNotFoundError:
+            return None
+        with os.fdopen(fd,"rb") as stream:
             raw = stream.read(1025)
         require(0 < len(raw) <= 1024)
-        value = json.loads(raw)
-        require(type(value) is dict and value.keys() == {"desktop_pin", "version_origin", "expires_at", "tokens"})
+        value = json.loads(raw,object_pairs_hook=_unique)
+        fields = {"desktop_pin", "version_origin", "expires_at", "tokens"}
+        require(type(value) is dict and value.keys() in (fields,fields | {"portal_review"}))
         now = int(time.time())
         if (value["desktop_pin"] != own or value["version_origin"] != "https://" + _version_host()
                 or type(value["expires_at"]) is not int or not now < value["expires_at"] <= now + 3600):
-            return options
-        return dict(options, version_origin=value["version_origin"], **_witness_values(value["tokens"]))
+            return None
+        value["tokens"] = _witness_values(value["tokens"])
+        if "portal_review" in value:
+            review = value["portal_review"]
+            require(type(review) is dict and review.get("portal_pin") != own)
+            _portal_first_pair_input(value["tokens"],review.get("portal_pin"),review)
+        return value
+
+
+def load_desktop_witness(options):
+    """Merge only Desktop-owned inputs into the same, unpaired bootstrap."""
+    value = _read_desktop_witness(options)
+    return (dict(options,version_origin=value["version_origin"],**value["tokens"])
+            if value is not None else options)
 
 
 def _remove_desktop_witness_draft():
@@ -351,11 +469,39 @@ def load_desktop_pairing_draft(options, config):
     return dict(options, peer_fingerprint=current["portal_pin"], version_origin=current["version_origin"])
 
 
+def save_desktop_first_peer_review(store, options, request):
+    stage = _read_desktop_witness(options)
+    if stage is None:
+        return save_desktop_pairing_draft(store,options,request)
+    local = dict(options,version_origin=stage["version_origin"],**stage["tokens"])
+    review = stage.get("portal_review")
+    if review is not None:
+        candidate = desktop_pairing_draft(local,request)
+        _portal_first_pair_input(stage["tokens"],candidate["portal_pin"],review)
+    return save_desktop_pairing_draft(store,local,request)
+
+
 def desktop_startup_pairing_options(options, config):
     """Use private reviewed inputs only on an opted-in normal Desktop start."""
     if config.get("portal_opt_in") is not True:
         return options
     return load_desktop_pairing_draft(load_desktop_witness(options), config)
+
+
+def desktop_startup_pairing_input(options, config):
+    """Return Portal's sealed-scope input only for the separately reviewed pin."""
+    if config.get("portal_opt_in") is not True:
+        return options,None
+    stage = _read_desktop_witness(options)
+    if stage is None:
+        return load_desktop_pairing_draft(options,config),None
+    local = dict(options,version_origin=stage["version_origin"],**stage["tokens"])
+    checked = load_desktop_pairing_draft(local,config)
+    review = stage.get("portal_review")
+    if review is None or checked is local:
+        return checked,None
+    _portal_first_pair_input(stage["tokens"],checked.get("peer_fingerprint"),review)
+    return checked,review
 
 
 def _send(sock, data):
@@ -410,26 +556,30 @@ def _prepare_card_marker_option(root, config, options):
         print("Kortversionens lokale nøgle er klargjort. Kortlagerets versioner skal stadig verificeres.", flush=True)
 
 
+def _install_directory_marker(root, config, token):
+    require(not isolated_owned_login_image() and config.data_version_origin == "https://" + _version_host())
+    account = BetaDataVersion.from_haos_file(root, role=config.role)
+    cards = BetaDataVersion.from_haos_file(root, role=config.role, channel="cards")
+    directory = BetaDataVersion(config.data_version_origin, config.role, token, channel="directory")
+    require(account is not None and cards is not None
+            and account.origin == cards.origin == directory.origin
+            and len({account._token,cards._token,directory._token}) == 3)
+    existing = BetaDataVersion.from_haos_file(root, role=config.role, channel="directory")
+    if existing is None:
+        _save(root / "beta-directory-data-version.json", json.dumps({
+            "role":config.role, "origin":directory.origin, "token":token,
+        }).encode())
+    else:
+        require(existing == directory)
+
+
 def _prepare_directory_marker_option(root, config, options):
     """Store one separate directory credential, without provisioning or enabling a route."""
     token = options.get("directory_version_token")
     if not token:
         return
     try:
-        require(not isolated_owned_login_image() and config.data_version_origin == "https://" + _version_host())
-        account = BetaDataVersion.from_haos_file(root, role=config.role)
-        cards = BetaDataVersion.from_haos_file(root, role=config.role, channel="cards")
-        directory = BetaDataVersion(config.data_version_origin, config.role, token, channel="directory")
-        require(account is not None and cards is not None
-                and account.origin == cards.origin == directory.origin
-                and len({account._token,cards._token,directory._token}) == 3)
-        existing = BetaDataVersion.from_haos_file(root, role=config.role, channel="directory")
-        if existing is None:
-            _save(root / "beta-directory-data-version.json", json.dumps({
-                "role":config.role, "origin":directory.origin, "token":token,
-            }).encode())
-        else:
-            require(existing == directory)
+        _install_directory_marker(root, config, token)
     except (OSError, ValueError, TypeError):
         print("Gruppeversion er ikke klargjort: kontrollér den separate beta-nøgle.", flush=True)
     else:
@@ -456,7 +606,8 @@ def _provision_once(config, setup_key, desktop, portal):
         connection.close()
 
 
-def _connect(raw, role, folder, own, expected, version, *, token=None, setup_key=None):
+def _connect(raw, role, folder, own, expected, version, *, token=None, setup_key=None,
+             portal_witness=None, accept_portal_witness=False):
     # Only public certificates precede TLS. Trust is the exact SHA-256 pin
     # entered locally in Supervisor, never a value learned from this link.
     server = role == "portal"
@@ -473,10 +624,12 @@ def _connect(raw, role, folder, own, expected, version, *, token=None, setup_key
     with ctx.wrap_socket(raw, server_side=server, server_hostname=None if server else "127.0.0.1") as link:
         require(link.getpeercert(binary_form=True) == peer)
         link.settimeout(10)
-        _ceremony(link, role, folder, trust, sha256(own).hexdigest(), expected, version, token, setup_key)
+        _ceremony(link, role, folder, trust, sha256(own).hexdigest(), expected, version, token, setup_key,
+                  portal_witness=portal_witness, accept_portal_witness=accept_portal_witness)
 
 
-def _ceremony(link, role, folder, trust, local_pin, peer_pin, version, token, setup_key):
+def _ceremony(link, role, folder, trust, local_pin, peer_pin, version, token, setup_key,
+              *, portal_witness=None, accept_portal_witness=False):
     root = folder.parent
     server = role == "portal"
     pins = dict(desktop_pin=peer_pin if server else local_pin, portal_pin=local_pin if server else peer_pin)
@@ -487,17 +640,26 @@ def _ceremony(link, role, folder, trust, local_pin, peer_pin, version, token, se
     def read():
         return json.loads(_receive(link, time.monotonic()+10), object_pairs_hook=_unique)
 
+    received = None
     if server:
-        remote = HAOSDeployment(**read())
+        require(portal_witness is None and (not accept_portal_witness or not token and not setup_key))
+        remote, received = _parse_portal_bootstrap(read(), allow_witness=accept_portal_witness)
         config = HAOSDeployment(remote.installation, role, BETA_ORIGIN, version)
         config.require_match(remote)
+        if received is not None:
+            token = received["version_token"]
         send(vars(config))
     else:
+        require(not accept_portal_witness and (portal_witness is None or token and setup_key))
         config = HAOSDeployment(str(uuid4()), role, BETA_ORIGIN, version)
-        send(vars(config))
+        send(vars(config) if portal_witness is None else _portal_bootstrap_frame(config,portal_witness))
         config.require_match(HAOSDeployment(**read()))
     config.write_new(root)
     _install_marker(root, config, token)
+    if received is not None:
+        # Only the role-owned backend has this frame; it is never sent back.
+        _install_card_marker(root, config, received["card_version_token"])
+        _install_directory_marker(root, config, received["directory_version_token"])
     dest = root / (role + "-peer")
     if server:
         dest.mkdir(mode=0o700)
@@ -530,6 +692,8 @@ def _ceremony(link, role, folder, trust, local_pin, peer_pin, version, token, se
         prepare_first_login(accounts)
         send(receipt)
         require(read() == {"stored":receipt["credential"]})
+        if received is not None:
+            _portal_witness_receipt(root,config)
         send({"configured":bool(token), "portal":portal_account_pointer(accounts).request_value()})
     else:
         challenge = read()
@@ -548,7 +712,7 @@ def _ceremony(link, role, folder, trust, local_pin, peer_pin, version, token, se
             print("Første dataversion er gemt. Fjern version_setup_key fra HAOS-indstillingerne.", flush=True)
 
 
-def pair_from_options(role, options, *, listening=lambda: None):
+def pair_from_options(role, options, *, listening=lambda: None, reviewed_portal_witness=None):
     require(role in ("desktop", "portal") and options.get("congregation_peer_transport") is True)
     root = DESKTOP if role == "desktop" else PORTAL
     version = options.get("version_origin", "")
@@ -561,6 +725,7 @@ def pair_from_options(role, options, *, listening=lambda: None):
             require(role == "desktop" and type(setup_key) is str and _TOKEN.fullmatch(setup_key)
                     and setup_key != token)
     if os.path.lexists(root / FILE):
+        require(reviewed_portal_witness is None)
         current = HAOSDeployment.load(root, role=role)
         require(current is not None and (not version or current.data_version_origin == version))
         if peer:
@@ -572,6 +737,15 @@ def pair_from_options(role, options, *, listening=lambda: None):
         _prepare_card_marker_option(root, current, options)
         _prepare_directory_marker_option(root, current, options)
         return "existing"
+    accept_portal_witness = role == "portal" and _portal_first_pair_eligible(options)
+    if accept_portal_witness:
+        version = "https://" + _version_host()
+    portal_witness = None
+    if reviewed_portal_witness is not None:
+        require(role == "desktop" and not isolated_owned_login_image()
+                and version == "https://" + _version_host())
+        desktop_tokens = {key:options.get(key) for key in _WITNESS_TOKEN_FIELDS}
+        portal_witness = _portal_first_pair_input(desktop_tokens,peer,reviewed_portal_witness)
     folder, own = _identity(root, role)
     print("LTM " + role + " · offentligt fingeraftryk: " + sha256(own).hexdigest(), flush=True)
     if not version or not peer:
@@ -592,11 +766,13 @@ def pair_from_options(role, options, *, listening=lambda: None):
             raw, address = sock.accept()
             with raw:
                 require(address[0] == desktop)
-                _connect(raw, role, folder, own, peer, version, token=token)
+                _connect(raw, role, folder, own, peer, version, token=token,
+                         accept_portal_witness=accept_portal_witness)
         else:
             sock.bind((desktop, 0))
             sock.connect((portal, SETUP_PORT))
-            _connect(sock, role, folder, own, peer, version, token=token, setup_key=setup_key)
+            _connect(sock, role, folder, own, peer, version, token=token, setup_key=setup_key,
+                     portal_witness=portal_witness)
     if options.get("card_version_token") or options.get("directory_version_token"):
         config = HAOSDeployment.load(root, role=role)
         require(config is not None)
@@ -659,12 +835,20 @@ def serve_portal_pairing(options,state,*,open_owned_accounts=None,open_owned_ori
             accounts_factory, origin_factory = open_owned_accounts, open_owned_origin
             managed_local = False
             if accounts_factory is None and not stopped.is_set():
+                received_witness = _portal_received_witness(options)
+                require(not _portal_first_pair_eligible(options) or received_witness)
                 managed_local = _managed_local_after_pair(options)
-                if managed_local:
+                if received_witness or managed_local:
                     from .haos_invitation_handoff import open_paired_group_mail_login
-                    from .container.haos_public_beta_tunnel import serve_local_congregation_origin
 
-                    accounts_factory, origin_factory = open_paired_group_mail_login, serve_local_congregation_origin
+                    accounts_factory = open_paired_group_mail_login
+                    if managed_local or (received_witness and options.get("paired_local_origin") is not False):
+                        from .container.haos_public_beta_tunnel import serve_local_congregation_origin
+
+                        # First import permits a later, separately approved local
+                        # browser mode, but never opens it by itself.
+                        managed_local = True
+                        origin_factory = serve_local_congregation_origin
             with ExitStack() as lifetime:
                 if stopped.is_set():
                     return

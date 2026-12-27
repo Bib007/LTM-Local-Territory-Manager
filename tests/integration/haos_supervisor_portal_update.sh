@@ -61,12 +61,15 @@ if [[ $fresh_profile == --normal-journey &&
     export LTM_CI_ORIGIN_ADOPTION=1
   fi
 fi
-unset LTM_CI_F31_FIRST_PAIRING LTM_CI_F31_DESKTOP_WITNESS
+unset LTM_CI_F31_FIRST_PAIRING LTM_CI_F31_DESKTOP_WITNESS LTM_CI_F31_PORTAL_WITNESS
 if [[ $fresh_profile == --normal-journey &&
       $subject == '[supervisor-ci] normal-journey f31-first-pairing '* ]]; then
   export LTM_CI_F31_FIRST_PAIRING=1
   if [[ $subject == '[supervisor-ci] normal-journey f31-first-pairing desktop-witness '* ]]; then
     export LTM_CI_F31_DESKTOP_WITNESS=1
+    if [[ $subject == '[supervisor-ci] normal-journey f31-first-pairing desktop-witness portal-inputs '* ]]; then
+      export LTM_CI_F31_PORTAL_WITNESS=1
+    fi
   fi
 fi
 unset LTM_F32_NO_NETWORK_MAIL LTM_CI_LEGACY_MAIL_MIGRATION LTM_CI_F71_REVIEWED_TRANSFER LTM_CI_F71_REVIEW_PROBE LTM_CI_F71_CLOSED_HISTORY LTM_CI_F71_MAIL_CAPTURE LTM_CI_F71_EXPIRED_MAIL

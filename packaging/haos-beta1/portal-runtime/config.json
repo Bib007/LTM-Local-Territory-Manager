@@ -33,7 +33,8 @@
     "version_token": "password?",
     "card_version_token": "password?",
     "directory_version_token": "password?",
-    "paired_local_origin": "bool?"
+    "paired_local_origin": "bool?",
+    "accept_desktop_witness_setup": "bool?"
   },
   "host_network": false,
   "ports": {

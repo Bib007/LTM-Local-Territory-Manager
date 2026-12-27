@@ -2067,6 +2067,21 @@ const portalWitnessFields=Object.freeze({
  card_version_token:'Versionsnøgle til kort',
  directory_version_token:'Versionsnøgle til konti'
 });
+const portalPeerWitnessFields=Object.freeze({
+ version_token:'Portalens versionsnøgle',
+ card_version_token:'Portalens kortnøgle',
+ directory_version_token:'Portalens kontonøgle'
+});
+function portalPeerWitnessOptions(){
+ return `<details class="settingsField"><summary>${ui('Klargør også Portalens forbindelsesnøgler')}</summary>
+  <p class="hint">${ui('Brug dette til en ny Portal, der venter på nøgler fra Desktop. Forbindelsen til Portal åbnes først ved næste opstart.')}</p>
+  <label><input type="checkbox" data-portal-witness-include> ${ui('Medtag Portalens tre særskilte nøgler')}</label>
+  <label class="settingsField">${ui('Kontrolleret offentligt fingeraftryk for Portal')}
+   <input type="text" maxlength="64" autocomplete="off" spellcheck="false" data-portal-witness-pin></label>
+  ${Object.entries(portalPeerWitnessFields).map(([field,label])=>`<label class="settingsField">${ui(label)}
+   <input type="password" maxlength="43" autocomplete="new-password" spellcheck="false" autocapitalize="none" inputmode="text" data-portal-witness-key="${field}"></label>`).join('')}
+ </details>`;
+}
 function portalFirstPairingWitness(setup){
  if(setup.can_stage_first_pairing_witness!==true)return '';
  if(!securePortalMailEntry())return `<p class="hint">${ui('Brug den beskyttede lokale Desktop-adresse til at indtaste de private forbindelsesnøgler.')}</p>`;
@@ -2076,6 +2091,7 @@ function portalFirstPairingWitness(setup){
   <p class="hint">${ui(ready?'Nøglerne er klar til første parring. De vises ikke igen.':'Brug de fire særskilte nøgler fra versionstjenestens opsætning. Kladden udløber efter en time, og gemning starter ikke parringen.')}</p>
   ${ready?'':Object.entries(portalWitnessFields).map(([field,label])=>`<label class="settingsField">${ui(label)}
    <input type="password" maxlength="43" autocomplete="new-password" spellcheck="false" autocapitalize="none" inputmode="text" data-pairing-key="${field}"></label>`).join('')}
+  ${ready?'':portalPeerWitnessOptions()}
   <label><input type="checkbox" data-pairing-keys-confirm> ${ui('Jeg bekræfter ændringen af den private kladde.')}</label>
   ${ready?'':`<button type="button" data-pairing-keys-action="stage_witness">${ui('Gem private nøgler midlertidigt')}</button>`}
   <button type="button" data-pairing-keys-action="discard_witness">${ui('Ryd kladden til første parring')}</button>
@@ -2091,6 +2107,9 @@ document.addEventListener('click',async event=>{
  const result=panel.querySelector('[data-pairing-keys-result]');
  const payload={action,confirmed:true};
  const inputs=[...panel.querySelectorAll('[data-pairing-key]')];
+ const peerInputs=[...panel.querySelectorAll('[data-portal-witness-key]')];
+ const peerInclude=panel.querySelector('[data-portal-witness-include]');
+ const peerPin=panel.querySelector('[data-portal-witness-pin]');
  if(action==='stage_witness'){
   for(const field of Object.keys(portalWitnessFields)){
    const input=inputs.find(item=>item.dataset.pairingKey===field);
@@ -2102,8 +2121,28 @@ document.addEventListener('click',async event=>{
   if(new Set(Object.keys(portalWitnessFields).map(field=>payload[field])).size!==4){
    result.textContent=I18n.text('De fire private nøgler skal være forskellige.');return;
   }
+  if(peerInclude?.checked){
+   const peer=peerPin?.value,tokens={};
+   if(!peer||!(/^[a-f0-9]{64}$/).test(peer)){
+    result.textContent=I18n.text('Indtast det kontrollerede offentlige Portal-fingeraftryk.');return;
+   }
+   for(const field of Object.keys(portalPeerWitnessFields)){
+    const input=peerInputs.find(item=>item.dataset.portalWitnessKey===field);
+    if(!input||!(/^[A-Za-z0-9_-]{43}$/).test(input.value)){
+     result.textContent=I18n.text('Indtast alle tre private Portal-nøgler.');return;
+    }
+    tokens[field]=input.value;
+   }
+   const all=[...Object.values(tokens),...Object.keys(portalWitnessFields).map(field=>payload[field])];
+   if(new Set(all).size!==all.length){
+    result.textContent=I18n.text('Desktop og Portal skal have forskellige nøgler.');return;
+   }
+   payload.portal_review={portal_pin:peer,tokens};
+  }
  }
- for(const input of inputs)input.value='';
+ for(const input of [...inputs,...peerInputs])input.value='';
+ if(peerInclude)peerInclude.checked=false;
+ if(peerPin)peerPin.value='';
  panel.querySelector('[data-pairing-keys-confirm]').checked=false;
  const buttons=[...panel.querySelectorAll('[data-pairing-keys-action]')];
  for(const item of buttons)item.disabled=true;
@@ -2116,6 +2155,7 @@ document.addEventListener('click',async event=>{
   result.textContent=I18n.text('Kontrollér status, før du prøver igen. Ingen nøgler vises her.');
  }finally{
   for(const field of Object.keys(portalWitnessFields))delete payload[field];
+  delete payload.portal_review;
   for(const item of buttons)item.disabled=false;
  }
 });

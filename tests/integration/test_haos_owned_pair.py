@@ -169,6 +169,143 @@ class HAOSOwnedPairTests(fixture.PairingTests):
                 self.assertFalse(stage.exists())
                 self.assertEqual(current_marker.read_text(encoding="ascii"),"unchanged")
 
+    def test_portal_first_witness_approval_binds_only_disjoint_role_inputs_to_reviewed_pin(self):
+        pin = "de"*32
+        d = {key:letter*43 for key,letter in zip(sorted(haos_pair_setup._WITNESS_TOKEN_FIELDS),"abcd")}
+        p = {key:letter*43 for key,letter in zip(sorted(haos_pair_setup._PORTAL_WITNESS_FIELDS),"efg")}
+        review={"portal_pin":pin,"tokens":p}
+        self.assertEqual(haos_pair_setup._portal_first_pair_input(d,pin,review),p)
+        self.assertIsNot(haos_pair_setup._portal_first_pair_input(d,pin,review),p)
+        for invalid in (
+            dict(review,portal_pin="ab"*32),
+            dict(review,version_origin="http://elsewhere.invalid"),
+            dict(review,tokens=dict(p,version_setup_key=d["version_setup_key"])),
+            dict(review,tokens=dict(p,version_token=d["version_token"])),
+            dict(review,tokens=dict(p,version_token=p["card_version_token"])),
+            dict(review,tokens={"version_token":p["version_token"]}),
+        ):
+            with self.assertRaises(PermissionError):
+                haos_pair_setup._portal_first_pair_input(d,pin,invalid)
+
+    def test_portal_first_witness_eligibility_does_not_adopt_legacy_or_browser_modes(self):
+        opts = {"congregation_peer_transport":True,"accept_desktop_witness_setup":True}
+        with patch.object(haos_pair_setup,"isolated_owned_login_image",return_value=False):
+            self.assertTrue(haos_pair_setup._portal_first_pair_eligible(opts))
+            for fields in ({"accept_desktop_witness_setup":False},
+                           {"congregation_peer_transport":False},
+                           {"private_device_login":True},{"paired_local_origin":True},{"public_beta_login":True},
+                           {"version_origin":"https://existing.invalid"},{"directory_version_token":"b"*43},
+                           {"version_token":"a"*43}):
+                self.assertFalse(haos_pair_setup._portal_first_pair_eligible(dict(opts,**fields)))
+        with patch.object(haos_pair_setup,"isolated_owned_login_image",return_value=True):
+            self.assertFalse(haos_pair_setup._portal_first_pair_eligible(opts))
+
+    def test_portal_first_witness_frame_is_used_only_by_matching_reviewed_mode(self):
+        from uuid import uuid4
+
+        with patch.object(haos_pair_setup,"_version_host",return_value="fixture.invalid"):
+            deployment=haos_pair_setup.HAOSDeployment(str(uuid4()),"desktop",haos_pair_setup.BETA_ORIGIN,
+                                                        "https://fixture.invalid")
+            values={key:letter*43 for key,letter in zip(sorted(haos_pair_setup._PORTAL_WITNESS_FIELDS),"efg")}
+            frame=haos_pair_setup._portal_bootstrap_frame(deployment,values)
+            self.assertEqual(haos_pair_setup._parse_portal_bootstrap(frame,allow_witness=True),
+                             (deployment,values))
+            self.assertEqual(haos_pair_setup._parse_portal_bootstrap(vars(deployment)),(deployment,None))
+            for wrong_frame, mode in ((frame, False), (vars(deployment), True),
+                                       (dict(frame,setup_mode="unknown"),True),
+                                       (dict(frame,public_mode=True),True),
+                                       (dict(frame,deployment=dict(vars(deployment),role="portal")),True),
+                                       (dict(frame,deployment=dict(vars(deployment),
+                                            data_version_origin="https://elsewhere.invalid")),True)):
+                with self.assertRaises(PermissionError):
+                    haos_pair_setup._parse_portal_bootstrap(wrong_frame,allow_witness=mode)
+
+    def test_portal_first_witness_ceremony_writes_only_after_matching_local_mode(self):
+        import json
+        from unittest.mock import Mock
+        from uuid import uuid4
+
+        with tempfile.TemporaryDirectory() as work, patch.object(
+                haos_pair_setup,"_version_host",return_value="fixture.invalid"):
+            folder = Path(work)/"pairing-identity"
+            deployment = haos_pair_setup.HAOSDeployment(str(uuid4()),"desktop",haos_pair_setup.BETA_ORIGIN,
+                                                         "https://fixture.invalid")
+            values = {key:letter*43 for key,letter in zip(sorted(haos_pair_setup._PORTAL_WITNESS_FIELDS),"efg")}
+            frame = haos_pair_setup._portal_bootstrap_frame(deployment,values)
+            link=Mock()
+            class StopBeforeRegistry(Exception):
+                pass
+            with patch.object(haos_pair_setup,"_receive",return_value=json.dumps(frame).encode()), patch.object(
+                    haos_pair_setup,"_send") as send, patch.object(haos_pair_setup.HAOSDeployment,"write_new") as save, patch.object(
+                    haos_pair_setup,"_install_marker") as marker, patch.object(
+                    haos_pair_setup,"_install_card_marker") as cards, patch.object(
+                    haos_pair_setup,"_install_directory_marker",side_effect=StopBeforeRegistry) as directory:
+                with self.assertRaises(PermissionError):
+                    haos_pair_setup._ceremony(link,"portal",folder,b"public","ab"*32,"cd"*32,
+                                             deployment.data_version_origin,None,None)
+                for call in (send,save,marker,cards,directory):
+                    call.assert_not_called()
+                with self.assertRaises(StopBeforeRegistry):
+                    haos_pair_setup._ceremony(link,"portal",folder,b"public","ab"*32,"cd"*32,
+                                             deployment.data_version_origin,None,None,accept_portal_witness=True)
+                reply = json.loads(send.call_args.args[1])
+                self.assertEqual(reply["role"],"portal")
+                self.assertNotIn("portal_witness",reply)
+                self.assertFalse(any(value in json.dumps(reply) for value in values.values()))
+                save.assert_called_once_with(folder.parent)
+                for call, field in ((marker,"version_token"),(cards,"card_version_token"),
+                                    (directory,"directory_version_token")):
+                    root, args_config, value = call.call_args.args
+                    self.assertEqual((root,args_config.role,value),(folder.parent,"portal",values[field]))
+
+    def test_combined_desktop_draft_never_transfers_portal_inputs_without_separate_matching_review(self):
+        opts={"congregation_peer_transport":True}
+        local={key:letter*43 for key,letter in zip(sorted(haos_pair_setup._WITNESS_TOKEN_FIELDS),"abcd")}
+        remote={key:letter*43 for key,letter in zip(sorted(haos_pair_setup._PORTAL_WITNESS_FIELDS),"efg")}
+        review={"portal_pin":"13"*32,"tokens":remote}
+        with tempfile.TemporaryDirectory() as work, patch.object(haos_pair_setup,"DESKTOP",Path(work)), patch.object(
+                haos_pair_setup,"desktop_setup_fingerprint",return_value="12"*32), patch.object(
+                haos_pair_setup,"isolated_owned_login_image",return_value=False), patch.object(
+                haos_pair_setup,"_version_host",return_value="fixture.invalid"):
+            self.assertEqual(haos_pair_setup.stage_desktop_witness(opts,dict(local,confirmed=True,portal_review=review)),
+                             {"state":"staged"})
+            local_config=haos_pair_setup.load_desktop_witness(opts)
+            self.assertNotIn("portal_review",local_config)
+            self.assertFalse(any(value in local_config.values() for value in remote.values()))
+            self.assertEqual(haos_pair_setup.desktop_startup_pairing_input(opts,{"portal_opt_in":False}),(opts,None))
+            self.assertEqual(haos_pair_setup.desktop_startup_pairing_input(opts,{"portal_opt_in":True}),(local_config,None))
+            field=haos_pair_setup.DESKTOP_PAIR_DRAFT
+            cfg={"portal_opt_in":True,field:haos_pair_setup.desktop_pairing_draft(
+                 local_config,{"portal_pin":"14"*32,"confirmed":True})}
+            with self.assertRaises(PermissionError):
+                haos_pair_setup.desktop_startup_pairing_input(opts,cfg)
+            cfg[field]=haos_pair_setup.desktop_pairing_draft(
+                 local_config,{"portal_pin":review["portal_pin"],"confirmed":True})
+            self.assertEqual(haos_pair_setup.desktop_startup_pairing_input(opts,cfg),
+                             (dict(local_config,peer_fingerprint=review["portal_pin"]),review))
+
+    def test_portal_witness_receipt_is_private_and_bound_to_completed_slot(self):
+        from uuid import uuid4
+
+        with tempfile.TemporaryDirectory() as work, patch.object(haos_pair_setup,"PORTAL",Path(work)), patch.object(
+                haos_pair_setup,"isolated_owned_login_image",return_value=False), patch.object(
+                haos_pair_setup,"_version_host",return_value="fixture.invalid"):
+            opts={"congregation_peer_transport":True}
+            root=Path(work)
+            config=haos_pair_setup.HAOSDeployment(str(uuid4()),"portal",haos_pair_setup.BETA_ORIGIN,
+                                                   "https://fixture.invalid")
+            with patch.object(haos_pair_setup.HAOSDeployment,"load",return_value=config) as load:
+                self.assertFalse(haos_pair_setup._portal_received_witness(opts))
+                haos_pair_setup._portal_witness_receipt(root,config)
+                self.assertTrue(haos_pair_setup._portal_received_witness(opts))
+                self.assertEqual((root/haos_pair_setup._PORTAL_WITNESS_RECEIPT).stat().st_mode & 0o777,0o600)
+                with self.assertRaises(PermissionError):
+                    haos_pair_setup._portal_received_witness(dict(opts,private_device_login=True))
+                load.return_value=haos_pair_setup.HAOSDeployment(str(uuid4()),"portal",haos_pair_setup.BETA_ORIGIN,
+                                                                 "https://fixture.invalid")
+                with self.assertRaises(PermissionError):
+                    haos_pair_setup._portal_received_witness(opts)
+
     def test_initial_pairing_review_persists_only_public_setup_for_the_same_local_store(self):
         from contextlib import closing
         from distrikt.app.store import Store

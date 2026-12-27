@@ -393,17 +393,21 @@ require('node:test')('first pairing secrets are blank, local-only and cleared be
     const calls = [], handlers = [], status = {textContent:''}, confirm = {checked:true};
     const fields = ['version_token','version_setup_key','card_version_token','directory_version_token'];
     const inputs = fields.map((field,i)=>({dataset:{pairingKey:field},value:'abcd'[i].repeat(43)}));
+    const peerFields = ['version_token','card_version_token','directory_version_token'];
+    const peers = peerFields.map((field,i)=>({dataset:{portalWitnessKey:field},value:'efg'[i].repeat(43)}));
+    const include = {checked:false}, pin = {value:''};
     const button={dataset:{pairingKeysAction:'stage_witness'},disabled:false,closest:()=>panel};
     const panel={
-        querySelector:s=>s.includes('confirm')?confirm:status,
-        querySelectorAll:s=>s.includes('action')?[button]:inputs
+        querySelector:s=>s.includes('confirm')?confirm:s.includes('include')?include:s.includes('pin')?pin:status,
+        querySelectorAll:s=>s.includes('action')?[button]:s.includes('portal-witness')?peers:inputs
     };
     const env={
         window:{isSecureContext:false,location:{protocol:'http:',hostname:'ha.local'}},
         document:{addEventListener:(type,fn)=>{if(type==='click')handlers.push(fn);}},
         ui:s=>s,I18n:{text:s=>s},saved:()=>{},refresh:async()=>{},
         api:async (url,body)=>{
-            assert.ok(inputs.every(i=>i.value===''));
+            assert.ok([...inputs,...peers].every(i=>i.value===''));
+            assert.equal(pin.value,'');
             assert.equal(url,'/api/portal/first-pairing');
             calls.push(JSON.parse(JSON.stringify(body)));
             return {json:async()=>({state:body.action==='stage_witness'?'staged':'not_staged'})};
@@ -416,7 +420,7 @@ require('node:test')('first pairing secrets are blank, local-only and cleared be
     assert.deepEqual(calls,[]);
     env.window={isSecureContext:true,location:{protocol:'http:',hostname:'127.0.0.1'}};
     const mark=env.portalFirstPairingWitness(setup);
-    assert.equal((mark.match(/type="password"/g)||[]).length,4);
+    assert.equal((mark.match(/type="password"/g)||[]).length,7);
     assert.doesNotMatch(mark, /\bvalue=|\bname=/);
     confirm.checked=false;
     await handlers[0]({target:{closest:()=>button}});
@@ -426,8 +430,16 @@ require('node:test')('first pairing secrets are blank, local-only and cleared be
     assert.deepEqual(calls[0],{action:'stage_witness',confirmed:true,...Object.fromEntries(fields.map((f,i)=>[f,'abcd'[i].repeat(43)]))});
     assert.equal(confirm.checked,false);
     assert.doesNotMatch(env.portalFirstPairingWitness({...setup,first_pairing_witness_ready:true}), /type="password"/);
+    inputs.forEach((v,i)=>{v.value='abcd'[i].repeat(43);});
+    peers.forEach((v,i)=>{v.value='efg'[i].repeat(43);});
+    include.checked=confirm.checked=true;
+    pin.value='12'.repeat(32);
+    await handlers[0]({target:{closest:()=>button}});
+    assert.deepEqual(calls[1].portal_review,{portal_pin:'12'.repeat(32),
+        tokens:Object.fromEntries(peerFields.map((f,i)=>[f,'efg'[i].repeat(43)]))});
+    assert.equal(include.checked,false);
     button.dataset.pairingKeysAction='discard_witness';
     confirm.checked=true;
     await handlers[0]({target:{closest:()=>button}});
-    assert.deepEqual(calls[1],{action:'discard_witness',confirmed:true});
+    assert.deepEqual(calls[2],{action:'discard_witness',confirmed:true});
 });

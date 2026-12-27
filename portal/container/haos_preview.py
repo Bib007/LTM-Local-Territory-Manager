@@ -147,8 +147,9 @@ def _validate_login_options(value, *, public_supported, transport_supported):
     if transport_supported:
         allowed.update(("congregation_peer_transport", "peer_fingerprint", "version_origin", "version_token",
                         "card_version_token", "directory_version_token", "paired_local_origin",
-                        "fictional_catalog_followup"))
-    if type(value) is not dict or set(value) - allowed:
+                        "fictional_catalog_followup", "accept_desktop_witness_setup"))
+    if (type(value) is not dict or set(value) - allowed
+            or ("accept_desktop_witness_setup" in value and type(value["accept_desktop_witness_setup"]) is not bool)):
         raise ValueError("Unexpected Supervisor options")
     private = value.get("private_device_login") is True
     public = value.get("public_beta_login") is True
