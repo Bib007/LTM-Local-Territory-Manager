@@ -488,8 +488,9 @@ h2 { font-size: 1.2rem; line-height: 1.25; margin-bottom: .65rem; }
   border-radius: .8rem; background: var(--surface);
 }
 .haos-portal .territory-document-section h3 { margin: 0; font-size: 1rem; }
-.haos-portal .territory-document-controls { display: flex; flex-wrap: wrap; gap: .5rem; }
-.haos-portal .territory-document-controls button { flex: 1 1 10rem; }
+.haos-portal .territory-document-section > button { width: 100%; margin-top: .65rem; min-height: 44px; }
+.haos-portal .territory-document-section [data-back-view] { overflow-x: auto; }
+.haos-portal .territory-document-section [data-back-status]:empty,
 .haos-portal .territory-document-section [data-s12-status]:empty { display: none; }
 .haos-portal .territory-detail-actions .territory-loan-choices {
   display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,11rem),1fr));

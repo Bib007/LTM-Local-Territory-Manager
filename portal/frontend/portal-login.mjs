@@ -47,9 +47,9 @@ const words = {
 };
 const navCopy = {
   da:{label:'Portal-navigation',mine:'Mine kort',available:'Ledige kort',account:'Min konto',
-      state:'Du er logget ind med din adgangsnøgle.',display:'Visning',language:'Sprog i Portal',back:'Tilbage til Mine distrikter',mineIntro:'Her er dine aktuelle distriktskort.',availableIntro:'Tag et ledigt digitalt distriktskort, når du har brug for det.',seeAvailable:'Se ledige digitale distrikter →',accessTitle:'Adgangsnøgle',shortcutTitle:'Føj Portal til hjemmeskærmen',shortcut:'På iPhone: Åbn Del i Safari og vælg Føj til hjemmeskærm. På Android: Åbn menuen i Chrome og vælg Føj til startskærm.'},
+      keyHelp:'Brug enhedens skærmlås, når Portal beder om din adgangsnøgle.',state:'Du er logget ind med din adgangsnøgle.',display:'Visning',language:'Sprog i Portal',back:'Tilbage til Mine distrikter',mineIntro:'Her er dine aktuelle distriktskort.',availableIntro:'Tag et ledigt digitalt distriktskort, når du har brug for det.',seeAvailable:'Se ledige digitale distrikter →',accessTitle:'Adgangsnøgle',shortcutTitle:'Føj Portal til hjemmeskærmen',shortcut:'På iPhone: Åbn Del i Safari og vælg Føj til hjemmeskærm. På Android: Åbn menuen i Chrome og vælg Føj til startskærm.'},
   en:{label:'Portal navigation',mine:'My cards',available:'Available cards',account:'My account',
-      state:'You are signed in with your passkey.',display:'Display',language:'Portal language',back:'Back to My territories',mineIntro:'Here are your current territories.',availableIntro:'Take an available digital territory when you need one.',seeAvailable:'See available digital territories →',accessTitle:'Passkey',shortcutTitle:'Add Portal to your home screen',shortcut:'On iPhone, use Share in Safari and choose Add to Home Screen. On Android, open the Chrome menu and choose Add to Home screen.'}
+      keyHelp:'Use your device screen lock when Portal asks for your passkey.',state:'You are signed in with your passkey.',display:'Display',language:'Portal language',back:'Back to My territories',mineIntro:'Here are your current territories.',availableIntro:'Take an available digital territory when you need one.',seeAvailable:'See available digital territories →',accessTitle:'Passkey',shortcutTitle:'Add Portal to your home screen',shortcut:'On iPhone, use Share in Safari and choose Add to Home Screen. On Android, open the Chrome menu and choose Add to Home screen.'}
 };
 const navIcons = {
   mine:'<path d="M5 5h14v14H5zM8 8h8v8H8z"/>',
@@ -287,7 +287,8 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     </nav><section class="mine-territories" data-portal-account aria-labelledby="portal-account-title" hidden>
       <button type="button" class="territory-nav-back" data-list-return></button>
       <h2 id="portal-account-title"></h2>
-      <section class="territory-account-card"><h3 data-account-access></h3><p data-account-state></p></section>
+      <p class="territory-section-intro" data-account-state></p>
+      <section class="territory-account-card"><h3 data-account-access></h3><p data-account-key-help></p></section>
       ${shellLanguage ? `<section class="territory-account-card territory-account-display"><h3 data-account-display></h3>
         <label><span data-account-language-label></span><select data-account-language>
           <option value="da" lang="da">Dansk</option><option value="en" lang="en">English</option>
@@ -354,14 +355,18 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
         </div>
       </div>
       ${autoLoadAvailable ? '</div>' : ''}
-      ${renderS12 ? `${autoLoadAvailable ? '<section class="territory-document-section" data-map-documents aria-labelledby="portal-documents-title" hidden><h3 id="portal-documents-title" data-map-copy="documents"></h3><div class="territory-document-controls">' : ''}
+      ${renderS12 ? `
+        ${autoLoadAvailable ? '<section class="territory-document-section" data-map-documents aria-labelledby="portal-front-title" hidden><h3 id="portal-front-title" data-map-copy="frontTitle"></h3>' : ''}
         <button type="button" data-front hidden aria-controls="portal-s12-front"></button>
-        ${readS12Back ? '<button type="button" data-back hidden aria-controls="portal-s12-back"></button>' : ''}
-        ${autoLoadAvailable ? '</div>' : ''}
         <p data-s12-status role="status"></p>
         <div id="portal-s12-front" data-front-view></div>
-        ${readS12Back ? '<div id="portal-s12-back" data-back-view></div>' : ''}
-        ${autoLoadAvailable ? '</section>' : ''}` : ''}
+        ${autoLoadAvailable ? '</section>' : ''}
+        ${readS12Back ? `
+          ${autoLoadAvailable ? '<section class="territory-document-section" data-map-back-panel aria-labelledby="portal-back-title" hidden><h3 id="portal-back-title" data-map-copy="backTitle"></h3>' : ''}
+          <button type="button" data-back hidden aria-controls="portal-s12-back"></button>
+          <p data-back-status role="status"></p>
+          <div id="portal-s12-back" data-back-view></div>
+          ${autoLoadAvailable ? '</section>' : ''}` : ''}` : ''}
       ${mountIbNote ? '<section data-map-address hidden></section><section data-map-note hidden></section>' : ''}
       ${mountIbList ? '<div data-map-ib hidden></div>' : ''}
       ${mountIbCases ? '<section data-map-ib-cases hidden></section>' : ''}
@@ -478,6 +483,11 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   function paintBack(t) {
     if(!backButton)return;
     backButton.hidden=mapState!=='ready'||mapRow?.type!=='digital'||mapDialog.open;
+    const panel=map.querySelector('[data-map-back-panel]');
+    if(panel) panel.hidden=backButton.hidden;
+    const status=q('[data-back-status]');
+    const message=backState==='loading'?t.backLoading:backState==='backError'?t.backError:'';
+    if(status.textContent!==message) status.textContent=message;
     backButton.disabled=!!mapRead;
     backButton.textContent=backState==='visible'?t.hideBack:t.back;
     backButton.setAttribute('aria-expanded',String(backState==='visible'));
@@ -588,6 +598,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       for(const back of root.querySelectorAll('[data-list-return]')) back.textContent='‹ '+nav.back;
       accountView.querySelector('[data-account-access]').textContent=nav.accessTitle;
       accountView.querySelector('[data-account-state]').textContent=nav.state;
+      accountView.querySelector('[data-account-key-help]').textContent=nav.keyHelp;
       if(accountLanguage){
         q('[data-account-display]').textContent=nav.display;
         q('[data-account-language-label]').textContent=nav.language;
@@ -739,8 +750,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       frontButton.textContent=frontState==='visible'?t.hideFront:t.front;
       frontButton.setAttribute('aria-expanded',String(frontState==='visible'));
       if(frontState==='visible') frontView.firstChild.setAttribute('aria-label',t.frontTitle);
-      const message=frontState==='loading'?t.frontLoading:frontState==='error'?t.frontError:
-        backState==='loading'?t.backLoading:backState==='backError'?t.backError:'';
+      const message=frontState==='loading'?t.frontLoading:frontState==='error'?t.frontError:'';
       if(s12Status.textContent!==message) s12Status.textContent=message;
     }
     paintBack(t);

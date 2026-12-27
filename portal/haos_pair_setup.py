@@ -1,12 +1,13 @@
 """Pair fresh HAOS apps after separate operator approval of both public pins."""
 from contextlib import ExitStack, contextmanager
-from threading import Event, Thread
+from threading import Event, Lock, Thread
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from ipaddress import ip_address
 import json
 import os
 from pathlib import Path
+import secrets
 import socket
 import ssl
 import stat
@@ -805,6 +806,49 @@ def _managed_local_after_pair(options):
     return True
 
 
+class FirstPortalReview:
+    """One Ingress approval for a blank Portal. Never store or infer a peer pin."""
+    def __init__(self, local):
+        self.local = local
+        self.lock = Lock()
+        self.ready = Event()
+        self.deadline = 0
+        self.nonce = None
+        self.peer = None
+
+    def challenge(self, local):
+        with self.lock:
+            if self.ready.is_set() or local != self.local:
+                return None
+            if time.monotonic() >= self.deadline:
+                self.nonce = secrets.token_hex(32)
+                self.deadline = time.monotonic() + 300
+            return self.nonce
+
+    def approve(self, nonce, peer):
+        with self.lock:
+            if (self.ready.is_set() or time.monotonic() >= self.deadline
+                    or not self.nonce or not nonce.isascii() or not secrets.compare_digest(nonce, self.nonce)
+                    or len(peer) != 64 or any(c not in "0123456789abcdef" for c in peer)
+                    or peer == self.local or portal_setup_fingerprint() != self.local):
+                return False
+            self.peer = peer
+            self.ready.set()
+            return True
+
+
+def _blank_portal_review(options):
+    if (options.get("congregation_peer_transport") is not True or isolated_owned_login_image()
+            or set(options) - {"congregation_peer_transport", "fictional_catalog_followup",
+                               "private_device_login", "public_beta_login"}
+            or options.get("private_device_login", False) is not False
+            or options.get("public_beta_login", False) is not False
+            or os.path.lexists(PORTAL / _PORTAL_WITNESS_RECEIPT)):
+        return None
+    local = portal_setup_fingerprint()
+    return FirstPortalReview(local) if local else None
+
+
 @contextmanager
 def serve_portal_pairing(options,state,*,open_owned_accounts=None,open_owned_origin=None):
     """Start the paired listener after pairing; keep Ingress responsive.
@@ -820,13 +864,33 @@ def serve_portal_pairing(options,state,*,open_owned_accounts=None,open_owned_ori
     require(open_owned_origin is None or (callable(open_owned_accounts) and callable(open_owned_origin)))
     stopped = Event()
 
+    state.first_review = None
+
     def work():
+        active_options = options
         paired = False
         try:
             def waiting():
                 state.pair_help = "Portal venter i 90 sekunder. Start Desktop med Portalens fingeraftryk nu."
 
             result = pair_from_options("portal", options, listening=waiting)
+            if result == "setup" and open_owned_accounts is None:
+                review = _blank_portal_review(options)
+                if review is not None:
+                    state.first_review = review
+                    try:
+                        while not review.ready.wait(0.5):
+                            if stopped.is_set():
+                                return
+                        if stopped.is_set() or portal_setup_fingerprint() != review.local:
+                            return
+                        active_options = dict(options, peer_fingerprint=review.peer,
+                                              accept_desktop_witness_setup=True)
+                        require(_portal_first_pair_eligible(active_options))
+                        result = pair_from_options("portal", active_options, listening=waiting)
+                        require(result == "paired")
+                    finally:
+                        state.first_review = None
             if result == "setup":
                 state.pair_help = ("Se Portalens offentlige fingeraftryk i appens log i Home Assistant. "
                                    "Indtast Desktopens fingeraftryk og den separate versionsadresse i Portal.")
@@ -835,8 +899,8 @@ def serve_portal_pairing(options,state,*,open_owned_accounts=None,open_owned_ori
             accounts_factory, origin_factory = open_owned_accounts, open_owned_origin
             managed_local = False
             if accounts_factory is None and not stopped.is_set():
-                received_witness = _portal_received_witness(options)
-                require(not _portal_first_pair_eligible(options) or received_witness)
+                received_witness = _portal_received_witness(active_options)
+                require(not _portal_first_pair_eligible(active_options) or received_witness)
                 managed_local = _managed_local_after_pair(options)
                 if received_witness or managed_local:
                     from .haos_invitation_handoff import open_paired_group_mail_login

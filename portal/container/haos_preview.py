@@ -321,6 +321,22 @@ def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=
         response.headers.update(HEADERS)
         return response
 
+    if paired_connection and congregation_transport and not (rehearsal or device_login or public_beta):
+        @app.post("/approve-desktop")
+        async def approve_desktop(request: Request):
+            review = getattr(app.state, "first_review", None)
+            headers = request.headers
+            if (review is None or headers.get("sec-fetch-site") != "same-origin"
+                    or headers.get("content-length") != "64"
+                    or headers.get("content-type") != "text/plain"
+                    or not headers.get("x-ingress-path", "").startswith("/api/hassio_ingress/")
+                    or not headers.get("x-ltm-review")):
+                return Response(status_code=403)
+            raw = await request.body()
+            if len(raw) != 64 or not raw.isascii() or not review.approve(headers["x-ltm-review"], raw.decode()):
+                return Response(status_code=403)
+            return Response(status_code=202)
+
     @app.get("/health")
     def health():
         ok = app.state.path is not None and check(app.state.path)
@@ -358,6 +374,19 @@ def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=
                 if type(pin) is str and re.fullmatch(r"[a-f0-9]{64}", pin):
                     identity = (f'<p>Portalens offentlige fingeraftryk: '
                                 f'<code data-portal-pairing-identity>{pin}</code></p>')
+                    review = getattr(app.state, "first_review", None)
+                    nonce = review.challenge(pin) if review else None
+                    if nonce:
+                        identity += f'''<div data-review="{nonce}">
+                          <p>Gem først Portalens fingeraftryk og nøglerne i Desktop under Indstillinger → Portal.</p>
+                          <label>Desktops offentlige fingeraftryk
+                            <input data-desktop-pin autocomplete="off" spellcheck="false" maxlength="64">
+                          </label>
+                          <label><input type="checkbox" data-reviewed> Jeg har sammenlignet begge fingeraftryk
+                          og godkender, at Portal modtager sine nøgler fra denne Desktop.</label>
+                          <button type="button" data-approve disabled>Godkend Desktop i 90 sekunder</button>
+                          <p role="status">Godkendelsen åbner hverken privat eller offentlig browseradgang.</p>
+                        </div>'''
                     hint = ("Kontrollér fingeraftrykkene på Desktop og Portal, før du sammenkobler appsene. "
                             "Her vises kun Portalens offentlige identitet. Ingen parring er ændret.")
             panel = (f'<section class="panel" aria-labelledby="haos-pairing-title">'
@@ -404,6 +433,40 @@ def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=
         through_ingress = "fetch('./health', {cache: 'no-store', credentials: 'same-origin',"
         if script.count(original) != 1:
             raise RuntimeError("The HAOS preview health request needs updating")
+        if paired_connection and congregation_transport and not (rehearsal or device_login or public_beta):
+            script += r"""
+;(() => {
+  const box = document.querySelector('[data-review]');
+  if (!box) return;
+  if (!window.isSecureContext) {
+    box.querySelector('[role=status]').textContent = 'Åbn Home Assistant via HTTPS for at godkende Desktop.';
+    return;
+  }
+  const pin = box.querySelector('[data-desktop-pin]');
+  const check = box.querySelector('[data-reviewed]');
+  const button = box.querySelector('[data-approve]');
+  const status = box.querySelector('[role=status]');
+  pin.oninput = () => { check.checked = false; button.disabled = true; };
+  check.onchange = () => {
+    button.disabled = !check.checked || !/^[a-f0-9]{64}$/.test(pin.value);
+    status.textContent = check.checked && button.disabled ?
+      'Indtast alle 64 tegn fra Desktop.' : 'Der åbnes ingen browseradgang.';
+  };
+  button.onclick = async () => {
+    if (button.disabled || !check.checked) return;
+    button.disabled = check.disabled = pin.disabled = true;
+    try {
+      const result = await fetch('./approve-desktop', {method:'POST', mode:'same-origin',
+        credentials:'same-origin', redirect:'error', cache:'no-store',
+        headers:{'X-LTM-Review':box.dataset.review,'Content-Type':'text/plain'}, body:pin.value});
+      if (result.status !== 202) throw new Error();
+      status.textContent = 'Godkendelsen er modtaget. Genstart Desktop nu. Opdatér siden for at kontrollere parringen.';
+    } catch {
+      status.textContent = 'Godkendelsen kunne ikke bekræftes. Opdatér siden, og kontrollér status.';
+    }
+  };
+})();
+"""
         return Response(script.replace(original, through_ingress, 1), media_type="text/javascript")
 
     return app

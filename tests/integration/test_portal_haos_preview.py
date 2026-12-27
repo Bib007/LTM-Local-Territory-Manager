@@ -20,6 +20,49 @@ from haos_preview_restore_probe import load_fixture, restore
 
 
 class HaosPreview(unittest.IsolatedAsyncioTestCase):
+    async def test_one_ingress_review_only_for_blank_transport(self):
+        from portal import haos_pair_setup as pair
+        options = {"congregation_peer_transport": True, "public_beta_login": False,
+                   "private_device_login": False, "fictional_catalog_followup": False}
+        app = create_preview_app(paired_connection=True, congregation_transport=True, pairing_options=options)
+        local, peer = "a"*64, "b"*64
+        with tempfile.TemporaryDirectory() as work, patch.object(pair, "PORTAL", Path(work)), \
+                patch.object(pair, "isolated_owned_login_image", return_value=False), \
+                patch.object(pair, "portal_setup_fingerprint", return_value=local) as fingerprint:
+            for field in ("peer_fingerprint", "version_token", "paired_local_origin",
+                          "accept_desktop_witness_setup", "public_beta_login", "private_device_login"):
+                self.assertIsNone(pair._blank_portal_review(dict(options, **{field:True})))
+            review = app.state.first_review = pair._blank_portal_review(options)
+            app.state.pair_help = None
+            app.state.peer_listener_started = False
+            with patch("portal.haos_deployment.preparation_state", return_value="not_configured"):
+                page = (await request(app, INGRESS_PEER, "/"))[2]
+            nonce = review.challenge(local)
+            self.assertIn(f'data-review="{nonce}"'.encode(), page)
+            headers = [(b"x-ingress-path", b"/api/hassio_ingress/fixture"),
+                       (b"sec-fetch-site", b"same-origin"), (b"content-type", b"text/plain"),
+                       (b"content-length", b"64"), (b"x-ltm-review", nonce.encode())]
+
+            async def submit(ip=INGRESS_PEER, fields=headers, value=peer):
+                return (await request(app, ip, "/approve-desktop", method="POST",
+                                      headers=fields, body=value.encode()))[0]
+
+            self.assertEqual(await submit("127.0.0.1"), 403)
+            self.assertEqual(await submit(fields=headers[:-1]), 403)
+            self.assertEqual(await submit(value=local), 403)
+            self.assertEqual(await submit(value="X"*64), 403)
+            fingerprint.return_value = "c"*64
+            self.assertEqual(await submit(), 403)
+            fingerprint.return_value = local
+            review.deadline = 0
+            self.assertEqual(await submit(), 403)
+            headers[-1] = (b"x-ltm-review", review.challenge(local).encode())
+            self.assertEqual(await submit(), 202)
+            self.assertEqual(await submit(), 403)
+            self.assertEqual(review.peer, peer)
+            self.assertIsNone(review.challenge(local))
+            self.assertNotIn("peer_fingerprint", options)
+
     async def test_internal_pair_help_distinguishes_setup_from_pairing(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work) / "portal-synthetic"
