@@ -1,0 +1,34 @@
+name: 1.x beta package checks
+
+on:
+  pull_request:
+    paths:
+      - 'scripts/build_beta_1x.py'
+      - 'scripts/test_beta_1x.py'
+      - 'scripts/version_policy.py'
+      - 'scripts/build_beta.py'
+      - 'distrikt/**'
+      - '.github/workflows/beta-1x-check.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Check isolation and version policy
+        run: python -m unittest discover -s scripts -p test_beta_1x.py -v
+      - name: Build 1.x beta package
+        run: python scripts/build_beta_1x.py --output "$RUNNER_TEMP/ltm-beta-1x"
+      - name: Build Home Assistant container
+        run: docker build --build-arg BUILD_VERSION=beta-ci --build-arg BUILD_ARCH=amd64 --tag ltm-ha-beta-1x "$RUNNER_TEMP/ltm-beta-1x/distrikt"
+      - name: Check server and independent login cookie
+        run: |
+          docker run --rm --entrypoint python3 ltm-ha-beta-1x /opt/distrikt/app/server.py --help
+          docker run --rm --env LTM_CHANNEL=beta --entrypoint python3 ltm-ha-beta-1x -c "import sys,tempfile; sys.path.insert(0, '/opt/distrikt/app'); from access import Access; d=tempfile.TemporaryDirectory(); assert Access(d.name,'Fictional-pass-123').cookie_name=='distrikt_beta_1x_session'"
