@@ -1955,6 +1955,7 @@ function portalSetupSettings(cfg,{location='legacy'}={}){
   &&/^[a-f0-9]{64}$/.test(setup.desktop_setup_fingerprint)?`<section class="settingsSection" data-desktop-pairing-identity>
   <h3>${ui('Første parring')}</h3><p class="hint">${ui('Brug dette offentlige fingeraftryk, når Portal skal godkende Desktop. Kontrollér Portalens eget fingeraftryk separat. Visningen ændrer ikke parringen.')}</p>
   <p><code style="overflow-wrap:anywhere">${esc(setup.desktop_setup_fingerprint)}</code></p>
+  ${setup.first_pairing_reviewed===true?`<p class="hint" data-first-pairing-reviewed>${ui('Fingeraftrykket er gemt til næste opstart. Kontrollér, at Portal er klar, før du genstarter Desktop. Appsene er ikke parret endnu.')}</p>`:''}
   ${setup.can_stage_first_pairing===true?(securePortalMailEntry()?`<form id="portalFirstPairingForm">
    <label for="portalPeerPin">${ui('Portalens offentlige fingeraftryk')}</label>
    <input id="portalPeerPin" name="portal_pin" type="text" minlength="64" maxlength="64" pattern="[a-f0-9]{64}" required autocomplete="off" spellcheck="false">

@@ -899,6 +899,7 @@ const I18n={
   "Portalens offentlige fingeraftryk":"Portal public fingerprint",
   "Jeg har kontrolleret fingeraftrykket i Portalens egen visning.":"I checked the fingerprint in Portal itself.",
   "Gem til næste Desktop-opstart":"Save for the next Desktop startup",
+  "Fingeraftrykket er gemt til næste opstart. Kontrollér, at Portal er klar, før du genstarter Desktop. Appsene er ikke parret endnu.":"The fingerprint is saved for the next startup. Make sure Portal is ready before restarting Desktop. The apps are not paired yet.",
   "Brug den beskyttede lokale Desktop-adresse til at gemme Portalens fingeraftryk.":"Use the protected local Desktop address to save the Portal fingerprint.",
   "Gemt i Desktop. Portal skal være klar, før du genstarter Desktop. Ingen parring er ændret endnu.":"Saved in Desktop. Make sure Portal is ready before restarting Desktop. Pairing has not changed yet.",
 

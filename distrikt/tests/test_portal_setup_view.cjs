@@ -181,7 +181,10 @@ scope.window={isSecureContext:true,location:{protocol:'http:',hostname:'127.0.0.
 assert.match(scope.portalAdminPage(),/portalFirstPairingForm/);
 assert.match(scope.portalAdminPage(),/portal_pin_confirmed" type="checkbox" required/);
 
-assert.doesNotMatch(show(scope.state.settings),/data-desktop-pairing-identity/);
+assert.doesNotMatch(scope.portalAdminPage(),/data-first-pairing-reviewed/);
+scope.state.settings.portal_setup.first_pairing_reviewed=true;
+assert.match(scope.portalAdminPage(),/data-first-pairing-reviewed[^>]*>.*Appsene er ikke parret endnu/);
+assert.doesNotMatch(show(scope.state.settings),/data-desktop-pairing-identity|data-first-pairing-reviewed/);
 for (const state of ['paired','failed']) {
     scope.state.haos_pairing_state=state;
     assert.doesNotMatch(scope.portalAdminPage(),/data-desktop-pairing-identity/);

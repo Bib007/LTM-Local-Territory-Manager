@@ -575,6 +575,8 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
                     # Only the authenticated, explicitly reviewed local settings
                     # write is exposed. Startup still owns all pairing work.
                     server.haos_stage_first_pairing = lambda data: save_desktop_pairing_draft(store, options, data)
+                    server.haos_first_pairing_reviewed = lambda: load_desktop_pairing_draft(
+                        options, store.require("settings", "config")) is not options
         scope_work = None
         if congregation_transport and pairing in ("existing", "paired"):
             from portal.haos_peer_transport import (answer_portal_access_once,confirm_startup_connection,

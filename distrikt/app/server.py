@@ -75,6 +75,7 @@ class Server(ThreadingHTTPServer):
         self.haos_pairing_state=None
         self.haos_pairing_fingerprint=None
         self.haos_stage_first_pairing=None
+        self.haos_first_pairing_reviewed=None
         self.haos_transport_at_startup=None
         self.haos_data_version_at_startup=None
         self.haos_invitation_at_startup=None
@@ -197,6 +198,8 @@ class Server(ThreadingHTTPServer):
                             setup['desktop_setup_fingerprint'] = fingerprint
                             if callable(self.haos_stage_first_pairing):
                                 setup['can_stage_first_pairing'] = True
+                                if callable(self.haos_first_pairing_reviewed):
+                                    setup['first_pairing_reviewed'] = self.haos_first_pairing_reviewed() is True
                     required={'cards.view','loans.view','loans.issue','settings.manage','users.manage','roles.manage'}
                     if self.haos_invitation_at_startup is not None and not user['desk_only'] and required <= user['permissions']:
                         scoped['haos_invitation_at_startup']=self.haos_invitation_at_startup

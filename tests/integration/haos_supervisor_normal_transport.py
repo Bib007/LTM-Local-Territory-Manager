@@ -706,7 +706,12 @@ if action=="prepare":
            and setup.get("can_stage_first_pairing") is True,"f31-initial-setup-and-own-identity")
     expect(call("/api/portal/first-pairing",{"portal_pin":packet["portal_pin"],"confirmed":True})
            =={"state":"staged"},"f31-explicit-review")
-    expect(call("/api/state")["haos_pairing_state"]=="setup","f31-save-is-not-pairing")
+    saved=call("/api/state")
+    expect(saved["haos_pairing_state"]=="setup","f31-save-is-not-pairing")
+    status=saved["settings"]["portal_setup"]
+    expect(setup.get("first_pairing_reviewed") is False
+           and status.get("first_pairing_reviewed") is True
+           and packet["portal_pin"] not in json.dumps(status),"f31-review-reload-is-not-pairing")
 else:
     import time
     expect(action in ("paired","offline","paused") and set(packet)=={"action","administrator","baseline"},"f31-check-input")
