@@ -1,8 +1,10 @@
 """Supervisor-only, persistent fictional preview; never serves Portal authentication."""
 from contextlib import ExitStack, asynccontextmanager, contextmanager
+from html import escape
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import sys
@@ -332,8 +334,20 @@ def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=
             setup = preparation_state(Path("/config/ltm-deployment"), role="portal")
             hint = app.state.pair_help or _pairing_help(setup, enabled=congregation_transport,
                                  listening=app.state.peer_listener_started)
+            identity = ""
+            if (congregation_transport and pairing_options is not None
+                    and setup == "not_configured" and not app.state.peer_listener_started):
+                from portal.haos_pair_setup import portal_setup_fingerprint
+
+                pin = portal_setup_fingerprint()
+                if type(pin) is str and re.fullmatch(r"[a-f0-9]{64}", pin):
+                    identity = (f'<p>Portalens offentlige fingeraftryk: '
+                                f'<code data-portal-pairing-identity>{pin}</code></p>')
+                    hint = ("Kontrollér fingeraftrykkene på Desktop og Portal, før du sammenkobler appsene. "
+                            "Her vises kun Portalens offentlige identitet. Ingen parring er ændret.")
             panel = (f'<section class="panel" aria-labelledby="haos-pairing-title">'
-                     f'<h2 id="haos-pairing-title">Forbind til Desktop</h2><p>{hint}</p></section>')
+                     f'<h2 id="haos-pairing-title">Forbind til Desktop</h2>'
+                     f'<p>{escape(hint)}</p>{identity}</section>')
             source = source.replace('<div class="panels">', panel + '<div class="panels">', 1)
         if rehearsal:
             source = source.replace("HAOS-prøve: fiktive data.",

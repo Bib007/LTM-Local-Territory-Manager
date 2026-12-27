@@ -1027,8 +1027,9 @@ function portalPublisherPreview(setup){
      <button type="button" data-group-intent-adopt hidden>${ui('Bekræft spærringen i Portal')}</button>
      <button type="button" data-group-intent-prepare hidden>${ui('Klargør den godkendte målgruppe')}</button>
      <div data-group-transfer-mail hidden>
+      <p id="portalTransferTiming" class="hint">${ui('Send først, når modtageren er klar. Koden udløber hurtigt, og den nye adgangsnøgle skal oprettes med det samme.')}</p>
       <label for="portalTransferRecipient">${ui('Mailadresse til engangskoden')}</label>
-      <input id="portalTransferRecipient" data-group-mail-address type="email" autocomplete="off" maxlength="254" list="portalTransferRecipients">
+      <input id="portalTransferRecipient" data-group-mail-address type="email" autocomplete="off" maxlength="254" list="portalTransferRecipients" aria-describedby="portalTransferTiming">
       <datalist id="portalTransferRecipients" data-group-mail-choices></datalist>
       <button type="button" data-group-mail-review>${ui('Kontrollér mailadresse')}</button>
       <button type="button" data-group-mail-send hidden>${ui('Send engangskode på mail')}</button>
@@ -1928,6 +1929,20 @@ function portalSetupSettings(cfg,{location='legacy'}={}){
   verified:'Portalens invitationsmodtager var tilgængelig ved opstart. Ingen invitation er sendt.',
   unverified:'Portal svarede ved opstart, men invitationsmodtageren kunne ikke bekræftes.'
  }[state.haos_invitation_at_startup];
+ const firstPairing=onPortal&&(state.haos_pairing_state==='setup'||state.haos_pairing_state==='unconfirmed'&&setup.can_stage_first_pairing===true)
+  &&typeof setup.desktop_setup_fingerprint==='string'
+  &&/^[a-f0-9]{64}$/.test(setup.desktop_setup_fingerprint)?`<section class="settingsSection" data-desktop-pairing-identity>
+  <h3>${ui('Første parring')}</h3><p class="hint">${ui('Brug dette offentlige fingeraftryk, når Portal skal godkende Desktop. Kontrollér Portalens eget fingeraftryk separat. Visningen ændrer ikke parringen.')}</p>
+  <p><code style="overflow-wrap:anywhere">${esc(setup.desktop_setup_fingerprint)}</code></p>
+  ${setup.can_stage_first_pairing===true?(securePortalMailEntry()?`<form id="portalFirstPairingForm">
+   <label for="portalPeerPin">${ui('Portalens offentlige fingeraftryk')}</label>
+   <input id="portalPeerPin" name="portal_pin" type="text" minlength="64" maxlength="64" pattern="[a-f0-9]{64}" required autocomplete="off" spellcheck="false">
+   <label><input name="portal_pin_confirmed" type="checkbox" required> ${ui('Jeg har kontrolleret fingeraftrykket i Portalens egen visning.')}</label>
+   <button type="submit">${ui('Gem til næste Desktop-opstart')}</button>
+   <p role="status" data-first-pairing-result></p>
+   </form>`:`<p class="hint">${ui('Brug den beskyttede lokale Desktop-adresse til at gemme Portalens fingeraftryk.')}</p>`):''}
+  </section>`:'';
+
  const last=ui(PortalProbeDisplay.label(setup));
  const pause=`<p id="portalPauseScope" class="hint">${ui('Pausen gælder kun opsætningen på denne enhed. Den gemte adresse og lokale kort bevares. Det er ikke et nødstop for Portal.')}</p>
  <form id="portalDisableForm"><button type="submit" aria-describedby="portalPauseScope">${ui('Sæt lokal Portalopsætning på pause')}</button></form>`;
@@ -1944,7 +1959,7 @@ function portalSetupSettings(cfg,{location='legacy'}={}){
  ${setup.can_test_connection===true?`<button type="button" data-portal-connection-test>${ui('Test Portalforbindelse')}</button>
  <p class="hint" role="status" data-portal-connection-result>${last}</p>`:''}${!onPortal&&setup.can_preview_publisher===true?portalPublisherPreview(setup):''}${onPortal?'':issue()}`;
  return `<section class="${onPortal?'panel portalAdminConnection':'settingsSection'}" id="settings-portal" aria-labelledby="settings-portal-title">
- ${heading}${localDeployment?`<p class="hint" role="status">${ui(localDeployment)}</p>`:''}${startupTransport?`<p class="hint" role="status">${ui(startupTransport)}</p>`:''}${startupVersion?`<p class="hint" role="status">${ui(startupVersion)}</p>`:''}${startupInvitations?`<p class="hint" role="status">${ui(startupInvitations)}</p>`:''}${setup.state==='disabled'?
+ ${heading}${firstPairing}${localDeployment?`<p class="hint" role="status">${ui(localDeployment)}</p>`:''}${startupTransport?`<p class="hint" role="status">${ui(startupTransport)}</p>`:''}${startupVersion?`<p class="hint" role="status">${ui(startupVersion)}</p>`:''}${startupInvitations?`<p class="hint" role="status">${ui(startupInvitations)}</p>`:''}${setup.state==='disabled'?
  `<form id="portalEnableForm"><button type="submit">${ui('Aktivér Portal')}</button></form>`:
  `<p class="hint">${ui(Workspace.portalPairingLabel())}</p>
  ${!onSettings?pause:''}
@@ -2682,6 +2697,14 @@ case 'driveTransparencyForm':await mutate('settings.save',{drive_map_transparenc
 case 'portalEnableForm':await mutate('portal.setup.enable',{},{close:false,message:I18n.text('Indstillinger gemt')});break;
 case 'portalDisableForm':await mutate('portal.setup.disable',{},{close:false,message:I18n.text('Den lokale Portalopsætning er sat på pause.')});break;
 case 'portalAddressForm':await mutate('portal.setup.address',{origin:fields.origin},{close:false,message:I18n.text('Indstillinger gemt')});break;
+case 'portalFirstPairingForm':{
+ if(!securePortalMailEntry()||!fd.has('portal_pin_confirmed'))break;
+ const response=await(await api('/api/portal/first-pairing',{portal_pin:fields.portal_pin,confirmed:true})).json();
+ if(response.state!=='staged')throw new Error(I18n.text('Portal kunne ikke bekræfte ændringen.'));
+ form.querySelector('[data-first-pairing-result]').textContent=I18n.text('Gemt i Desktop. Portal skal være klar, før du genstarter Desktop. Ingen parring er ændret endnu.');
+ break;
+}
+
 case 'externalDataForm':await mutate('settings.save',{external_data_enabled:fd.has('external_data_enabled')},{close:false,message:I18n.text('Indstillinger gemt')});break;
 case 'historySettingsForm':await mutate('settings.save',{history_years:Number(fields.history_years)},{close:false,message:I18n.text('Indstillinger gemt')});break;
 case 'profileModeForm':{const side=form.dataset.side,profile={...defaultPrintProfile(side),...(state.settings.print_profiles?.[side]||{}),mode:fields.mode};await mutate('print.profile.save',{side,profile},{message:I18n.text('Printprofil gemt lokalt')});break;}

@@ -96,6 +96,7 @@ class InviteMailTests(unittest.TestCase):
         self.assertNotIn(self.handoff["code"],links.links[0])
         for version in ("htmlContent","textContent"):
             self.assertIn("Engangskode til gruppeflytning",payload[version])
+            self.assertIn("Brug koden med det samme. Den udløber hurtigt.",payload[version])
             self.assertIn("Vent på administratorens bekræftelse",payload[version])
             self.assertIn(self.handoff["code"],payload[version])
             self.assertNotIn("Jeg har en invitation",payload[version])

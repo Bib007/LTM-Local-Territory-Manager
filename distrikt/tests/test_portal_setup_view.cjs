@@ -169,6 +169,26 @@ assert.doesNotMatch(scope.portalAdminPage(),/portalPublisherPreviewForm/);
 allowAdmin=false;
 assert.equal(scope.portalAdminPage(),'');
 
+const pin='ab'.repeat(32);
+allowAdmin=true;
+scope.state={haos_pairing_state:'setup',settings:{portal_setup:{state:'setup',desktop_setup_fingerprint:pin}}};
+assert.match(scope.portalAdminPage(),new RegExp(`<code[^>]*>${pin}</code>`));
+scope.state.settings.portal_setup.can_stage_first_pairing=true;
+scope.window={isSecureContext:false,location:{protocol:'http:',hostname:'ha.local'}};
+assert.doesNotMatch(scope.portalAdminPage(),/portalFirstPairingForm/);
+scope.window={isSecureContext:true,location:{protocol:'http:',hostname:'127.0.0.1'}};
+assert.match(scope.portalAdminPage(),/portalFirstPairingForm/);
+assert.match(scope.portalAdminPage(),/portal_pin_confirmed" type="checkbox" required/);
+
+assert.doesNotMatch(show(scope.state.settings),/data-desktop-pairing-identity/);
+for (const state of ['paired','failed']) {
+    scope.state.haos_pairing_state=state;
+    assert.doesNotMatch(scope.portalAdminPage(),/data-desktop-pairing-identity/);
+}
+scope.state.haos_pairing_state='setup';
+scope.state.settings.portal_setup.desktop_setup_fingerprint='<invalid>';
+assert.doesNotMatch(scope.portalAdminPage(),/data-desktop-pairing-identity|<invalid>/);
+
 const test=require('node:test');
 test('the paired address shortcut submits the existing local form only when authorized and active',()=>{
  const begin=app.indexOf('function useProvisionedPortalOrigin(');

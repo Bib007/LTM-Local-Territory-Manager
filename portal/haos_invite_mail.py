@@ -88,7 +88,7 @@ def mail_payload(link, account, recipient, code, *, context=InviteMailContext(),
         intro = "Din administrator har godkendt en gruppeflytning i LTM Portal Beta."
         step_three = ("Indsæt koden under Engangskode til gruppeflytning, og opret din nye adgangsnøgle. "
                       "Vent på administratorens bekræftelse, før du logger ind.")
-        after = "Engangskoden udløber. Videresend den ikke."
+        after = "Brug koden med det samme. Den udløber hurtigt. Videresend den ikke."
         unexpected = "Forventede du ikke gruppeflytningen? Kontakt din administrator."
     contact_text = "\n".join(f"{role}: {name}" + (f" · {phone}" if phone else "")
                                for role,name,phone in contacts)

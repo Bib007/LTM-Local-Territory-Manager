@@ -514,9 +514,13 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
                 raise ValueError("Use the existing private password-only fictional HAOS workspace")
             lifetime.enter_context(sync.browser_lease_worker())
         elif congregation_transport:
-            from portal.haos_pair_setup import pair_from_options
+            from portal.haos_pair_setup import load_desktop_pairing_draft, pair_from_options
             try:
-                pairing = pair_from_options("desktop", options)
+                reviewed_options = (
+                    load_desktop_pairing_draft(options, store.require("settings", "config"))
+                    if normal_private_beta else options
+                )
+                pairing = pair_from_options("desktop", reviewed_options)
             except (ValueError, OSError, TypeError, RuntimeError):
                 print("Parring ikke bekræftet. Kontrollér fingeraftryk, versionsadresse og Portalens status. "
                       "Bevar eksisterende opsætning.", flush=True)
@@ -527,6 +531,15 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
             from haos_peer_registry import desktop_pairing_status
 
             server.haos_pairing_state = desktop_pairing_status(pairing)
+            if normal_private_beta and pairing in ("setup", "failed"):
+                from portal.haos_pair_setup import (can_stage_desktop_pairing, desktop_setup_fingerprint,
+                                                    save_desktop_pairing_draft)
+                if pairing == "setup" or can_stage_desktop_pairing(options):
+                    server.haos_pairing_fingerprint = desktop_setup_fingerprint
+                if can_stage_desktop_pairing(options):
+                    # Only the authenticated, explicitly reviewed local settings
+                    # write is exposed. Startup still owns all pairing work.
+                    server.haos_stage_first_pairing = lambda data: save_desktop_pairing_draft(store, options, data)
         scope_work = None
         if congregation_transport and pairing in ("existing", "paired"):
             from portal.haos_peer_transport import (answer_portal_access_once,confirm_startup_connection,

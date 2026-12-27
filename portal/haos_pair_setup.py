@@ -141,6 +141,79 @@ def _identity(root, role):
     return folder, cert.public_bytes(ser.Encoding.DER)
 
 
+def _setup_fingerprint(root, role):
+    """Read an initial public identity without creating or changing pairing."""
+    try:
+        _safe_ancestors(root)
+        _private(root, directory=True)
+        if os.path.lexists(root / FILE) or os.path.lexists(root / (role + "-peer")):
+            return None
+        folder = root / "pairing-identity"
+        _private(folder, directory=True)
+        public = folder / "app.pem"
+        _private(public)
+        cert = x509.load_pem_x509_certificate(public.read_bytes())
+        return cert.fingerprint(hashes.SHA256()).hex()
+    except (OSError, ValueError):
+        return None
+
+
+def desktop_setup_fingerprint():
+    return _setup_fingerprint(DESKTOP, "desktop")
+
+
+def portal_setup_fingerprint():
+    return _setup_fingerprint(PORTAL, "portal")
+
+
+DESKTOP_PAIR_DRAFT = "portal_setup_staged_pair"
+
+
+def can_stage_desktop_pairing(options):
+    """Reuse the approved witness credentials; never replace a legacy peer pin."""
+    token = options.get("version_token")
+    return (options.get("congregation_peer_transport") is True
+            and not options.get("peer_fingerprint")
+            and options.get("version_origin", "") in ("", "https://" + _version_host())
+            and type(token) is str and _TOKEN.fullmatch(token) is not None)
+
+
+def desktop_pairing_draft(options, request):
+    """Validate an explicit first-pairing review without making network calls."""
+    require(can_stage_desktop_pairing(options))
+    own = desktop_setup_fingerprint()
+    require(own is not None and type(request) is dict
+            and set(request) == {"portal_pin", "confirmed"} and request["confirmed"] is True)
+    peer = pin(request["portal_pin"])
+    require(peer != own)
+    return {"desktop_pin": own, "portal_pin": peer, "version_origin": "https://" + _version_host()}
+
+
+def save_desktop_pairing_draft(store, options, request):
+    """Persist only public, bind-to-installation setup metadata after review."""
+    with store.lock, store.transaction():
+        config = dict(store.require("settings", "config"))
+        require(config.get("portal_opt_in") is True)
+        config[DESKTOP_PAIR_DRAFT] = desktop_pairing_draft(options, request)
+        store.put("settings", config)
+    return {"state": "staged"}
+
+
+def load_desktop_pairing_draft(options, config):
+    """Apply the local review only on a later startup of the exact Desktop identity."""
+    saved = config.get(DESKTOP_PAIR_DRAFT)
+    if (config.get("portal_opt_in") is not True or not can_stage_desktop_pairing(options)
+            or type(saved) is not dict
+            or set(saved) != {"desktop_pin", "portal_pin", "version_origin"}):
+        return options
+    try:
+        current = desktop_pairing_draft(options, {"portal_pin": saved["portal_pin"], "confirmed": True})
+        require(current == saved)
+    except (ValueError, PermissionError):
+        return options
+    return dict(options, peer_fingerprint=current["portal_pin"], version_origin=current["version_origin"])
+
+
 def _send(sock, data):
     require(0 < len(data) <= 4096)
     sock.sendall(len(data).to_bytes(2, "big") + data)

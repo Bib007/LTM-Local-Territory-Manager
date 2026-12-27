@@ -449,6 +449,61 @@ class ProfilesIntegrationTests(unittest.TestCase):
         self.assertEqual(setup()['origin'], original)
         self.assertNotIn('last_probe', setup())
 
+    def test_f31_initial_pairing_fingerprint_is_current_admin_only(self):
+        calls = []
+        public = 'a' * 64
+        self.server.haos_pairing_state = 'setup'
+        self.server.haos_pairing_fingerprint = lambda: calls.append(True) or public
+        initial = self.state(self.admin)
+        self.assertNotIn('desktop_setup_fingerprint',initial['settings']['portal_setup'])
+        self.assertEqual(calls, [])
+        self.change(self.admin,initial,'portal.setup.enable',{})
+        calls.clear()  # The authorized enable response may include fresh state.
+        reader,_,_ = self.reader(['cards.view','settings.manage','users.manage'])
+        self.assertNotIn('desktop_setup_fingerprint',json.dumps(self.state(reader)))
+        self.assertEqual(calls, [])
+        admin = self.state(self.admin)
+        self.assertEqual(admin['settings']['portal_setup']['desktop_setup_fingerprint'],public)
+        self.assertEqual(calls,[True])
+        self.server.haos_pairing_state = 'paired'
+        self.assertNotIn('desktop_setup_fingerprint',self.state(self.admin)['settings']['portal_setup'])
+        self.assertEqual(calls,[True])
+        self.server.haos_pairing_state = 'setup'
+        self.change(self.admin,self.state(self.admin),'portal.setup.disable',{})
+        self.assertNotIn('desktop_setup_fingerprint',self.state(self.admin)['settings']['portal_setup'])
+
+    def test_f31_first_pairing_write_uses_current_admin_and_loopback_origin(self):
+        from portal import haos_pair_setup
+        path = "/api/portal/first-pairing"
+        request = {"portal_pin": "ab" * 32, "confirmed": True}
+        options = {"congregation_peer_transport": True, "version_token": "x" * 43}
+        draft_key = haos_pair_setup.DESKTOP_PAIR_DRAFT
+        own = "cd" * 32
+        self.server.haos_pairing_state = "setup"
+        self.server.haos_stage_first_pairing = lambda data: haos_pair_setup.save_desktop_pairing_draft(
+            self.store, options, data)
+        reader,_,_ = self.reader(["cards.view","settings.manage","users.manage"])
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self.value(path, request, self.admin)
+        self.assertEqual(error.exception.code, 403)
+        self.change(self.admin,self.state(self.admin),"portal.setup.enable",{})
+        for session, extra in ((reader, None), (self.admin, {"Origin": "https://elsewhere.invalid"})):
+            with self.assertRaises(urllib.error.HTTPError) as error:
+                self.request(path, request, session, extra)
+            self.assertEqual(error.exception.code, 403)
+        self.assertNotIn(draft_key, self.store.require("settings", "config"))
+        with patch.object(haos_pair_setup, "desktop_setup_fingerprint", return_value=own):
+            self.assertEqual(self.value(path, request, self.admin), {"state": "staged"})
+            cfg = self.store.require("settings", "config")
+            self.assertEqual(cfg[draft_key]["portal_pin"], request["portal_pin"])
+            self.assertNotIn(draft_key, self.state(self.admin)["settings"])
+            self.assertEqual(haos_pair_setup.load_desktop_pairing_draft(
+                options, cfg)["peer_fingerprint"], request["portal_pin"])
+        self.server.haos_pairing_state = "paired"
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self.value(path, request, self.admin)
+        self.assertEqual(error.exception.code, 403)
+
     def test_f31_origin_policy_http_admits_only_current_admin_with_portal_enabled(self):
         calls = []
         uri = '/api/portal/origin-policy'

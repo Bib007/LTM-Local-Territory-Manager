@@ -47,6 +47,28 @@ class HaosPreview(unittest.IsolatedAsyncioTestCase):
                 async with ordinary.router.lifespan_context(ordinary):
                     self.assertNotIn(b"Forbind til Desktop", (await request(ordinary, INGRESS_PEER, "/"))[2])
 
+    async def test_initial_public_portal_pin_only_appears_in_ingress_before_pairing(self):
+        pin = "ab" * 32
+        with tempfile.TemporaryDirectory() as work:
+            for setup, enabled, value in (("not_configured", True, pin),
+                                          ("configured", True, pin),
+                                          ("not_configured", False, pin),
+                                          ("not_configured", True, "<script>")):
+                app = create_preview_app(paired_connection=True, congregation_transport=enabled,
+                                         pairing_options={})
+                with patch.object(storage, "_persistent_root", return_value=Path(work) / "portal"), patch(
+                        "portal.haos_pair_setup.serve_portal_pairing", return_value=nullcontext()), patch(
+                        "portal.haos_deployment.preparation_state", return_value=setup), patch(
+                        "portal.haos_pair_setup.portal_setup_fingerprint", return_value=value) as read_pin:
+                    async with app.router.lifespan_context(app):
+                        self.assertEqual((await request(app, "192.0.2.7", "/"))[0], 403)
+                        status, _, page = await request(app, INGRESS_PEER, "/")
+                        self.assertEqual(status, 200)
+                        self.assertEqual(read_pin.call_count, int(enabled and setup == "not_configured"))
+                        self.assertEqual(pin.encode() in page, enabled and setup == "not_configured" and value == pin)
+                        self.assertNotIn(b"<script>", page)
+                        self.assertNotIn(pin.encode(), (await request(app, INGRESS_PEER, "/health"))[2])
+
     def test_isolated_owned_login_requires_exact_test_mode(self):
         from portal.container.haos_preview import _isolated_owned_login,_open_isolated_invitation_runtime
 

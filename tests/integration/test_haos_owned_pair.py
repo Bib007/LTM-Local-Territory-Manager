@@ -29,6 +29,51 @@ import test_portal_d19_pairing as fixture
 
 
 class HAOSOwnedPairTests(fixture.PairingTests):
+    def test_desktop_setup_fingerprint_only_reads_existing_public_identity(self):
+        from hashlib import sha256
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(haos_pair_setup, "DESKTOP", root):
+                self.assertIsNone(haos_pair_setup.desktop_setup_fingerprint())
+                self.assertEqual(list(root.iterdir()), [])
+                folder, certificate = haos_pair_setup._identity(root, "desktop")
+                self.assertEqual(haos_pair_setup.desktop_setup_fingerprint(), sha256(certificate).hexdigest())
+                public = folder / "app.pem"
+                public.chmod(0o644)
+                self.assertIsNone(haos_pair_setup.desktop_setup_fingerprint())
+                public.chmod(0o600)
+                (root / "desktop-peer").mkdir()
+                self.assertIsNone(haos_pair_setup.desktop_setup_fingerprint())
+
+    def test_first_pair_review_never_overrides_legacy_or_applies_after_pause_or_identity_change(self):
+        own, peer = "aa" * 32, "bb" * 32
+        switches = {"congregation_peer_transport": True, "version_token": "x" * 43}
+        draft_key = haos_pair_setup.DESKTOP_PAIR_DRAFT
+        with patch.object(haos_pair_setup, "desktop_setup_fingerprint", return_value=own) as public:
+            saved = haos_pair_setup.desktop_pairing_draft(switches, {"portal_pin": peer, "confirmed": True})
+            self.assertEqual(set(saved), {"desktop_pin", "portal_pin", "version_origin"})
+            with self.assertRaises(PermissionError):
+                haos_pair_setup.desktop_pairing_draft(switches, {"portal_pin": own, "confirmed": True})
+            with self.assertRaises(PermissionError):
+                haos_pair_setup.desktop_pairing_draft(switches, {"portal_pin": peer, "confirmed": False})
+            with self.assertRaises(PermissionError):
+                haos_pair_setup.desktop_pairing_draft(switches, {"portal_pin": peer, "confirmed": True,
+                                                                 "version_origin": "https://other.invalid"})
+            config = {"portal_opt_in": True, draft_key: saved}
+            result = haos_pair_setup.load_desktop_pairing_draft(switches, config)
+            self.assertEqual(result["peer_fingerprint"], peer)
+            self.assertEqual(result["version_token"], switches["version_token"])
+            for legacy in (dict(switches, peer_fingerprint="cc" * 32),
+                           dict(switches, version_origin="https://other.invalid"),
+                           dict(switches, version_token=""),
+                           dict(switches, congregation_peer_transport=False)):
+                self.assertIs(haos_pair_setup.load_desktop_pairing_draft(legacy, config), legacy)
+            self.assertIs(haos_pair_setup.load_desktop_pairing_draft(
+                switches, dict(config, portal_opt_in=False)), switches)
+            for identity in ("dd" * 32, None):
+                public.return_value = identity
+                self.assertIs(haos_pair_setup.load_desktop_pairing_draft(switches, config), switches)
+
     def test_startup_retries_contact_but_never_data_version(self):
         with patch.object(haos_peer_transport, "sleep") as pause:
             with patch.object(haos_peer_transport, "probe_portal_transport",

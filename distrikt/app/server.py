@@ -73,6 +73,8 @@ class Server(ThreadingHTTPServer):
         self.portal_last_probe=None  # Local display only. Never evidence of pairing.
         self.haos_deployment_state=None  # Installed only by the HAOS beta launcher.
         self.haos_pairing_state=None
+        self.haos_pairing_fingerprint=None
+        self.haos_stage_first_pairing=None
         self.haos_transport_at_startup=None
         self.haos_data_version_at_startup=None
         self.haos_invitation_at_startup=None
@@ -185,6 +187,16 @@ class Server(ThreadingHTTPServer):
                             if self.haos_pairing_state == 'paired':
                                 from portal.haos_deployment import BETA_ORIGIN
                                 setup['provisioned_origin'] = BETA_ORIGIN
+                    if (setup.get('state') == 'setup'
+                            and (self.haos_pairing_state == 'setup'
+                                 or self.haos_pairing_state == 'unconfirmed' and callable(self.haos_stage_first_pairing))
+                            and callable(self.haos_pairing_fingerprint) and not user['desk_only']
+                            and {'settings.manage','users.manage','roles.manage'} <= user['permissions']):
+                        fingerprint = self.haos_pairing_fingerprint()
+                        if fingerprint is not None:
+                            setup['desktop_setup_fingerprint'] = fingerprint
+                            if callable(self.haos_stage_first_pairing):
+                                setup['can_stage_first_pairing'] = True
                     required={'cards.view','loans.view','loans.issue','settings.manage','users.manage','roles.manage'}
                     if self.haos_invitation_at_startup is not None and not user['desk_only'] and required <= user['permissions']:
                         scoped['haos_invitation_at_startup']=self.haos_invitation_at_startup
@@ -548,6 +560,16 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                 if not self.server.profiles.enabled or not self.profile_user or self.server.haos_publisher_preview is None:
                     raise PermissionError()
                 return self.send(self.server.haos_publisher_preview(self.profile_token(), data))
+            if self.path=='/api/portal/first-pairing':
+                stage = self.server.haos_stage_first_pairing
+                user = self.profile_user
+                if (not self.server.profiles.enabled or not user or user.get("desk_only")
+                        or not {"settings.manage", "users.manage", "roles.manage"} <= user["permissions"]
+                        or self.server.haos_pairing_state not in ("setup", "unconfirmed") or not callable(stage)
+                        or (self.server.store.get("settings", "config") or {}).get("portal_opt_in") is not True
+                        or self.headers.get("Origin") != f"http://127.0.0.1:{self.server.server_port}"):
+                    raise PermissionError()
+                return self.send(stage(data))
             if self.path=='/api/portal/origin-policy':
                 admin = getattr(self.server,'haos_origin_admin',None)
                 if (not self.server.profiles.enabled or not self.profile_user
