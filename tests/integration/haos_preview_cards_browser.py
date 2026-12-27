@@ -13,7 +13,10 @@ from test_portal_haos_smoke import request
 
 async def reviewed_documents(browser, width):
     """Render synthetic list and detail replies. No real credentials or protected reads."""
-    html = """<html lang="da"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/portal.css"><body class="haos-portal"><main class="frame"><section id="portal-login" class="reviewed-portal-cards"></section></main>
+    html = """<html lang="da"><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/portal.css"><body class="haos-portal"><header class="shell-header"><div class="frame haos-header">
+<div class="brand"><span class="haos-mark"></span>LTM Portal <span class="haos-beta">Beta</span></div>
+<label class="locale"><span>Sprog</span><select><option>Dansk</option><option>English</option></select></label>
+</div></header><main class="frame"><section id="portal-login" class="reviewed-portal-cards"></section></main>
 <script type="module">
 import {mountPortalLogin} from './portal-login.mjs';
 Object.defineProperty(navigator,'credentials',{value:{get:async()=>({toJSON:()=>({})})}});
@@ -42,11 +45,13 @@ mountPortalLogin(document.querySelector('section'),{accountId:crypto.randomUUID(
     await page.click("[data-auth-login]")
     await page.click("[data-auth-continue]")
     await page.wait_for_selector('[data-map-index="0"]')
-    await page.click('[data-territory-tab="account"]')
+    await page.click(".portal-account-shortcut")
+    await expect(page.locator("#portal-account-title")).to_be_focused()
     await expect(page.locator("[data-account-key-help]")).to_be_visible()
     await page.click('[data-territory-tab="mine"]')
     await page.click('[data-map-index="0"]')
     await page.wait_for_selector("[data-map-back-panel]")
+    await expect(page.locator(".portal-account-shortcut")).to_be_hidden()
     assert await page.locator(".territory-document-section:visible").count() == 2
     assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth && reads === 0")
     assert (await page.locator("[data-back]").bounding_box())["height"] >= 44

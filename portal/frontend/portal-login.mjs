@@ -46,9 +46,9 @@ const words = {
   }
 };
 const navCopy = {
-  da:{label:'Portal-navigation',mine:'Mine kort',available:'Ledige kort',account:'Min konto',
+  da:{label:'Portal-navigation',mine:'Mine kort',available:'Ledige kort',account:'Min konto',openAccount:'Åbn Min konto',
       keyHelp:'Brug enhedens skærmlås, når Portal beder om din adgangsnøgle.',state:'Du er logget ind med din adgangsnøgle.',display:'Visning',language:'Sprog i Portal',back:'Tilbage til Mine distrikter',mineIntro:'Her er dine aktuelle distriktskort.',availableIntro:'Tag et ledigt digitalt distriktskort, når du har brug for det.',seeAvailable:'Se ledige digitale distrikter →',accessTitle:'Adgangsnøgle',shortcutTitle:'Føj Portal til hjemmeskærmen',shortcut:'På iPhone: Åbn Del i Safari og vælg Føj til hjemmeskærm. På Android: Åbn menuen i Chrome og vælg Føj til startskærm.'},
-  en:{label:'Portal navigation',mine:'My cards',available:'Available cards',account:'My account',
+  en:{label:'Portal navigation',mine:'My cards',available:'Available cards',account:'My account',openAccount:'Open my account',
       keyHelp:'Use your device screen lock when Portal asks for your passkey.',state:'You are signed in with your passkey.',display:'Display',language:'Portal language',back:'Back to My territories',mineIntro:'Here are your current territories.',availableIntro:'Take an available digital territory when you need one.',seeAvailable:'See available digital territories →',accessTitle:'Passkey',shortcutTitle:'Add Portal to your home screen',shortcut:'On iPhone, use Share in Safari and choose Add to Home Screen. On Android, open the Chrome menu and choose Add to Home screen.'}
 };
 const navIcons = {
@@ -406,6 +406,24 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   const mountAuxPanel=mountProposal??mountStatistics??mountCongregation;
   const statsToggle=q('[data-stats-toggle]');
   const mobileNav=q('.haos-territory-nav'), accountView=q('[data-portal-account]');
+  const header = mobileNav && root.ownerDocument.querySelector('.haos-portal .haos-header');
+  const accountShortcut = header ? document.createElement('button') : null;
+  if(accountShortcut){
+    accountShortcut.type='button';
+    accountShortcut.className='portal-account-shortcut';
+    accountShortcut.hidden=true;
+    accountShortcut.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 6 0 0 1 16 0v2"/></svg>';
+    accountShortcut.addEventListener('click',()=>{
+      if(mobileNav.hidden || root.inert || disposed) return;
+      mobileNav.querySelector('[data-territory-tab="account"]').click();
+      if(!accountView.hidden){
+        const title=accountView.querySelector('h2');
+        title.tabIndex=-1;
+        title.focus();
+      }
+    });
+    header.append(accountShortcut);
+  }
   const navigationResult=q('[data-claim-navigation-result]');
   let territoryTab='mine',statsOpen=false;
   mobileNav?.addEventListener('click', event=>{
@@ -587,6 +605,11 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     if (mobileNav) {
       const nav=navCopy[lang];
       mobileNav.hidden=stage!=='confirmed'||!!mapRow||!!actionDraft||!!claimRow||statsOpen;
+      if(accountShortcut){
+        accountShortcut.hidden=mobileNav.hidden||territoryTab==='account';
+        accountShortcut.setAttribute('aria-label',nav.openAccount);
+        accountShortcut.title=nav.openAccount;
+      }
       mobileNav.setAttribute('aria-label',nav.label);
       for(const button of mobileNav.querySelectorAll('button')){
         button.querySelector('span').textContent=nav[button.dataset.territoryTab];
@@ -1386,6 +1409,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   root.hidden = false;
   paint();
   return () => {
+    accountShortcut?.remove();
     disposed = true; showForm(false); drop();ibPanel?.dispose();ibCases?.dispose();ibNote?.dispose();ibAddress?.dispose();
     document.removeEventListener('portal-language-change', paint);
     window.removeEventListener('pagehide', leaving);

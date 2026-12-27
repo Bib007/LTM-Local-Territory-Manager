@@ -93,6 +93,46 @@ class HaosPreview(unittest.IsolatedAsyncioTestCase):
             provisioned.return_value = None
             self.assertIsNone(pair._reviewed_connector(installation, epoch))
 
+    async def test_review_wakes_only_the_fresh_worker_and_requires_a_receipt(self):
+        from portal import haos_pair_setup as pair
+        from threading import Event
+        from types import SimpleNamespace
+        state = SimpleNamespace(peer_listener_started=False)
+        options = dict(congregation_peer_transport=True, private_device_login=False, public_beta_login=False)
+        local, peer = "a"*64, "b"*64
+        reviewed = Event()
+        seen = []
+
+        def ceremony(role, inputs, **kwargs):
+            seen.append((role, dict(inputs)))
+            if len(seen) == 1:
+                return "setup"
+            reviewed.set()
+            return "paired"
+
+        with tempfile.TemporaryDirectory() as work, patch.object(pair, "PORTAL", Path(work)), \
+                patch.object(pair, "isolated_owned_login_image", return_value=False), \
+                patch.object(pair, "portal_setup_fingerprint", return_value=local), \
+                patch.object(pair, "pair_from_options", side_effect=ceremony), \
+                patch.object(pair, "_portal_received_witness", return_value=False) as receipt, \
+                patch("portal.haos_peer_transport.portal_transport_service") as listener:
+            with pair.serve_portal_pairing(options, state):
+                for _ in range(100):
+                    if state.first_review:
+                        break
+                    await asyncio.sleep(.01)
+                review = state.first_review
+                self.assertIsNotNone(review)
+                self.assertEqual(seen, [("portal", options)])
+                self.assertTrue(review.approve(review.challenge(local), peer))
+                self.assertTrue(await asyncio.to_thread(reviewed.wait, 2))
+            expected = dict(options, peer_fingerprint=peer, accept_desktop_witness_setup=True)
+            self.assertEqual(seen, [("portal", options), ("portal", expected)])
+            receipt.assert_called_once_with(expected)
+            listener.assert_not_called()
+            self.assertFalse(state.peer_listener_started)
+            self.assertIsNone(state.first_review)
+
     async def test_internal_pair_help_distinguishes_setup_from_pairing(self):
         with tempfile.TemporaryDirectory() as work:
             root = Path(work) / "portal-synthetic"
