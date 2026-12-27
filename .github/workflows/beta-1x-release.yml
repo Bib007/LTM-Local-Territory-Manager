@@ -1,5 +1,8 @@
 name: HA 1.x beta release
 on:
+  push:
+    branches: [develop]
+    paths: ['distrikt/**', 'scripts/**', 'homeassistant/**', 'docs/BETA*.md', '.github/workflows/beta-1x-release.yml']
   workflow_dispatch:
 permissions:
   contents: read
