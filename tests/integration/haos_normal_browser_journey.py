@@ -27,7 +27,7 @@ def _open_available_card_list(page, *, beta4):
     return page.locator("[data-available-load]")
 
 
-def _exercise_installed_narrow_map(page, name):
+def _exercise_installed_narrow_map(page, name, reached):
     """Normal private Portal map; no actual browser handoff or external Maps request."""
     from playwright.sync_api import expect
 
@@ -37,13 +37,17 @@ def _exercise_installed_narrow_map(page, name):
     page.set_viewport_size({"width":320,"height":700})
     viewport = page.locator("[data-map-viewport]")
     transform = page.locator("[data-map-transform]")
+    reached("zoom")
     page.get_by_role("button",name="Zoom in",exact=True).click()
+    reached("rotate")
     page.get_by_role("button",name="Rotate 45°",exact=True).click()
+    reached("pan")
     viewport.press("ArrowRight")
     adjusted = transform.get_attribute("transform")
     if not adjusted or not all(token in adjusted for token in ("translate(18 0)","rotate(45)","scale(1.25)")):
         raise ValueError("Fictional map controls did not change the local view")
 
+    reached("maps-intercept")
     page.evaluate("""() => {
         window.fixtureMapHandoffs = [];
         window.fixtureOriginalOpen = window.open;
@@ -51,10 +55,12 @@ def _exercise_installed_narrow_map(page, name):
     }""")
     try:
         maps = page.get_by_role("button",name="Open in Google Maps",exact=True)
+        reached("maps-decline")
         page.once("dialog",lambda dialog:dialog.dismiss())
         maps.click()
         if page.evaluate("window.fixtureMapHandoffs") != []:
             raise ValueError("Declining Maps unexpectedly opened a window")
+        reached("maps-confirm")
         page.once("dialog",lambda dialog:dialog.accept())
         maps.click()
         # This is the center of the fixture boundary from the ordinary
@@ -69,28 +75,36 @@ def _exercise_installed_narrow_map(page, name):
             delete window.fixtureOriginalOpen;
             delete window.fixtureMapHandoffs;
         }""")
+    reached("lock")
     page.get_by_role("button",name="Lock map",exact=True).click()
     expect(page.get_by_role("button",name="Zoom in",exact=True)).to_be_disabled()
     if viewport.evaluate("(el) => getComputedStyle(el).touchAction") != "auto":
         raise ValueError("Locking the fictional map did not restore native scrolling")
+    reached("fullscreen")
     page.get_by_role("button",name="Large map",exact=True).click()
     dialog = page.locator("[data-map-dialog]")
     expect(dialog).to_be_visible()
     hint = dialog.locator("[data-map-rotate]")
+    reached("portrait-hint")
     expect(hint).to_be_visible()
     page.set_viewport_size({"width":700,"height":320})
     expect(hint).to_be_hidden()
+    reached("fullscreen-close")
     page.keyboard.press("Escape")
     expect(dialog).to_be_hidden()
     expect(transform).to_have_attribute("transform",adjusted)
     expect(page.get_by_role("button",name="Unlock map",exact=True)).to_be_visible()
+    reached("back")
     page.go_back(wait_until="commit")
     expect(page.locator("[data-map-body]")).to_be_hidden()
     button=page.get_by_role("button",name=f"View map · {name}",exact=True)
+    reached("back-card-list")
     expect(button).to_be_visible()
+    reached("forward")
     page.go_forward(wait_until="commit")
     expect(page.locator("[data-map-body]")).to_be_hidden()
     page.set_viewport_size(original)
+    reached("reopen")
     button.click()
     expect(page.locator("[data-map-body]")).to_be_visible()
     print("Installed Portal narrow browser confirmed map locking, rotation, Back and center-only Maps.",flush=True)
@@ -286,7 +300,10 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
             page.locator("[data-map-body]").wait_for()
             if exercise_mobile_map and not beta4_before_upgrade:
                 phase = "card-e67-installed-narrow-map-and-maps"
-                _exercise_installed_narrow_map(page, name)
+                def reached(step):
+                    nonlocal phase
+                    phase = "card-e67-" + step
+                _exercise_installed_narrow_map(page, name, reached)
             page.get_by_role("button", name="Show S-12 front", exact=True).click()
             page.locator("#portal-s12-front canvas").wait_for()
             page.get_by_role("button",name="Show S-12 back",exact=True).click()
