@@ -27,11 +27,81 @@ def _open_available_card_list(page, *, beta4):
     return page.locator("[data-available-load]")
 
 
+def _exercise_installed_narrow_map(page, name):
+    """Normal private Portal map; no actual browser handoff or external Maps request."""
+    from playwright.sync_api import expect
+
+    original = page.viewport_size
+    if not isinstance(original, dict):
+        raise ValueError("A disposable browser viewport is required")
+    page.set_viewport_size({"width":320,"height":700})
+    viewport = page.locator("[data-map-viewport]")
+    transform = page.locator("[data-map-transform]")
+    page.get_by_role("button",name="Zoom in",exact=True).click()
+    page.get_by_role("button",name="Rotate 45°",exact=True).click()
+    viewport.press("ArrowRight")
+    adjusted = transform.get_attribute("transform")
+    if not adjusted or not all(token in adjusted for token in ("translate(18 0)","rotate(45)","scale(1.25)")):
+        raise ValueError("Fictional map controls did not change the local view")
+
+    page.evaluate("""() => {
+        window.fixtureMapHandoffs = [];
+        window.fixtureOriginalOpen = window.open;
+        window.open = (...args) => { window.fixtureMapHandoffs.push(args); };
+    }""")
+    try:
+        maps = page.get_by_role("button",name="Open in Google Maps",exact=True)
+        page.once("dialog",lambda dialog:dialog.dismiss())
+        maps.click()
+        if page.evaluate("window.fixtureMapHandoffs") != []:
+            raise ValueError("Declining Maps unexpectedly opened a window")
+        page.once("dialog",lambda dialog:dialog.accept())
+        maps.click()
+        # This is the center of the fixture boundary from the ordinary
+        # Desktop map editor, not the current viewport or protected address.
+        if page.evaluate("window.fixtureMapHandoffs") != [[
+            "https://www.google.com/maps/search/?api=1&query=55.55250%2C9.75250",
+            "_blank","noopener,noreferrer"]]:
+            raise ValueError("The installed viewer did not hand off only the territory center")
+    finally:
+        page.evaluate("""() => {
+            window.open=window.fixtureOriginalOpen;
+            delete window.fixtureOriginalOpen;
+            delete window.fixtureMapHandoffs;
+        }""")
+    page.get_by_role("button",name="Lock map",exact=True).click()
+    expect(page.get_by_role("button",name="Zoom in",exact=True)).to_be_disabled()
+    if viewport.evaluate("(el) => getComputedStyle(el).touchAction") != "auto":
+        raise ValueError("Locking the fictional map did not restore native scrolling")
+    page.get_by_role("button",name="Large map",exact=True).click()
+    dialog = page.locator("[data-map-dialog]")
+    expect(dialog).to_be_visible()
+    hint = dialog.locator("[data-map-rotate]")
+    expect(hint).to_be_visible()
+    page.set_viewport_size({"width":700,"height":320})
+    expect(hint).to_be_hidden()
+    page.keyboard.press("Escape")
+    expect(dialog).to_be_hidden()
+    expect(transform).to_have_attribute("transform",adjusted)
+    expect(page.get_by_role("button",name="Unlock map",exact=True)).to_be_visible()
+    page.go_back(wait_until="commit")
+    expect(page.locator("[data-map-body]")).to_be_hidden()
+    button=page.get_by_role("button",name=f"View map · {name}",exact=True)
+    expect(button).to_be_visible()
+    page.go_forward(wait_until="commit")
+    expect(page.locator("[data-map-body]")).to_be_hidden()
+    page.set_viewport_size(original)
+    button.click()
+    expect(page.locator("[data-map-body]")).to_be_visible()
+    print("Installed Portal narrow browser confirmed map locking, rotation, Back and center-only Maps.",flush=True)
+
+
 def run_normal_browser_journey(context, *, private_response, invitation, card_number,
                                 issue_card_in_desktop, restart_apps, read_desktop_receipt, review_ib,
                                 check_other_account, beta4_before_upgrade=False, revoke_access=None, group_action=None,
                                 reviewed_transfer=None,replacement_context=None,take_reviewed_handoff=None,
-                                review_probe=False,read_closed_history=None,expired_group_mail=False):
+                                review_probe=False,read_closed_history=None,expired_group_mail=False,
+                                exercise_mobile_map=False):
     """Normal private login, claim, restart and return; exact Desktop receipt is required."""
     from playwright.sync_api import expect
 
@@ -214,6 +284,9 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
             phase = "card-map-and-s12"
             page.get_by_role("button", name=f"View map · {name}", exact=True).click()
             page.locator("[data-map-body]").wait_for()
+            if exercise_mobile_map and not beta4_before_upgrade:
+                phase = "card-e67-installed-narrow-map-and-maps"
+                _exercise_installed_narrow_map(page, name)
             page.get_by_role("button", name="Show S-12 front", exact=True).click()
             page.locator("#portal-s12-front canvas").wait_for()
             page.get_by_role("button",name="Show S-12 back",exact=True).click()

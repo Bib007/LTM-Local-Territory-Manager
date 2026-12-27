@@ -43,6 +43,11 @@ else
 fi
 # Only an explicitly labeled, private hosted normal journey can opt in.
 # The release archives above this test boundary are not edited.
+unset LTM_CI_E67_MOBILE_MAP
+if [[ $fresh_profile == --normal-journey && ${LTM_CI_JOURNEY:-} == primary &&
+      $subject == '[supervisor-ci] normal-journey e67-mobile-map '* ]]; then
+  export LTM_CI_E67_MOBILE_MAP=1
+fi
 unset LTM_CI_REVIEWED_STATS
 if [[ $fresh_profile == --normal-journey && ${LTM_CI_JOURNEY:-} == primary &&
       $subject == '[supervisor-ci] normal-journey e69-reviewed-detail '* ]]; then

@@ -2141,7 +2141,8 @@ def run_installed_journey(transport, context, staff_context, *, foreign_context=
                 take_reviewed_handoff=take_reviewed_handoff if reviewed is not None else None,
                 expired_group_mail=transfer_context is not None and os.environ.get("LTM_CI_F71_EXPIRED_MAIL")=="1",
                 review_probe=transfer_context is not None and os.environ.get("LTM_CI_F71_REVIEW_PROBE")=="1",
-                read_closed_history=(lambda:operator("read-transfer-history",chosen["publisher"])) if closed_history else None)
+                read_closed_history=(lambda:operator("read-transfer-history",chosen["publisher"])) if closed_history else None,
+                exercise_mobile_map=os.environ.get("LTM_CI_E67_MOBILE_MAP")=="1")
         except RuntimeError:
             if transfer_context is not None:
                 logs=transport.run("docker","logs","--tail","45",transport.app(PORT),timeout=10,check=False)
