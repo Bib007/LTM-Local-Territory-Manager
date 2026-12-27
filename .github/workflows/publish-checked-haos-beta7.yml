@@ -111,14 +111,10 @@ jobs:
           test "$(git rev-parse "$portal_next^")" = "$portal"
           printf 'desktop=%s\nportal=%s\ndesktop_sha256=%s\nportal_sha256=%s\n' "$desktop_next" "$portal_next" "$d_sha" "$p_sha" >> "$GITHUB_OUTPUT"
           printf 'Checked exact source and both 2.0.0-beta.7 HAOS packages; no branch changed yet.\n'
-      - uses: actions/checkout@v7
-        with:
-          ref: 7af8bbb97cfdb04e583a39edd520785b0ad17f68
-          path: release-transport
       - name: Publish and verify the two existing beta refs atomically
         shell: bash
-        working-directory: release-transport
         env:
+          GH_TOKEN: ${{ github.token }}
           DESKTOP_NEXT: ${{ steps.stage.outputs.desktop }}
           PORTAL_NEXT: ${{ steps.stage.outputs.portal }}
           DESKTOP_SHA256: ${{ steps.stage.outputs.desktop_sha256 }}
@@ -127,7 +123,9 @@ jobs:
           set -euo pipefail
           [[ "$DESKTOP_NEXT" =~ ^[a-f0-9]{40}$ && "$PORTAL_NEXT" =~ ^[a-f0-9]{40}$ ]]
           [[ "$DESKTOP_SHA256" =~ ^[a-f0-9]{64}$ && "$PORTAL_SHA256" =~ ^[a-f0-9]{64}$ ]]
-          git fetch --no-tags "$GITHUB_WORKSPACE" "$DESKTOP_NEXT" "$PORTAL_NEXT"
+          git cat-file -e "$DESKTOP_NEXT^{commit}"
+          git cat-file -e "$PORTAL_NEXT^{commit}"
+          gh auth setup-git --hostname github.com
           test "$(git rev-parse "$DESKTOP_NEXT^")" = 213a19daa72ae70b9c74ae774a8c5f3643801bd9
           test "$(git rev-parse "$PORTAL_NEXT^")" = 9a7fb4afdbccb0a7858c00ee3c39d1275349570f
           test "$(git ls-remote --refs origin refs/heads/beta | cut -f1)" = 213a19daa72ae70b9c74ae774a8c5f3643801bd9
