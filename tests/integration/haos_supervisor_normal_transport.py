@@ -738,6 +738,8 @@ catalog_packet_fields={
     "prepare-catalog-card":{"action","administrator","number"},
     "check-catalog-fences":{"action","administrator","publisher","cards"},
     "check-expansion-fences":{"action","administrator","publisher","cards"},
+    "origin-close":{"action","administrator","card"},
+    "origin-still-closed":{"action","administrator","card","generation"},
 }
 if type(packet) is dict and packet.get("action") in catalog_packet_fields:
     assert packet.keys() == catalog_packet_fields[packet["action"]]
@@ -892,6 +894,36 @@ else:
     expect(login().get("ok") is True,"profile-login")
     csrf=csrf_token()
     action=packet["action"]
+    if action in ("origin-close","origin-still-closed"):
+        from time import monotonic,sleep
+        state=call("/api/state")
+        expect(state.get("settings",{}).get("portal_setup",{}).get("can_manage_origin") is True,
+               "origin-restart-owner-controls")
+        expect(any(row["id"]==packet["card"] and str(row["number"]).startswith("TEST-")
+                   for row in state["cards"]),"origin-restart-card-retained")
+        # Duplex peer management remains available when the browser listener
+        # is stopped. Only read until the worker confirms its active state.
+        def read_mode(mode):
+            end=monotonic()+14
+            while monotonic()<end:
+                observed=call("/api/portal/origin-policy",{"action":"status"})
+                expect(observed.get("eligible")==["local","off"],"origin-restart-no-public-mode")
+                if observed.get("mode")==observed.get("active")==mode:
+                    return observed["generation"]
+                sleep(.25)
+            raise SystemExit("LTM-DESKTOP-CI origin-restart-status-not-confirmed")
+        if action=="origin-close":
+            previous=read_mode("local")
+            result=call("/api/portal/origin-policy",{"action":"configure","mode":"off","generation":previous})
+            expect(result.get("mode")=="off" and result.get("generation")==previous+1,
+                   "origin-restart-close-receipt")
+            expect(read_mode("off")==previous+1,"origin-restart-off-confirmed")
+            print(json.dumps({"closed_generation":previous+1}))
+        else:
+            expect(type(packet["generation"]) is int and read_mode("off")==packet["generation"],
+                   "origin-restart-closed-generation-unchanged")
+            print(json.dumps({"still_off":True}))
+        raise SystemExit(0)
     if action=="reset-paper-snapshot":
         state=call("/api/state")
         identities={c["id"] for c in state["cards"] if c["number"] in ("TEST-F32-PAPER-0","TEST-F32-PAPER-1")}
@@ -2051,6 +2083,33 @@ def run_installed_journey(transport, context, staff_context, *, foreign_context=
         if closed_history or result == {"f71_owner_preview_only":True}:
             return result
 
+
+    if os.environ.get("LTM_CI_ORIGIN_RESTART") == "1":
+        if transport.active_upgrade is not None or shared or catalog or reviewed is not None:
+            raise RuntimeError("The origin restart requires the dedicated disposable normal journey")
+        identity = transport.paired_credential()
+        base = {"administrator":administrator,"card":chosen["card"]}
+
+        def origin_operation(action, **fields):
+            out = transport.command(DESK,"python3","-c",_DESKTOP_OPERATOR,"8788",timeout=40,
+                data=json.dumps(dict(base,action=action,**fields)).encode())
+            return json.loads(out.stdout)
+
+        transport.checkpoint = "origin-close-from-installed-desktop"
+        stopped = origin_operation("origin-close")
+        generation = stopped.get("closed_generation")
+        if type(generation) is not int or generation<1:
+            raise RuntimeError("No confirmed fictional listener closure")
+        transport.checkpoint = "origin-restart-apps-while-closed"
+        # Do not use restart_pair(): it expects Portal's browser listener up.
+        transport.restart(PORT)
+        transport.await_result(PORT,_PORTAL_PEER_HEALTH,seconds=40)
+        transport.restart(DESK)
+        transport.await_result(DESK,_DESKTOP_HTTP_READY,transport.versions[DESK],seconds=45)
+        if (transport.paired_credential()!=identity
+                or origin_operation("origin-still-closed",generation=generation)!={"still_off":True}):
+            raise RuntimeError("Origin restart did not preserve the paired installation and closed mode")
+        print("Installed Desktop switched Portal access off; both restarted with the same pairing, no public mode and unchanged card.",flush=True)
 
     # Finish on the already upgraded disposable Desktop, with Portal stopped.
     transport.checkpoint="paper-without-portal"
