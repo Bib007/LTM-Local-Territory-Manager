@@ -21,8 +21,7 @@
     "private_device_login": false,
     "public_beta_login": false,
     "congregation_peer_transport": false,
-    "fictional_catalog_followup": false,
-    "paired_local_origin": false
+    "fictional_catalog_followup": false
   },
   "schema": {
     "private_device_login": "bool",
@@ -34,7 +33,7 @@
     "version_token": "password?",
     "card_version_token": "password?",
     "directory_version_token": "password?",
-    "paired_local_origin": "bool"
+    "paired_local_origin": "bool?"
   },
   "host_network": false,
   "ports": {

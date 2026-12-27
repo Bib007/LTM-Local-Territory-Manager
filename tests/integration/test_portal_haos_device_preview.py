@@ -41,6 +41,15 @@ class DevicePreviewTests(unittest.TestCase):
             self.assertEqual(haos_preview._supervisor_startup_config(public_supported=True, paired_candidate=True),
                              (False, True, False, False, None))
 
+    def test_packaged_legacy_local_origin_can_be_absent_without_defaulting_on(self):
+        root = Path(__file__).resolve().parents[2]
+        manifest = json.loads((root / "packaging/haos-beta1/portal-runtime/config.json").read_bytes())
+        self.assertEqual(manifest["schema"]["paired_local_origin"],"bool?")
+        self.assertNotIn("paired_local_origin",manifest["options"])
+        with patch.object(haos_preview,"_supervisor_options",return_value=manifest["options"]):
+            self.assertEqual(haos_preview._supervisor_startup_config(public_supported=True,paired_candidate=True),
+                             (False,False,False,False,None))
+
     def test_ingress_lifespan_stops_the_separate_opt_in_child(self):
         @contextmanager
         def store(*args):
