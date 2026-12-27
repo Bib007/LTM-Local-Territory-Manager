@@ -98,6 +98,9 @@ def _exercise_installed_narrow_map(page, name, reached):
     expect(dialog).to_be_hidden()
     expect(transform).to_have_attribute("transform",adjusted)
     expect(page.get_by_role("button",name="Unlock map",exact=True)).to_be_visible()
+    # Fullscreen was exercised in landscape. Return to the mobile portrait
+    # breakpoint before asserting its fixed bottom navigation on the list.
+    page.set_viewport_size({"width":320,"height":700})
     reached("back")
     page.go_back(wait_until="commit")
     expect(page.locator("[data-map-body]")).to_be_hidden()
@@ -112,6 +115,7 @@ def _exercise_installed_narrow_map(page, name, reached):
     expect(cover.locator(".territory-cover-label")).to_have_text("Illustration")
     if not cover.evaluate("(node) => node.clientWidth > node.clientHeight && !node.querySelector('img,svg,iframe')"):
         raise ValueError("The installed card list did not show a wide data-free illustration")
+    reached("portrait-list-navigation")
     nav = page.locator(".haos-territory-nav")
     if nav.evaluate("(node) => getComputedStyle(node).position") != "fixed":
         raise ValueError("The installed narrow layout did not retain the bottom navigation")
