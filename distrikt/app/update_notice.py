@@ -80,6 +80,9 @@ def select_release(releases, installed, track, machine=''):
         key = version_key(version)
         if key is None or key <= current or ('-beta.' in version) != beta:
             continue
+        # Parallel beta trains must never offer each other's releases.
+        if beta and key[0] != current[0]:
+            continue
         # Never trust an unverified URL returned by a remote document.
         if release.get('html_url') != RELEASES + '/tag/' + quote(tag, safe=''):
             continue
