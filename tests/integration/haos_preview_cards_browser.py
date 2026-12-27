@@ -67,8 +67,8 @@ async def review_desktop(browser, prefix):
     """Simulate the Supervisor ingress adapter with the real production review routes."""
     from portal import haos_pair_setup as pair
     local, peer = "a"*64, "b"*64
-    app = create_preview_app(paired_connection=True, congregation_transport=True,
-                             pairing_options={"congregation_peer_transport":True})
+    app = create_preview_app(paired_connection=True, review_only=True,
+                             pairing_options={"private_device_login":False})
     app.state.pair_help = None
     app.state.peer_listener_started = False
     review = app.state.first_review = pair.FirstPortalReview(local)

@@ -885,7 +885,7 @@ def _reviewed_connector(installation, epoch, *, approval=None):
 
 
 @contextmanager
-def serve_portal_pairing(options,state,*,open_owned_accounts=None,open_owned_origin=None):
+def serve_portal_pairing(options,state,*,open_owned_accounts=None,open_owned_origin=None,review_only=False):
     """Start the paired listener after pairing; keep Ingress responsive.
 
     Only the installed application composition can provide the account
@@ -910,9 +910,25 @@ def serve_portal_pairing(options,state,*,open_owned_accounts=None,open_owned_ori
             def waiting():
                 state.pair_help = "Portal venter i 90 sekunder. Start Desktop med Portalens fingeraftryk nu."
 
-            result = pair_from_options("portal", options, listening=waiting)
+            if review_only:
+                # The default package only prepares an identity. No connection
+                # is accepted until Ingress approval or a matching prior receipt.
+                require(open_owned_accounts is None and not isolated_owned_login_image()
+                        and options.get("private_device_login") is False
+                        and set(options) <= {"private_device_login", "fictional_catalog_followup"})
+                if os.path.lexists(PORTAL / FILE):
+                    active_options = dict(options, congregation_peer_transport=True)
+                    require(_portal_received_witness(active_options))
+                    result = pair_from_options("portal", active_options, listening=waiting)
+                    require(result == "existing")
+                else:
+                    require(not os.path.lexists(PORTAL / _PORTAL_WITNESS_RECEIPT))
+                    _identity(PORTAL, "portal")
+                    result = "setup"
+            else:
+                result = pair_from_options("portal", options, listening=waiting)
             if result == "setup" and open_owned_accounts is None:
-                review = _blank_portal_review(options)
+                review = _blank_portal_review(dict(options, congregation_peer_transport=True) if review_only else options)
                 if review is not None:
                     state.first_review = review
                     try:
@@ -921,7 +937,7 @@ def serve_portal_pairing(options,state,*,open_owned_accounts=None,open_owned_ori
                                 return
                         if stopped.is_set() or portal_setup_fingerprint() != review.local:
                             return
-                        active_options = dict(options, peer_fingerprint=review.peer,
+                        active_options = dict(options, congregation_peer_transport=True, peer_fingerprint=review.peer,
                                               accept_desktop_witness_setup=True)
                         require(_portal_first_pair_eligible(active_options))
                         result = pair_from_options("portal", active_options, listening=waiting)
@@ -939,7 +955,7 @@ def serve_portal_pairing(options,state,*,open_owned_accounts=None,open_owned_ori
             if accounts_factory is None and not stopped.is_set():
                 received_witness = _portal_received_witness(active_options)
                 require(not _portal_first_pair_eligible(active_options) or received_witness)
-                managed_local = _managed_local_after_pair(options)
+                managed_local = _managed_local_after_pair(active_options)
                 if received_witness or managed_local:
                     from .haos_invitation_handoff import open_paired_group_mail_login
 

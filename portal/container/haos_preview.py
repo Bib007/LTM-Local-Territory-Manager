@@ -160,12 +160,25 @@ def _validate_login_options(value, *, public_supported, transport_supported):
 
 def _supervisor_startup_config(options=Path("/data/options.json"), *, public_supported, paired_candidate):
     """Select listener modes and pairing from the same validated startup snapshot."""
-    value = _supervisor_options(options)
+    return _startup_modes(_supervisor_options(options), public_supported=public_supported,
+                          paired_candidate=paired_candidate)
+
+
+def _startup_modes(value, *, public_supported, paired_candidate):
     private, public = _validate_login_options(value, public_supported=public_supported,
                                               transport_supported=paired_candidate)
     transport = paired_candidate and value.get("congregation_peer_transport") is True
     local = paired_candidate and value.get("paired_local_origin") is True
     return private, public, transport, local, value if transport else None
+
+
+def _review_only_options(value):
+    """No implicit listener, no adoption of an existing operator configuration."""
+    if (set(value) <= {"fictional_catalog_followup", "private_device_login"}
+            and value.get("private_device_login") is False
+            and not os.path.lexists("/config/fictional-peer")):
+        return dict(value)
+    return None
 
 
 def device_login_requested(options=Path("/data/options.json")):
@@ -240,7 +253,11 @@ def _pairing_help(preparation, *, enabled, listening):
 
 def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=False, public_beta=False,
                        paired_connection=False, congregation_transport=False, pairing_options=None,
-                       open_owned_accounts=None, open_owned_origin=None):
+                       open_owned_accounts=None, open_owned_origin=None, review_only=False):
+    if review_only and (not paired_connection or congregation_transport or rehearsal or device_login
+                        or public_beta or pairing_options is None or open_owned_accounts is not None):
+        raise ValueError("An initial review cannot start a login or transport")
+    pairing_ui = congregation_transport or review_only
     if open_owned_accounts is not None and (not callable(open_owned_accounts)
             or not paired_connection or not congregation_transport or pairing_options is None
             or rehearsal or device_login or public_beta):
@@ -272,9 +289,9 @@ def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=
                         child = "portal.container.haos_public_beta_tunnel"
                 if child:
                     process = subprocess.Popen([sys.executable, "-m", child], stdin=subprocess.DEVNULL)
-                if congregation_transport and paired_connection and not rehearsal and pairing_options is not None:
+                if pairing_ui and paired_connection and not rehearsal and pairing_options is not None:
                     from portal.haos_pair_setup import serve_portal_pairing
-                    peers.enter_context(serve_portal_pairing(pairing_options, app.state,
+                    peers.enter_context(serve_portal_pairing(pairing_options, app.state, review_only=review_only,
                                                            open_owned_accounts=open_owned_accounts,open_owned_origin=open_owned_origin))
                 elif congregation_transport and paired_connection and not rehearsal:
                     from portal.haos_peer_transport import portal_transport_service
@@ -291,11 +308,11 @@ def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=
                 if not rehearsal and ci_image and (root / "haos_ci_fixture_service.py").is_file():
                     ci_worker = subprocess.Popen([sys.executable, "-B", str(root / "haos_ci_fixture_service.py"),
                         "portal", "serve"], stdin=subprocess.DEVNULL)
-                if not congregation_transport and not rehearsal and paired_connection and (capsule / "peer.json").is_file():
+                if not pairing_ui and not rehearsal and paired_connection and (capsule / "peer.json").is_file():
                     peer_process = subprocess.Popen([sys.executable, "-m", "scripts.ltm2_haos_peer_bridge",
                         "--private-fictional", "--existing-channel", "portal-service", str(capsule)],
                         stdin=subprocess.DEVNULL)
-                if (not congregation_transport and not rehearsal and paired_connection and not ci_image and not public_beta
+                if (not pairing_ui and not rehearsal and paired_connection and not ci_image and not public_beta
                         and os.environ.get("LTM_SUPERVISOR_REHEARSAL_ORIGIN") != "1"
                         and (capsule / "haos-sync.json").is_file()):
                     paired_receiver = subprocess.Popen([sys.executable, "-m",
@@ -321,7 +338,7 @@ def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=
         response.headers.update(HEADERS)
         return response
 
-    if paired_connection and congregation_transport and not (rehearsal or device_login or public_beta):
+    if paired_connection and pairing_ui and not (rehearsal or device_login or public_beta):
         @app.post("/approve-desktop")
         async def approve_desktop(request: Request):
             review = getattr(app.state, "first_review", None)
@@ -394,7 +411,7 @@ def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=
         if paired_connection and not rehearsal:
             from portal.haos_deployment import preparation_state
             result["deployment_setup"] = preparation_state(Path("/config/ltm-deployment"), role="portal")
-        if congregation_transport:
+        if pairing_ui:
             result["peer_listener_started"] = app.state.peer_listener_started
             result["card_startup"] = app.state.card_startup
         return JSONResponse(result, status_code=200 if ok else 503)
@@ -410,10 +427,10 @@ def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=
         if paired_connection and not rehearsal:
             from portal.haos_deployment import preparation_state
             setup = preparation_state(Path("/config/ltm-deployment"), role="portal")
-            hint = app.state.pair_help or _pairing_help(setup, enabled=congregation_transport,
+            hint = app.state.pair_help or _pairing_help(setup, enabled=pairing_ui,
                                  listening=app.state.peer_listener_started)
             identity = ""
-            if (congregation_transport and pairing_options is not None
+            if (pairing_ui and pairing_options is not None
                     and setup == "not_configured" and not app.state.peer_listener_started):
                 from portal.haos_pair_setup import portal_setup_fingerprint
 
@@ -446,7 +463,7 @@ def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=
             panel = (f'<section class="panel" aria-labelledby="haos-pairing-title">'
                      f'<h2 id="haos-pairing-title">Forbind til Desktop</h2>'
                      f'<p>{escape(hint)}</p>{identity}</section>')
-            if congregation_transport and pairing_options is not None and not (device_login or public_beta):
+            if pairing_ui and pairing_options is not None and not (device_login or public_beta):
                 return HTMLResponse(f'''<!doctype html><html lang="da"><head><meta charset="utf-8">
                   <meta name="viewport" content="width=device-width, initial-scale=1">
                   <title>Forbind til Desktop · LTM Portal Beta</title>
@@ -626,16 +643,21 @@ if __name__ == "__main__":
     device_login = public_beta = congregation_transport = local_beta = False
     paired_candidate = os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") == "1"
     pairing_options = None
+    review_only = False
     if not rehearsal and os.environ.get("LTM_PRIVATE_DEVICE_PREVIEW") == "1":
-        device_login, public_beta, congregation_transport, local_beta, pairing_options = _supervisor_startup_config(
-            public_supported=os.environ.get("LTM_PUBLIC_BETA_PREVIEW") == "1", paired_candidate=paired_candidate)
+        snapshot = _supervisor_options(Path("/data/options.json"))
+        device_login, public_beta, congregation_transport, local_beta, pairing_options = _startup_modes(
+            snapshot, public_supported=os.environ.get("LTM_PUBLIC_BETA_PREVIEW") == "1", paired_candidate=paired_candidate)
+        if paired_candidate and not (device_login or public_beta or congregation_transport or local_beta):
+            pairing_options = _review_only_options(snapshot)
+            review_only = pairing_options is not None
     login, public_beta = _login_launchers(Path(__file__).resolve().parents[2],
         paired_candidate=paired_candidate,congregation_transport=congregation_transport,
         rehearsal=rehearsal,device_login=device_login,public_beta=public_beta,
         paired_state_present=paired_candidate and _paired_slot_present(Path("/config/ltm-deployment")),
         local_beta=local_beta)
     initialize_private_home(rehearsal=rehearsal)
-    if congregation_transport:
+    if congregation_transport or review_only:
         from portal.haos_pair_setup import prepare_card_workspace, prepare_directory, prepare_owned_card_dirs
         prepare_directory(Path("/config/ltm-deployment"), ID)
         prepare_owned_card_dirs("portal")
@@ -649,7 +671,7 @@ if __name__ == "__main__":
     server = uvicorn.Server(uvicorn.Config(
         create_preview_app(rehearsal=rehearsal, device_login=device_login, public_beta=public_beta,
             paired_connection=paired_candidate, congregation_transport=congregation_transport,
-            pairing_options=pairing_options,**login),
+            pairing_options=pairing_options,review_only=review_only,**login),
         host="0.0.0.0", port=PORT, workers=1, reload=False,
         proxy_headers=False, forwarded_allow_ips="", access_log=False,
         server_header=False, ws="none", timeout_graceful_shutdown=5,

@@ -19,13 +19,12 @@
   "tmpfs": true,
   "options": {
     "private_device_login": false,
-    "congregation_peer_transport": true,
     "fictional_catalog_followup": false
   },
   "schema": {
     "private_device_login": "bool",
     "public_beta_login": "bool?",
-    "congregation_peer_transport": "bool",
+    "congregation_peer_transport": "bool?",
     "fictional_catalog_followup": "bool?",
     "peer_fingerprint": "str?",
     "version_origin": "str?",

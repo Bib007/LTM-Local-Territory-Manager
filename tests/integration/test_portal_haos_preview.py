@@ -98,36 +98,36 @@ class HaosPreview(unittest.IsolatedAsyncioTestCase):
         from threading import Event
         from types import SimpleNamespace
         state = SimpleNamespace(peer_listener_started=False)
-        options = dict(congregation_peer_transport=True, private_device_login=False, public_beta_login=False)
+        options = dict(private_device_login=False, fictional_catalog_followup=False)
         local, peer = "a"*64, "b"*64
         reviewed = Event()
         seen = []
 
         def ceremony(role, inputs, **kwargs):
             seen.append((role, dict(inputs)))
-            if len(seen) == 1:
-                return "setup"
             reviewed.set()
             return "paired"
 
         with tempfile.TemporaryDirectory() as work, patch.object(pair, "PORTAL", Path(work)), \
                 patch.object(pair, "isolated_owned_login_image", return_value=False), \
                 patch.object(pair, "portal_setup_fingerprint", return_value=local), \
+                patch.object(pair, "_identity"), \
+                patch("portal.container.haos_public_beta_tunnel.provisioned_beta_tunnel", return_value=None), \
                 patch.object(pair, "pair_from_options", side_effect=ceremony), \
                 patch.object(pair, "_portal_received_witness", return_value=False) as receipt, \
                 patch("portal.haos_peer_transport.portal_transport_service") as listener:
-            with pair.serve_portal_pairing(options, state):
+            with pair.serve_portal_pairing(options, state, review_only=True):
                 for _ in range(100):
                     if state.first_review:
                         break
                     await asyncio.sleep(.01)
                 review = state.first_review
                 self.assertIsNotNone(review)
-                self.assertEqual(seen, [("portal", options)])
+                self.assertEqual(seen, [])
                 self.assertTrue(review.approve(review.challenge(local), peer))
                 self.assertTrue(await asyncio.to_thread(reviewed.wait, 2))
-            expected = dict(options, peer_fingerprint=peer, accept_desktop_witness_setup=True)
-            self.assertEqual(seen, [("portal", options), ("portal", expected)])
+            expected = dict(options, congregation_peer_transport=True, peer_fingerprint=peer, accept_desktop_witness_setup=True)
+            self.assertEqual(seen, [("portal", expected)])
             receipt.assert_called_once_with(expected)
             listener.assert_not_called()
             self.assertFalse(state.peer_listener_started)
