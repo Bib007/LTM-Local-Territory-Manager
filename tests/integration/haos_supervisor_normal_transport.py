@@ -115,6 +115,14 @@ assert all(not os.path.lexists(root/name) for name in (
 class NormalInstalledTransport(InstalledOwnedPair):
     """Reuse the nested-host fence; never use its fixture runtime discovery."""
 
+    def _is_beta7_synthetic_upgrade(self):
+        if self.active_upgrade is None or self.expected_revision != _BETA4_REVISION:
+            return False
+        return subprocess.run(
+            ["bash", "-c", "source tests/integration/haos_beta7_sandbox_context.sh && beta7_synthetic_upgrade_context"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=False,
+        ).returncode == 0
+
     def __init__(self, outer, *, expected_revision, operator_backup_sha256, active_upgrade=None):
         if not re.fullmatch(r"[a-f0-9]{40}", expected_revision):
             raise ValueError("An exact candidate revision is required")

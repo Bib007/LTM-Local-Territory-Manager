@@ -2,9 +2,19 @@
 # Called only by the normal fictional Supervisor rehearsal. Does not expose a host port.
 normal_witness_start() {
   local outer=$1 work=$2 outer_id=$3 inner_id base proof="$2/normal-witness"
-  [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted &&
-     ${GITHUB_EVENT_NAME:-} == pull_request && ${GITHUB_HEAD_REF:-} == feature/ltm2-haos-congregation-beta &&
-     $outer =~ ^ltm-supervisor-[0-9]+-[0-9]+$ ]]
+  local mode=${4:-}
+  if ! [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted &&
+          $outer =~ ^ltm-supervisor-[0-9]+-[0-9]+$ ]]; then
+    echo 'LTM-SYNTHETIC-UPGRADE witness-runner-denied' >&2
+    return 1
+  fi
+  if ! [[ ${GITHUB_EVENT_NAME:-} == pull_request &&
+          ${GITHUB_HEAD_REF:-} == feature/ltm2-haos-congregation-beta ]]; then
+    if [[ $mode != --active-beta4-upgrade ]] || ! beta7_synthetic_upgrade_context; then
+      echo 'LTM-SYNTHETIC-UPGRADE witness-context-denied' >&2
+      return 1
+    fi
+  fi
   inner_id="$(docker exec "$outer" docker info --format '{{.ID}}')"
   [[ -n $inner_id && $inner_id != "$outer_id" ]]
   docker exec "$outer" docker network inspect hassio >/dev/null

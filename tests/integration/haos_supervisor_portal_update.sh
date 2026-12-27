@@ -489,7 +489,7 @@ docker cp "$temp/old/$slug" "$name:/mnt/supervisor/apps/local/ltm-test/"
 docker cp "$temp/desktop-old/distrikt" "$name:/mnt/supervisor/apps/local/ltm-test/"
 bootstrap_supervisor
 if [[ -n $normal ]]; then
-  normal_witness_start "$name" "$temp" "$outer_id"
+  normal_witness_start "$name" "$temp" "$outer_id" "$fresh_profile"
 fi
 if [[ -n $paired_full ]]; then
   paired_witness_start "$name" "$temp" "$outer_id"
