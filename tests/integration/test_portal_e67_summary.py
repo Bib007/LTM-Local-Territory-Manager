@@ -209,6 +209,8 @@ class AvailableInitialViewTests(unittest.TestCase):
                             else:
                                 page.get_by_text("Udleveret: 2026-12-25", exact=True).wait_for()
                             card_map = page.get_by_role("button", name="Vis kort · Distrikt T81")
+                            if auto:
+                                self.assertEqual(card_map.evaluate("el=>getComputedStyle(el).backgroundColor"),"rgb(255, 255, 255)")
                             card_map.click()
                             page.wait_for_function("typeof window.finishMap === 'function'")
                             page.get_by_role("button",name="Tilbage til Mine distrikter",exact=True).click()

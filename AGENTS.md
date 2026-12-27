@@ -2,12 +2,15 @@
 
 ## Release tracks and current priority
 - For 1.x: develop is the regular development/Beta source, main is Stable, and beta is the generated HA Desktop update channel. Preserve the existing release process.
-- For 2.0: develop-2.0.0 is the integration branch. Do not merge 2.0 into develop or main just to trigger an old release workflow. The first target is one installable, private, fictional-only HAOS Beta 1 for the existing Desktop Beta and Betaportal installations.
-- On 2.0 tasks, [Beta 1 scope and release procedure](docs/ltm2/BETA1-SCOPE.md) is the current owner-approved priority. Older prompts/plans that forbid even preparing an installable beta or require all backlog work before Beta 1 are superseded for this scope. Publication and changing an actual HAOS installation still require explicit owner approval.
-- Fix a failing product path before adding another isolated test. Work in one integration stream, currently the existing candidate PR, not unrelated parallel feature PRs. Every next change must unblock a required Beta 1 journey, packaging/update, or a concrete data/access defect; park all other work. Do not turn a progress note into a new PR.
-- Distinguish implemented, integrated, verified and released. A skipped check is not evidence; a fixture or source archive is not an installable release. Close/move completed Drive rows only on their actual acceptance evidence, and keep the remaining Beta 1 blockers separate from the later backlog.
-- Test only with fictional data, temporary storage and separate Beta identities. Never read or modify real territory data for testing. Preserve authentication, separation, anti-rollback and data integrity. Do not relax access rules to force a release.
-- Keep package/tag versions immutable, require the checked commit and [version policy](docs/VERSIONERING.md). Keep Stable/Beta installations, login and data separate. Never publish without required checks or the approved release path. HAOS 2.0 does not require Mac or Windows builds; those tracks retain their own required checks, including the physical Mac-server LAN/VPN/restart check.
+- For 2.0: use the `develop-2.0.0` integration stream and the existing paired Desktop Beta and Portal Beta HAOS channels, with their existing app identities and one shared release version. Do not merge into `develop` or `main` to trigger a legacy release workflow. [Beta 1 scope and release procedure](docs/ltm2/BETA1-SCOPE.md) is historical; follow the current owner-approved scope and the owner Beta policy below.
+- Fix a failing product path before adding another isolated test. Work in the existing integration stream; do not create unrelated PRs for progress notes. Prioritize the agreed Beta scope, packaging/update and concrete data/access defects.
+- Keep package/tag versions immutable and use the exact checked commit and [version policy](docs/VERSIONERING.md). Keep Stable/Beta installations, login and data separate. HAOS 2.0 does not require Mac or Windows builds; those tracks retain their own checks, including the physical Mac-server LAN/VPN/restart check.
+
+## Owner HAOS Beta preflight and acceptance
+- Use focused preflight checks on the exact installable pair: verify packaging, install/update compatibility, and the affected paths that could plausibly lose data, lock users out, or expose access. Stop on credible data-loss or access-control risks. Test with fictional data, temporary storage and separate Beta identities. Do not use real records or credentials or weaken authentication, separation, rollback protection or data integrity.
+- An owner-approved test Beta may ship with documented limitations. Do not block publication on checks that need the owner's HAOS, physical-phone acceptance (E67, E68 and E69), exact hardware/layout, or costly or fragile CI that cannot prove the real behavior. Note what remains unverified and give the owner a short check to run after publication. Do not rerun synthetic CI merely to substitute for that check.
+- Report separately what is implemented, verified and released. State known issues and unverified checks explicitly; a source archive or skipped check is not release or acceptance evidence. Do not move a Drive item to `Færdig` until its acceptance is confirmed.
+- Publish only within the owner's explicit test Beta approval and via the existing paired channels. Publication approval is not permission to install, download onto or modify the owner's HAOS, use real data or credentials, publish elsewhere, or touch Stable.
 
 # Focused work and limited AI allowance
 
@@ -19,6 +22,6 @@ Exclude vendor/generated/build output, release bundles, old checkout copies, arc
 
 Use at most one implementation chat by default. Parallel work is appropriate only for genuinely independent tasks with distinct files and a clear benefit. Send a compact task prompt with relevant file paths, base branch and acceptance criteria; do not copy the full project/chat history. Do not start extra chats just to review a small safe change.
 
-Run focused checks after an edit. Run the broader required suite once on the final integrated release candidate; repeat only for relevant changes or a newly discovered failure. Preserve all required release checks and data-preservation tests. Monitor with compact status and longer/event-driven waits, avoid repeatedly reading whole chats or logs, and notify the owner only on meaningful progress, completion or a blocker.
+Run focused checks after an edit and reuse valid results. Apply the owner HAOS Beta preflight above; preserve required safety and data-preservation checks and the separate release requirements for other tracks. Monitor with compact status and longer/event-driven waits, avoid repeatedly reading whole chats or logs, and notify the owner only on meaningful progress, completion or a blocker.
 
 Se [bidragsvejledningen](.github/CONTRIBUTING.md) for testkommandoer og [udgivelsessporene](docs/RELEASE-TRACKS.md).

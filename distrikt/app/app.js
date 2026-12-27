@@ -2178,7 +2178,7 @@ function portalMailSettings(setup){
  if(!setup?.can_manage_invite_mail)return '';
  return `<section class="panel portalAdminMail" aria-labelledby="portal-admin-mail">
    <h2 id="portal-admin-mail">${ui('Invitationsmail')}</h2>
-   <p class="hint">${ui('Flyt den eksisterende mailopsætning uden at indtaste nøglen igen.')}</p>
+   <p class="hint">${ui('Start med Vis mailstatus. Vælg Brug eksisterende mailopsætning, hvis knappen vises. Behold de gamle mailfelter i Home Assistant i denne beta.')}</p>
    <div class="actions">
     <button type="button" data-portal-mail-setting="status">${ui('Vis mailstatus')}</button>
     <button type="button" data-portal-mail-setting="use_existing" hidden>${ui('Brug eksisterende mailopsætning')}</button>
@@ -2263,6 +2263,7 @@ function portalOriginSettings(setup){
  return `<section class="panel" data-portal-origin-policy aria-labelledby="portal-admin-origin">
  <h2 id="portal-admin-origin">${ui('Hvor Portal kan åbnes')}</h2>
  <p class="hint">${ui('Kun de adgangsveje, der er klargjort på denne Portal, kan vælges. En offentlig adresse kræver stadig en invitation og adgangsnøgle.')}</p>
+ <p class="hint">${ui('Start med Hent adgangsstatus. Findes den offentlige adresse ikke som valgmulighed, skal den klargøres særskilt. Kontrollér Aktiv adgang efter gemning.')}</p>
  <div class="actions">
   <button type="button" data-portal-origin-action="status">${ui('Hent adgangsstatus')}</button>
   <label for="portalOriginMode">${ui('Ønsket adgang')}</label>

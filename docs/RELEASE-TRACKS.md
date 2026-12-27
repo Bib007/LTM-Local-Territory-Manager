@@ -11,9 +11,9 @@ each of these tracks at different times:
 4. Windows app
 5. Windows server
 
-## LTM 2.0 private HAOS Beta 1 exception
+## LTM 2.0 owner HAOS Beta
 
-For the isolated 2.0 major-version train, develop-2.0.0 is the integration source; see [frozen scope and the HAOS-only procedure](ltm2/BETA1-SCOPE.md). The existing Desktop and Portal HAOS channels keep their app identities. The manual 2.0 candidate preparation does not include Windows or Mac jobs and cannot publish; existing 1.x workflow rules and all Stable checks remain unchanged. The final paired package release requires explicit owner approval and verified actual app/update evidence. Do not use the legacy develop workflow to publish 2.0.
+For the isolated 2.0 major-version train, develop-2.0.0 is the integration source; see the [historical Beta 1 HAOS procedure](ltm2/BETA1-SCOPE.md). The existing Desktop and Portal HAOS channels keep their app identities. The manual 2.0 candidate preparation does not include Windows or Mac jobs and cannot publish; existing 1.x workflow rules and all Stable checks remain unchanged. Use the [owner HAOS Beta preflight and acceptance policy](../AGENTS.md#owner-haos-beta-preflight-and-acceptance) for later owner Betas. Do not use the legacy develop workflow to publish 2.0.
 
 ## Default Beta-to-Stable scope
 

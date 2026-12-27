@@ -581,3 +581,13 @@ h2 { font-size: 1.2rem; line-height: 1.25; margin-bottom: .65rem; }
 .haos-portal #portal-login.reviewed-portal-cards .haos-territory-nav button[aria-current="page"] {
   background: none; color: var(--publisher-green); font-weight: 800;
 }
+
+/* Opening an assigned card is navigation, not a primary loan action. */
+.haos-portal #portal-login.reviewed-portal-cards[data-auth-state="confirmed"]
+  .territory-list-body [data-map-index] {
+  color: inherit; background: var(--surface); border-color: var(--line);
+}
+.haos-portal #portal-login.reviewed-portal-cards[data-auth-state="confirmed"]
+  .territory-list-body [data-map-index]:hover:not([aria-disabled="true"]) {
+  background: var(--publisher-soft);
+}
