@@ -491,6 +491,12 @@ h2 { font-size: 1.2rem; line-height: 1.25; margin-bottom: .65rem; }
 .haos-portal .territory-document-controls { display: flex; flex-wrap: wrap; gap: .5rem; }
 .haos-portal .territory-document-controls button { flex: 1 1 10rem; }
 .haos-portal .territory-document-section [data-s12-status]:empty { display: none; }
+.haos-portal .territory-detail-actions .territory-loan-choices {
+  display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,11rem),1fr));
+  margin-top: .65rem; gap: .5rem;
+}
+.haos-portal .territory-detail-actions .territory-loan-choices button { width: 100%; }
+
 .haos-portal .reviewed-portal-cards [data-map-close] { color: var(--accent); }
 @media (max-width: 22rem) {
   .haos-portal .territory-map-openers { grid-template-columns: 1fr; }

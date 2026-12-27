@@ -162,7 +162,35 @@ def _exercise_installed_narrow_map(page, name, reached):
     reached("reopen")
     button.click()
     expect(page.locator("[data-map-body]")).to_be_visible()
+    reached("detail-actions")
+    page.set_viewport_size({"width":320,"height":700})
+    detail=page.get_by_role("region",name="What would you like to do with this territory?")
+    show_return=detail.get_by_role("button",name="Return territory",exact=True)
+    expect(show_return).to_be_visible()
+    if show_return.bounding_box()["height"] < 44:
+        raise ValueError("The detail return action is too short for comfortable touch")
+    page.evaluate("""() => {
+        window.fixtureDetailPopped = false;
+        window.addEventListener('popstate', () => { window.fixtureDetailPopped = true; }, {once:true});
+    }""")
+    show_return.click()
+    reached("detail-confirmation")
+    confirmation=page.locator(".territory-actions")
+    expect(confirmation.get_by_role("button",name="Confirm return",exact=True)).to_be_visible()
+    expect(page.locator("[data-map-body]")).to_be_hidden()
+    expect(detail).to_be_hidden()
+    confirmation.get_by_role("button",name="Back to My territories",exact=True).click()
+    reached("detail-cancel")
+    expect(confirmation).to_be_hidden()
+    expect(button).to_be_visible()
+    page.set_viewport_size(original)
+    # Let the previous history traversal finish before another map open.
+    page.wait_for_function("window.fixtureDetailPopped === true && history.state === null")
+    page.evaluate("delete window.fixtureDetailPopped")
+    button.click()
+    expect(page.locator("[data-map-body]")).to_be_visible()
     print("Installed Portal narrow browser confirmed map locking, rotation, Back and center-only Maps.",flush=True)
+    print("Installed Portal showed a confirmation from the card and preserved the loan after cancelling.",flush=True)
 
 
 def run_normal_browser_journey(context, *, private_response, invitation, card_number,

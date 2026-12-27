@@ -95,7 +95,7 @@ const actionCopies = {
     returnIntro:'Kortet afleveres direkte, og du mister adgangen til kortet.',
     returnWithoutReview:'Kortet afleveres uden at registrere en gennemgang. Derefter har du ikke længere adgang til kortet.',
     returnWithReview:'Kortet afleveres, og dagens dato registreres som gennemgang. Derefter har du ikke længere adgang til kortet.',
-    retainIntro:'Du melder distriktet gennemgået og beholder kortet.',
+    detailTitle:'Hvad vil du gøre med kortet?',retainIntro:'Du melder distriktet gennemgået og beholder kortet.',
     saving:'Afventer sikker kvittering fra Portal…',
     returned:'Afleveringen er gemt i Portal. Synkronisering med Desktop sker særskilt.',
     retained:'Gennemgangen er gemt i Portal, og du beholder kortet. Synkronisering med Desktop sker særskilt.',
@@ -106,7 +106,7 @@ const actionCopies = {
     returnIntro:'The territory is returned directly and you lose access to it.',
     returnWithoutReview:'The territory will be returned without recording a completion. Afterward you can no longer open it.',
     returnWithReview:'The territory will be returned and today will be recorded as its completion date. Afterward you can no longer open it.',
-    retainIntro:'You report the territory completed and keep it assigned.',
+    detailTitle:'What would you like to do with this territory?',retainIntro:'You report the territory completed and keep it assigned.',
     saving:'Waiting for a secure Portal receipt…',
     returned:'The return is saved in Portal. Desktop sync happens separately.',
     retained:'The completion is saved in Portal, and you keep the territory. Desktop sync happens separately.',
@@ -360,6 +360,14 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       ${mountIbNote ? '<section data-map-address hidden></section><section data-map-note hidden></section>' : ''}
       ${mountIbList ? '<div data-map-ib hidden></div>' : ''}
       ${mountIbCases ? '<section data-map-ib-cases hidden></section>' : ''}
+      ${autoLoadAvailable&&showActions ? `<section class="territory-document-section territory-detail-actions"
+          data-map-loan-actions aria-labelledby="territory-detail-actions-title" hidden>
+        <h3 id="territory-detail-actions-title"></h3>
+        <div class="territory-loan-choices">
+          ${returnOnly ? '' : '<button type="button" data-map-loan="retain"></button>'}
+          <button type="button" data-map-loan="return"></button>
+        </div>
+      </section>` : ''}
     </section>` : ''}
     ${showActions ? `<section class="territory-actions" aria-labelledby="territory-action-title" hidden>
       <h2 id="territory-action-title" tabindex="-1"></h2>
@@ -686,6 +694,17 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
         const metrics=cardFacts(facts,availableCopies[lang],{includeIssued:true});
         if(metrics.childElementCount) card.append(metrics);
       }
+    }
+    const mapLoanActions=map.querySelector('[data-map-loan-actions]');
+    if(mapLoanActions){
+      const copy=actionLanguage();
+      mapLoanActions.hidden=mapState!=='ready'||mapRow?.type!=='digital'||!mapRow.binding;
+      mapLoanActions.querySelector('h3').textContent=copy.detailTitle;
+      mapLoanActions.querySelectorAll('[data-map-loan]').forEach(button=>{
+        button.textContent=copy[button.dataset.mapLoan];
+        button.disabled=!!(mineRead||mapRead||actionRead||availableRead||mapDialog.open||
+          frontState==='loading'||backState==='loading'||proposalPending||actionMessage==='problem');
+      });
     }
     mapStatus.textContent=t[mapState]||'';
     map.querySelector('[data-map-retry]').hidden=mapState!=='error';
@@ -1148,11 +1167,11 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     actionDraft=null;actionMessage='';
     if(actions) {actionComplete.checked=!returnOnly&&!reviewOnReturn;paintActions();}
   }
-  function prepareAction(row,kind) {
+  function prepareAction(row,kind,{fromDetail=false}={}) {
     if(!actions||!row?.binding||row.type!=='digital'||!['return','retain'].includes(kind)||
       stage!=='confirmed'||disposed||mineRead||mapRead||actionRead||availableRead||actionMessage==='problem') return;
     actionDraft={row,kind};actionMessage='';actionComplete.checked=!returnOnly&&!reviewOnReturn;paint();
-    actionQuestion.focus({preventScroll:true});
+    actionQuestion.focus({preventScroll:!fromDetail});
   }
   async function submitAction() {
     if(!actionDraft||disposed||stage!=='confirmed'||mineRead||mapRead||actionRead||availableRead) return;
@@ -1211,6 +1230,17 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       if(button&&button.getAttribute('aria-disabled')!=='true') void loadMap(mineRows[Number(button.dataset.mapIndex)]);
     });
     map.addEventListener('click',event=>{
+      const loan=event.target.closest('button[data-map-loan]');
+      if(loan){
+        if(!loan.disabled&&!actionDraft&&mapState==='ready'&&mapRow?.type==='digital'&&mapRow.binding&&
+           stage==='confirmed'&&!disposed&&!mineRead&&!mapRead&&!actionRead&&!availableRead&&!mapDialog.open&&
+           frontState!=='loading'&&backState!=='loading'&&!proposalPending&&actionMessage!=='problem'){
+          const row=mapRow;
+          closeMapFromUI();
+          prepareAction(row,loan.dataset.mapLoan,{fromDetail:true});
+        }
+        return;
+      }
       if(event.target.closest('[data-map-close]')) closeMapFromUI();
       if(event.target.closest('[data-map-retry]')) void loadMap(mapRow);
       if(event.target.closest('[data-map-lock]')) {
