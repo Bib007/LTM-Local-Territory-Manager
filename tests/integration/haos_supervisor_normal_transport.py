@@ -123,7 +123,16 @@ class NormalInstalledTransport(InstalledOwnedPair):
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=False,
         ).returncode == 0
 
-    def __init__(self, outer, *, expected_revision, operator_backup_sha256, active_upgrade=None):
+    def _is_beta7_synthetic_first_pair(self):
+        if (not self.first_pairing or self.active_upgrade is not None
+                or self.expected_revision != os.environ.get("GITHUB_SHA")):
+            return False
+        return subprocess.run(
+            ["bash", "-c", "source tests/integration/haos_beta7_sandbox_context.sh && beta7_synthetic_first_pair_context"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=False,
+        ).returncode == 0
+
+    def __init__(self, outer, *, expected_revision, operator_backup_sha256, active_upgrade=None, first_pairing=False):
         if not re.fullmatch(r"[a-f0-9]{40}", expected_revision):
             raise ValueError("An exact candidate revision is required")
         if not re.fullmatch(r"[a-f0-9]{64}", operator_backup_sha256):
@@ -133,6 +142,7 @@ class NormalInstalledTransport(InstalledOwnedPair):
         if active_upgrade is not None and (expected_revision != _BETA4_REVISION or not callable(active_upgrade)):
             raise ValueError("An active upgrade must start from the exact published Beta 4")
         self.active_upgrade = active_upgrade
+        self.first_pairing = first_pairing
         self.versions = _BETA4_VERSIONS if active_upgrade is not None else _VERSIONS
         self.checkpoint = 'verify-installed-apps'
         super().__init__(outer)
@@ -2430,7 +2440,7 @@ def main():
         candidate = os.environ.get("LTM_ACTIVE_BETA4_SUCCESSOR", "")
         active_upgrade = lambda: await_cutover(folder, candidate)
     transport = NormalInstalledTransport(outer, expected_revision=revision,
-        operator_backup_sha256=operator_backup_sha256, active_upgrade=active_upgrade)
+        operator_backup_sha256=operator_backup_sha256, active_upgrade=active_upgrade, first_pairing=first_pairing)
     with (folder/"operator.json").open("rb") as source:
         setup = json.loads(source.read(2049))
     with (folder/"ca.crt").open("rb") as source:

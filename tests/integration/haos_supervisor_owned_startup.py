@@ -413,10 +413,13 @@ class InstalledOwnedPair:
     def _is_beta7_synthetic_upgrade(self):
         return False
 
+    def _is_beta7_synthetic_first_pair(self):
+        return False
+
     def __init__(self,outer):
         if ((os.environ.get("GITHUB_ACTIONS"),os.environ.get("RUNNER_ENVIRONMENT"),
                 os.environ.get("GITHUB_HEAD_REF")) != ("true","github-hosted","feature/ltm2-haos-congregation-beta")
-                and not self._is_beta7_synthetic_upgrade()):
+                and not (self._is_beta7_synthetic_upgrade() or self._is_beta7_synthetic_first_pair())):
             raise ValueError("This runner is available only in the isolated Supervisor job")
         if not re.fullmatch(r"ltm-supervisor-"+re.escape(os.environ["GITHUB_RUN_ID"])+r"-[0-9]+",outer):
             raise ValueError("Unexpected disposable Supervisor identity")
