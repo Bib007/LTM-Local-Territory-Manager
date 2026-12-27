@@ -2126,7 +2126,11 @@ def run_installed_journey(transport, context, staff_context, *, foreign_context=
         transport.await_result(PORT,_PORTAL_PEER_HEALTH,seconds=40)
         if adopting:
             transport.checkpoint = "origin-verify-legacy-option-absent"
-            transport.command(PORT,"python3","-c", "import json;from pathlib import Path;"
+            # Supervisor owns this file; unlike the ordinary Portal worker,
+            # the disposable fixture's operator can verify the persisted keys.
+            # Do not print values or alter file ownership or permissions.
+            transport.run("docker","exec","--user","0:0",transport.app(PORT),"python3","-c",
+                "import json;from pathlib import Path;"
                 "options=json.loads(Path('/data/options.json').read_bytes());"
                 "assert 'paired_local_origin' not in options and options.get('public_beta_login') is not True")
         transport.restart(DESK)
