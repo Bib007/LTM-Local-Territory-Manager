@@ -405,13 +405,21 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
                 except AssertionError:
                     missing.append("available")
                 startup = upgraded_card_startup()
+                print("Installed upgrade first reads: "
+                      f"mine={'fail' if 'mine' in missing else 'pass'}, "
+                      f"available={'fail' if 'available' in missing else 'pass'}, "
+                      f"desktop_startup={startup if startup in ('verified', 'unverified') else 'unknown'}.",
+                      flush=True)
                 if missing:
-                    print("Installed upgraded Portal failed first automatic lists: " +
-                          ", ".join(missing) + ".", flush=True)
                     raise ValueError("Installed upgraded Portal did not load both initial card lists")
-                phase = "card-upgrade-desktop-startup-verification"
-                if startup != "verified":
-                    raise ValueError("Installed upgraded Desktop did not verify both card baselines at startup")
+                phase = "card-upgrade-populated-startup-observation"
+                # The prior app already issued and claimed this card. The
+                # startup probe verifies only a revision-one, empty baseline;
+                # it must not report that proof for this populated fixture.
+                # The reads above and the protected round trip below, not
+                # this expected warning, are evidence of upgrade readiness.
+                if startup != "unverified":
+                    raise ValueError("Expected the populated upgrade to reject a pristine card baseline")
             if exercise_mobile_map and not beta4_before_upgrade:
                 phase = "card-installed-account-tabs"
                 _exercise_installed_account_tabs(page)
