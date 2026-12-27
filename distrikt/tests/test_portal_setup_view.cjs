@@ -319,3 +319,37 @@ test('resuming a reviewed group transfer shows controls for the same disabled pe
  assert.deepEqual(get('[data-group-intent-target]').children.map(option=>option.value),['Syd']);
  assert.match(get('[data-group-intent-hint]').textContent,/adgangen er stadig spærret/);
 });
+
+test('changing Portal origin rechecks active status without resending the write',async()=>{
+ const calls=[], handlers=[];
+ const source=app.slice(app.indexOf('const PORTAL_ORIGIN_NAMES='),app.indexOf('function portalAdminPage()'));
+ const result={mode:'local',active:'off',eligible:['off','local'],generation:2};
+ let verification='local';
+ const env={document:{addEventListener:(name,fn)=>handlers.push(fn),createElement:()=>({})},
+  I18n:{text:x=>x,format:(_text,{mode,active})=>`${mode}/${active}`},window:{confirm:()=>true},
+  setTimeout:fn=>fn(),api:async(_url,body)=>{
+   calls.push(body.action);
+   if(body.action==='status'&&verification==='offline')throw Error('offline');
+   return {json:async()=>body.action==='configure'?result:{...result,active:verification}};
+  }};
+ vm.runInNewContext(source,env);
+ const start=()=>{
+  const select={value:'local',dataset:{generation:'1'},replaceChildren(){}}, save={disabled:false},status={},output={};
+  const fields={'#portalOriginMode':select,'[data-portal-origin-action="save"]':save,
+   '[data-portal-origin-action="status"]':status,'[data-portal-origin-status]':output};
+  const panel={isConnected:true,querySelector:key=>fields[key]};
+  const button={dataset:{portalOriginAction:'save'},closest:()=>panel};
+  return {select,save,status,output,click:()=>handlers[0]({target:{closest:()=>button}})};
+ };
+ let view=start();
+ await view.click();
+ assert.deepEqual(calls,['configure','status']);
+ assert.equal(view.output.textContent,'Privat adgang/Privat adgang');
+ assert.equal(view.select.dataset.generation,'2');
+ verification='offline';calls.length=0;view=start();
+ await view.click();
+ assert.deepEqual(calls,['configure','status']);
+ assert.match(view.output.textContent,/aktiv adgang kunne ikke bekræftes/);
+ assert.equal(view.save.disabled,true);
+ assert.equal(view.status.disabled,false);
+});

@@ -782,6 +782,8 @@ const I18n={
   "Hent adgangsstatus":"Check access status",
   "Ønsket adgang":"Desired access",
   "Gem Portaladgang":"Save Portal access",
+  "Ønsket adgang er gemt. Kontrollerer, om den er aktiv …":"Desired access is saved. Checking whether it is active …",
+  "Ønsket adgang er gemt, men aktiv adgang kunne ikke bekræftes. Hent adgangsstatus igen.":"Desired access is saved, but active access could not be confirmed. Refresh access status.",
   "Privat adgang":"Private access",
   "Offentlig adresse med invitation":"Public address with invitation",
   "Skift, hvor Portal kan åbnes? Kort og adgangsnøgler bliver bevaret.":"Change where Portal can be opened? Cards and passkeys are kept.",

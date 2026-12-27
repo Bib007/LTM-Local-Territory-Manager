@@ -2133,6 +2133,16 @@ document.addEventListener('click',async event=>{
 const PORTAL_ORIGIN_NAMES=Object.freeze({
  off:'Slået fra',local:'Privat adgang',public:'Offentlig adresse med invitation',unavailable:'Ikke tilgængelig',
 });
+function portalOriginResultValid(result){
+ return Number.isSafeInteger(result?.generation)&&result.generation>=0&&Array.isArray(result.eligible)
+  &&result.eligible.every(mode=>['off','local','public'].includes(mode))
+  &&result.eligible.includes(result.mode)&&result.eligible.includes('off')
+  &&Object.hasOwn(PORTAL_ORIGIN_NAMES,result.active);
+}
+function portalOriginStatusText(result){
+ return I18n.format('Ønsket adgang: {mode}. Aktiv adgang: {active}.',
+  {mode:I18n.text(PORTAL_ORIGIN_NAMES[result.mode]),active:I18n.text(PORTAL_ORIGIN_NAMES[result.active])});
+}
 function portalOriginSettings(setup){
  if(!setup?.can_manage_origin)return '';
  return `<section class="panel" data-portal-origin-policy aria-labelledby="portal-admin-origin">
@@ -2163,12 +2173,24 @@ document.addEventListener('click',async event=>{
   ||previous==='unavailable'||!window.confirm(I18n.text('Skift, hvor Portal kan åbnes? Kort og adgangsnøgler bliver bevaret.'))))return;
  status.disabled=true;select.disabled=true;save.disabled=true;
  try{
-  const result=await(await api('/api/portal/origin-policy',
+  let result=await(await api('/api/portal/origin-policy',
    saving?{action:'configure',mode:previous,generation}:{action:'status'})).json();
   if(!panel.isConnected)return;
-  if(!Number.isSafeInteger(result.generation)||result.generation<0||!Array.isArray(result.eligible)||
-   !result.eligible.includes(result.mode)||!result.eligible.includes('off')||
-   !Object.hasOwn(PORTAL_ORIGIN_NAMES,result.active))throw Error(I18n.text('Portal kunne ikke bekræfte ændringen.'));
+  if(!portalOriginResultValid(result))throw Error(I18n.text('Portal kunne ikke bekræfte ændringen.'));
+  if(saving&&result.mode!==result.active){
+   output.textContent=I18n.text('Ønsket adgang er gemt. Kontrollerer, om den er aktiv …');
+   await new Promise(resolve=>setTimeout(resolve,500));
+   if(!panel.isConnected)return;
+   try{
+    const observed=await(await api('/api/portal/origin-policy',{action:'status'})).json();
+    if(!portalOriginResultValid(observed)||observed.generation<result.generation)throw Error();
+    result=observed;
+   }catch{
+    if(panel.isConnected)output.textContent=I18n.text('Ønsket adgang er gemt, men aktiv adgang kunne ikke bekræftes. Hent adgangsstatus igen.');
+    return;  // Never resend an acknowledged change or treat the old state as current.
+   }
+   if(!panel.isConnected)return;
+  }
   select.replaceChildren(...['off','local','public'].filter(mode=>result.eligible.includes(mode)).map(mode=>{
    const option=document.createElement('option');
    option.value=mode;option.textContent=I18n.text(PORTAL_ORIGIN_NAMES[mode]);
@@ -2177,8 +2199,7 @@ document.addEventListener('click',async event=>{
   select.value=result.mode;
   select.dataset.generation=String(result.generation);
   select.disabled=false;save.disabled=false;
-  output.textContent=I18n.format('Ønsket adgang: {mode}. Aktiv adgang: {active}.',
-   {mode:I18n.text(PORTAL_ORIGIN_NAMES[result.mode]),active:I18n.text(PORTAL_ORIGIN_NAMES[result.active])});
+  output.textContent=portalOriginStatusText(result);
  }catch(error){if(panel.isConnected)output.textContent=error.message;}
  finally{if(panel.isConnected)status.disabled=false;}
 });
