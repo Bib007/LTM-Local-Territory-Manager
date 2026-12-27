@@ -19,6 +19,7 @@ const show = scope.portalSetupSettings;
 assert.equal(show({}), '');
 const disabled = show({portal_setup:{state:'disabled'}});
 assert.match(disabled, /portalEnableForm/);
+assert.match(disabled, /Portal er slået fra i Desktop/);
 assert.doesNotMatch(disabled, /portalAddressForm|portalBrowserOrigin|synkroniseret/);
 const setup = show({portal_setup:{state:'setup',origin:'<test"'}});
 assert.match(setup, /portalAddressForm/);
@@ -63,7 +64,7 @@ vm.runInNewContext(app.slice(app.indexOf('async function testPortalConnection(')
     release({ok:true,result:{transport:'verified'}});
     await request;
     assert.equal(button.disabled,false);
-    assert.match(output.textContent,/Synkronisering er ikke aktiveret/);
+    assert.match(output.textContent,/Online ved seneste test.*Testen ændrer ikke synkroniseringen/);
     assert.equal(calls,1);
     const timer=[...scheduled.values()][0];
     assert.ok(timer.delay>0&&timer.delay<=300000);
@@ -76,7 +77,7 @@ vm.runInNewContext(app.slice(app.indexOf('async function testPortalConnection(')
     await Promise.resolve();
     release({ok:true,result:{transport:'unreachable'}});
     await unreachable;
-    assert.equal(output.textContent,'Portalens lokale forbindelse svarer ikke. Prøv igen senere.');
+    assert.equal(output.textContent,'Midlertidigt offline. Portal svarede ikke. Prøv igen senere.');
     const contacted = scope.testPortalConnection(button);
     await Promise.resolve();
     release({ok:true,result:{transport:'fixture_quarantined'}});
@@ -99,9 +100,9 @@ vm.runInNewContext(app.slice(app.indexOf('async function testPortalConnection(')
     await stale;
     assert.match(output.textContent,/Tester Portalforbindelsen/);
 })().catch(error => { console.error(error); process.exitCode = 1; });
-for(const [last_probe,copy] of [['verified','Seneste test bekræftede forbindelsen.'],
+for(const [last_probe,copy] of [['verified','Online ved seneste test. Forbindelsen er bekræftet.'],
     ['unverified','Forbindelsen kunne ikke bekræftes ved seneste test.'],
-    ['unreachable','Portal svarede ikke ved seneste test.'],
+    ['unreachable','Midlertidigt offline ved seneste test. Portal svarede ikke.'],
     ['fixture_quarantined','Seneste test nåede Portal. Synkronisering er stadig slået fra.']]){
     const settings={state:'setup',can_test_connection:true,last_probe,last_probe_remaining_ms:1000};
     scope.expiry.remember(settings,scope.expiry.clock());

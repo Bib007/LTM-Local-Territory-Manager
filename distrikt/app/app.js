@@ -791,9 +791,9 @@ const PortalProbeDisplay={
    this.deadlines.set(setup,{wall:began.wall+ttl,mono:began.mono+ttl});
  },
  label(setup){
-  const states={verified:'Seneste test bekræftede forbindelsen.',
+  const states={verified:'Online ved seneste test. Forbindelsen er bekræftet.',
    fixture_quarantined:'Seneste test nåede Portal. Synkronisering er stadig slået fra.',
-   unreachable:'Portal svarede ikke ved seneste test.',
+   unreachable:'Midlertidigt offline ved seneste test. Portal svarede ikke.',
    unverified:'Forbindelsen kunne ikke bekræftes ved seneste test.'};
   if(!Object.hasOwn(states,setup.last_probe))return '';
   return this.remaining(this.deadlines.get(setup))>0?states[setup.last_probe]:'Forbindelsestjekket er udløbet. Test igen.';
@@ -1960,7 +1960,8 @@ function portalSetupSettings(cfg,{location='legacy'}={}){
  <p class="hint" role="status" data-portal-connection-result>${last}</p>`:''}${!onPortal&&setup.can_preview_publisher===true?portalPublisherPreview(setup):''}${onPortal?'':issue()}`;
  return `<section class="${onPortal?'panel portalAdminConnection':'settingsSection'}" id="settings-portal" aria-labelledby="settings-portal-title">
  ${heading}${firstPairing}${localDeployment?`<p class="hint" role="status">${ui(localDeployment)}</p>`:''}${startupTransport?`<p class="hint" role="status">${ui(startupTransport)}</p>`:''}${startupVersion?`<p class="hint" role="status">${ui(startupVersion)}</p>`:''}${startupInvitations?`<p class="hint" role="status">${ui(startupInvitations)}</p>`:''}${setup.state==='disabled'?
- `<form id="portalEnableForm"><button type="submit">${ui('Aktivér Portal')}</button></form>`:
+ `<p class="hint" role="status">${ui('Portal er slået fra i Desktop.')}</p>
+ <form id="portalEnableForm"><button type="submit">${ui('Aktivér Portal')}</button></form>`:
  `<p class="hint">${ui(Workspace.portalPairingLabel())}</p>
  ${!onSettings?pause:''}
  ${onSettings?`<p><button type="button" class="link" data-navigation="2:3">${ui('Åbn Portaladministration')}</button></p>${portalCardPlan(setup)}${issue()}`:connectionControls}`}</section>`;
@@ -1995,10 +1996,10 @@ async function testPortalConnection(button){
   if(!stillCurrent())return;
   if(addressChanged()){saveFirst();return;}
   const messages={
-   verified:'Sikker forbindelse bekræftet. Synkronisering er ikke aktiveret.',
+   verified:'Online ved seneste test. Testen ændrer ikke synkroniseringen.',
    fixture_quarantined:'Portal svarede sikkert. Synkronisering er stadig slået fra.',
    unverified:'Den sikre Portalforbindelse kunne ikke bekræftes.',
-   unreachable:'Portalens lokale forbindelse svarer ikke. Prøv igen senere.',
+   unreachable:'Midlertidigt offline. Portal svarede ikke. Prøv igen senere.',
    unavailable:'Forbindelsestest er ikke tilgængelig.',
    busy:'En forbindelsestest kører allerede.',
   };
