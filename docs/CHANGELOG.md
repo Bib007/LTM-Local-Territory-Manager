@@ -1,5 +1,10 @@
 # Ændringslog
 
+## 1.16.1-beta.1 · 2026-12-27
+
+- **Home Assistant:** Forbered et selvstændigt 1.x-betaspor med egen app, egne data og eget login ved siden af 2.0-betaen.
+- **Sikkerhed:** Opdatér den indbyggede PDF-læser.
+
 ## 1.16.0 · 2026-12-18
 
 - **Daglig brug:** Find en bestemt forkynders kort, sortér efter kortnummer eller ældste udlevering, og udlevér flere kort til samme forkynder. Kort ude åbner den filtrerede distriktsliste. Hurtige handlinger, opfølgninger, lånekø og kortfiltre er lettere at bruge på små skærme.

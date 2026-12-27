@@ -1,5 +1,10 @@
 # Changelog (English and original historical notes)
 
+## 1.16.1-beta.1 · 2026-12-27
+
+- **Home Assistant:** Prepare an independent 1.x beta channel with its own app, data and sign-in alongside the 2.0 beta.
+- **Security:** Update the bundled PDF reader.
+
 ## 1.16.0 · 2026-12-18
 
 - **Daily use:** Find a specific publisher’s territories, sort by territory number or oldest assignment, and assign multiple territories to one publisher. Assigned territories opens the filtered list. Quick actions, follow-ups, the loan queue and filters are easier to use on small screens.
