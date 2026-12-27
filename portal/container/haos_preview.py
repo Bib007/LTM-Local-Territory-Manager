@@ -136,7 +136,11 @@ def _supervisor_options(options):
 def _device_login_modes(options=Path("/data/options.json"), *, public_supported=False,
                         transport_supported=False):
     """Read Supervisor settings without loading any tunnel credentials."""
-    value = _supervisor_options(options)
+    return _validate_login_options(_supervisor_options(options), public_supported=public_supported,
+                                   transport_supported=transport_supported)
+
+
+def _validate_login_options(value, *, public_supported, transport_supported):
     allowed = {"private_device_login"}
     if public_supported:
         allowed.add("public_beta_login")
@@ -151,6 +155,16 @@ def _device_login_modes(options=Path("/data/options.json"), *, public_supported=
     if private and public:
         raise ValueError("Choose only one fictional login mode")
     return private, public
+
+
+def _supervisor_startup_config(options=Path("/data/options.json"), *, public_supported, paired_candidate):
+    """Select listener modes and pairing from the same validated startup snapshot."""
+    value = _supervisor_options(options)
+    private, public = _validate_login_options(value, public_supported=public_supported,
+                                              transport_supported=paired_candidate)
+    transport = paired_candidate and value.get("congregation_peer_transport") is True
+    local = paired_candidate and value.get("paired_local_origin") is True
+    return private, public, transport, local, value if transport else None
 
 
 def device_login_requested(options=Path("/data/options.json")):
@@ -516,23 +530,18 @@ if __name__ == "__main__":
     rehearsal = bool(args)
     device_login = public_beta = congregation_transport = local_beta = False
     paired_candidate = os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") == "1"
+    pairing_options = None
     if not rehearsal and os.environ.get("LTM_PRIVATE_DEVICE_PREVIEW") == "1":
-        device_login, public_beta = _device_login_modes(
-            public_supported=os.environ.get("LTM_PUBLIC_BETA_PREVIEW") == "1",
-            transport_supported=paired_candidate)
-        options = _supervisor_options(Path("/data/options.json"))
-        congregation_transport = paired_candidate and options.get("congregation_peer_transport") is True
-        local_beta = paired_candidate and options.get("paired_local_origin") is True
+        device_login, public_beta, congregation_transport, local_beta, pairing_options = _supervisor_startup_config(
+            public_supported=os.environ.get("LTM_PUBLIC_BETA_PREVIEW") == "1", paired_candidate=paired_candidate)
     login, public_beta = _login_launchers(Path(__file__).resolve().parents[2],
         paired_candidate=paired_candidate,congregation_transport=congregation_transport,
         rehearsal=rehearsal,device_login=device_login,public_beta=public_beta,
         paired_state_present=paired_candidate and _paired_slot_present(Path("/config/ltm-deployment")),
         local_beta=local_beta)
     initialize_private_home(rehearsal=rehearsal)
-    pairing_options = None
     if congregation_transport:
         from portal.haos_pair_setup import prepare_card_workspace, prepare_directory, prepare_owned_card_dirs
-        pairing_options = _supervisor_options(Path("/data/options.json"))
         prepare_directory(Path("/config/ltm-deployment"), ID)
         prepare_owned_card_dirs("portal")
         prepare_card_workspace("portal")

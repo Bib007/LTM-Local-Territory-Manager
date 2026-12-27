@@ -19,6 +19,28 @@ class DevicePreviewTests(unittest.TestCase):
                 options.write_text(json.dumps({"private_device_login": value}))
                 self.assertEqual(haos_preview.device_login_requested(options), expected)
 
+    def test_startup_uses_one_validated_snapshot_for_both_roles(self):
+        accepted = {"paired_local_origin": True, "congregation_peer_transport": True,
+                    "peer_fingerprint": "fixture-public-identity"}
+        replacement = {"public_beta_login": True, "congregation_peer_transport": True}
+        with patch.object(haos_preview, "_supervisor_options", side_effect=[accepted, replacement]) as load:
+            config = haos_preview._supervisor_startup_config(public_supported=True, paired_candidate=True)
+            self.assertEqual(config, (False, False, True, True, accepted))
+            load.assert_called_once()
+        for options, public_supported, paired_candidate in (
+            ({"private_device_login": True, "public_beta_login": True}, True, True),
+            ({"public_beta_login": True}, False, True),
+            (accepted, True, False),
+        ):
+            with self.subTest(options=tuple(options)):
+                with patch.object(haos_preview, "_supervisor_options", return_value=options):
+                    with self.assertRaises(ValueError):
+                        haos_preview._supervisor_startup_config(public_supported=public_supported,
+                                                               paired_candidate=paired_candidate)
+        with patch.object(haos_preview, "_supervisor_options", return_value={"public_beta_login": True}):
+            self.assertEqual(haos_preview._supervisor_startup_config(public_supported=True, paired_candidate=True),
+                             (False, True, False, False, None))
+
     def test_ingress_lifespan_stops_the_separate_opt_in_child(self):
         @contextmanager
         def store(*args):
