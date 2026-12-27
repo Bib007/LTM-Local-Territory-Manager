@@ -61,6 +61,22 @@ def congregation_projection(store, *, statistics_revision, as_of, projection_ver
     return projection
 
 
+def select_reviewed_congregation_projection(store, *, statistics_revision, as_of, verify_disclosure):
+    """Select the more detailed version only for its own exact approval.
+
+    The journal rechecks the chosen projection. A base approval never
+    authorizes additional fields and a missing approval never publishes.
+    """
+    kwargs = {"statistics_revision": statistics_revision, "as_of": as_of}
+    extended = congregation_projection(store, projection_version="1.1.0", **kwargs)
+    if verify_disclosure(extended) is True:
+        return extended
+    base = congregation_projection(store, projection_version="1.0.0", **kwargs)
+    if verify_disclosure(base) is not True:
+        raise PermissionError("The exact congregation statistics have not been approved")
+    return base
+
+
 def congregation_detail_for_review(store, *, as_of):
     """Build an aggregate candidate locally; never return it via a Portal route.
 

@@ -10,7 +10,7 @@ from portal.haos_pair_setup import DESKTOP
 
 from haos_normal_desktop_issue import _fictional_source, _paper_fence
 from haos_publisher_approvals import DesktopPublisherApprovals, PublisherAccess
-from portal_statistics import congregation_projection
+from portal_statistics import select_reviewed_congregation_projection
 
 _CPH = ZoneInfo("Europe/Copenhagen")
 
@@ -111,8 +111,8 @@ def publish_normal_directory_views(store, approvals, receipts, *, kind, read_acc
             require(all(loan.get("card_id") in known_cards and loan.get("publisher_id") in known_people
                         for loan in store.all("loans"))
                     and all(row.get("card_id") in known_cards for row in store.all("completions")))
-            return congregation_projection(store,statistics_revision=revision,
-                as_of=stamp.astimezone(_CPH).date(),projection_version="1.0.0")
+            return select_reviewed_congregation_projection(store,statistics_revision=revision,
+                as_of=stamp.astimezone(_CPH).date(),verify_disclosure=verify_disclosure)
 
         return receipts.publish_projection(kind,read_current_issuer=read_current_issuer,
                                            project=project,verify_disclosure=verify_disclosure)

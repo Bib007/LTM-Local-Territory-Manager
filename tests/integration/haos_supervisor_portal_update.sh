@@ -43,6 +43,11 @@ else
 fi
 # Only an explicitly labeled, private hosted normal journey can opt in.
 # The release archives above this test boundary are not edited.
+unset LTM_CI_REVIEWED_STATS
+if [[ $fresh_profile == --normal-journey && ${LTM_CI_JOURNEY:-} == primary &&
+      $subject == '[supervisor-ci] normal-journey e69-reviewed-detail '* ]]; then
+  export LTM_CI_REVIEWED_STATS=1
+fi
 unset LTM_CI_ORIGIN_RESTART LTM_CI_ORIGIN_ADOPTION
 if [[ $fresh_profile == --normal-journey &&
       $subject == '[supervisor-ci] normal-journey origin-off-restart '* ]]; then

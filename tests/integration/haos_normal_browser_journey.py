@@ -598,7 +598,8 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
         page.close()
 
 @contextmanager
-def exercise_normal_staff_views(context,*,private_response,invitation,publish_group,review,coverage,beta4=False):
+def exercise_normal_staff_views(context,*,private_response,invitation,publish_group,review,coverage,
+                               beta4=False,reviewed_detail=None):
     """Normal group staff signs in, sees only their group, and checks a real receipt."""
     exchanges = []
     page=context.new_page()
@@ -644,7 +645,7 @@ def exercise_normal_staff_views(context,*,private_response,invitation,publish_gr
         phase = "staff-read-statistics"
         page.get_by_role("button",name="Congregation statistics",exact=True).click()
         from playwright.sync_api import expect
-        statistics = page.locator("#portal-congregation dl")
+        statistics = page.locator("#portal-congregation dl").first
         expect(statistics).to_be_visible()
         if not beta4:
             total, completed = coverage["total"], coverage["completed"]
@@ -659,6 +660,17 @@ def exercise_normal_staff_views(context,*,private_response,invitation,publish_gr
             expect(coverage_view.get_by_text(count_label, exact=True)).to_be_visible()
             expect(coverage_view.locator("dd > p").last).to_have_text(re.compile(r".+ – .+"))
             print("Installed Portal displayed the exact fictional service-year coverage received from Desktop.",flush=True)
+        if reviewed_detail is not None:
+            phase = "staff-verify-installed-reviewed-statistics-detail"
+            view = page.locator("#portal-congregation")
+            table = view.get_by_role("table", name="Completions by month")
+            cells = table.locator("tbody td")
+            values=["Not shown" if row["recorded"] is None else str(row["recorded"])
+                    for row in reviewed_detail["monthly_completions"]]
+            expect(cells).to_have_text(values)
+            approx=f"About {reviewed_detail['rounded_completed_return_days']} days"
+            expect(view.get_by_text(approx, exact=True)).to_be_visible()
+            print("Installed Portal displayed reviewed monthly totals and approximate completed-return time.",flush=True)
         phase = "staff-desktop-publish-group"
         publish_group()
         phase = "staff-read-own-roster"

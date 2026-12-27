@@ -7,7 +7,8 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'app'))
-from portal_statistics import congregation_detail_for_review, congregation_projection
+from portal_statistics import (congregation_detail_for_review, congregation_projection,
+                               select_reviewed_congregation_projection)
 from profile_features import summaries
 from store import Store
 
@@ -107,3 +108,17 @@ class PortalStatisticsTests(unittest.TestCase):
         self.assertEqual(result['completed_return_days'], {'sample_size':0,'rounded_mean':None})
         with self.assertRaises(ValueError):
             congregation_detail_for_review(self.store, as_of='2028-02-29')
+
+    def test_selects_only_the_exact_independently_reviewed_snapshot(self):
+        kwargs = dict(statistics_revision=1, as_of=date(2026, 3, 1))
+        base = congregation_projection(self.store, projection_version="1.0.0", **kwargs)
+        detail = congregation_projection(self.store, projection_version="1.1.0", **kwargs)
+        for reviewed in (base, detail):
+            self.assertEqual(select_reviewed_congregation_projection(self.store,
+                             verify_disclosure=lambda candidate: candidate == reviewed, **kwargs), reviewed)
+        for reviewed in (None, {**detail, "statistics_revision":2},
+                         {**detail, "reviewed_detail":{**detail["reviewed_detail"],
+                                                       "rounded_completed_return_days":5}}):
+            with self.assertRaises(PermissionError):
+                select_reviewed_congregation_projection(self.store,
+                    verify_disclosure=lambda candidate: candidate == reviewed, **kwargs)

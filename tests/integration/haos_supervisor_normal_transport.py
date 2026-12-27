@@ -1007,7 +1007,19 @@ else:
         invite(packet["publisher"])
         print(json.dumps({"status":"invited"}))
         raise SystemExit(0)
-    if action=="statistics-review":
+    if action=="statistics-detail-seed":
+        from datetime import date,timedelta
+        today=date.fromisoformat(call("/api/state")["today"])
+        issued=(today-timedelta(days=15)).isoformat()
+        for index in range(5):
+            person=change("publisher.save",{"name":f"TEST-HAOS E69 person {index}",
+                          "group":f"TEST-E69 group {index}"})["id"]
+            card=change("card.save",{"number":f"TEST-E69-{index}","name":f"TEST-HAOS E69 card {index}"})["id"]
+            loan=change("loan.issue",{"card_id":card,"publisher_id":person,"date":issued,"initial":True})
+            change("loan.finish",{"id":loan["id"],"date":today.isoformat(),"complete":True})
+        print(json.dumps({"fictional_detail_seeded":True}))
+        raise SystemExit(0)
+    if action in ("statistics-review","statistics-detail-review"):
         from datetime import datetime,timedelta,timezone
         from hashlib import sha256
         from pathlib import Path
@@ -1021,18 +1033,37 @@ else:
         assert all(person["name"].startswith(("TEST-","TEST ","Fiktiv ")) for person in state["publishers"])
         now=datetime.now(timezone.utc)
         today=now.astimezone(ZoneInfo("Europe/Copenhagen")).date().isoformat()
-        result=summaries({**state,"revision":1,"today":today},exclude_planned=True)
-        payload={"projection_version":"1.0.0","statistics_revision":1,"as_of":today,
-           "periods":result["periods"],"territory_totals":{key:result["territory_totals"][key]
-               for key in ("visit_points","unknown_visit_cards","complete_visit_points","temporary_cards")}}
+        if action=="statistics-detail-review":
+            from datetime import date
+            from threading import RLock
+            from portal_statistics import congregation_projection
+            class FictionalSnapshot:
+                lock=RLock()
+                def all(self, key):
+                    if key=="cards":
+                        return state["cards"]+[dict(card,archived=True) for card in state["archived_cards"]]
+                    return state[key]
+            payload=congregation_projection(FictionalSnapshot(),statistics_revision=1,
+                                           as_of=date.fromisoformat(today),projection_version="1.1.0")
+        else:
+            result=summaries({**state,"revision":1,"today":today},exclude_planned=True)
+            payload={"projection_version":"1.0.0","statistics_revision":1,"as_of":today,
+               "periods":result["periods"],"territory_totals":{key:result["territory_totals"][key]
+                   for key in ("visit_points","unknown_visit_cards","complete_visit_points","temporary_cards")}}
         binding,_=configured_card_binding("desktop")
         approval=dict(fictional_only=True,desktop=binding.desktop_id,portal=binding.portal_id,
              epoch=binding.epoch_id,revision=1,as_of=today,sha256=sha256(canonical(payload)).hexdigest(),
              valid_until=(now+timedelta(minutes=30)).isoformat(),
              reviews=["small_cells","complements","prior_releases","visible_group_and_loans"])
         service=payload["periods"]["service"]
-        print(canonical(dict(approval=approval,coverage=dict(
-            total=service["territories"],completed=service["completed_territories"]))).decode())
+        result=dict(approval=approval,coverage=dict(total=service["territories"],
+                    completed=service["completed_territories"]))
+        if action=="statistics-detail-review":
+            detail=payload["reviewed_detail"]
+            expect(detail["monthly_completions"][-1]=={"month":today[:7],"recorded":5}
+                   and detail["rounded_completed_return_days"]==15,"e69-reviewed-detail-count-and-duration")
+            result["reviewed_detail"]=detail
+        print(canonical(result).decode())
         raise SystemExit(0)
     if action in ("group","statistics"):
         result=call("/api/portal/directory-publish",{"publisher_id":packet["publisher"],
@@ -1763,6 +1794,8 @@ def run_installed_journey(transport, context, staff_context, *, foreign_context=
     def operator(action,publisher,**fields):
         allowed = ("statistics-review","statistics","group","proposal-review","invite",
                    "invite-foreign-shared","ib-review","reset-paper-snapshot")
+        if os.environ.get("LTM_CI_REVIEWED_STATS")=="1":
+            allowed += ("statistics-detail-review","statistics-detail-seed")
         supplemental = (("seed-transfer-history","read-transfer-history")
                         if os.environ.get("LTM_CI_F71_CLOSED_HISTORY")=="1" else ())
         if action not in allowed and not (transfer_context is not None
@@ -1965,7 +1998,10 @@ def run_installed_journey(transport, context, staff_context, *, foreign_context=
         return dict(result,paper_without_portal=True)
 
     staff_handoff=invitation()
-    review=operator("statistics-review",chosen["staff"])
+    with_detail=os.environ.get("LTM_CI_REVIEWED_STATS")=="1" and transport.active_upgrade is None
+    if with_detail and operator("statistics-detail-seed",chosen["staff"])!={"fictional_detail_seeded":True}:
+        raise RuntimeError("The installed fictional trend data was not prepared")
+    review=operator("statistics-detail-review" if with_detail else "statistics-review",chosen["staff"])
     from portal.content_profile import canonical
     approval = canonical(review["approval"])
     for role in (DESK,PORT):
@@ -1990,7 +2026,7 @@ def run_installed_journey(transport, context, staff_context, *, foreign_context=
                 publish_group=lambda:operator("group",chosen["staff"]),
                 review=lambda **fields:operator("proposal-review",chosen["staff"],**fields),
                 beta4=transport.active_upgrade is not None,
-                coverage=review["coverage"]))
+                coverage=review["coverage"], reviewed_detail=review.get("reviewed_detail")))
         except RuntimeError:
             allowed = re.compile(rb"(?m)^LTM-PORTAL-CHECKPOINT (?:auth\.invitation\.verify|groups\.mine) [a-z_]+\.py:[1-9][0-9]{0,4}$")
             result = transport.run("docker","logs","--tail","45",transport.app(PORT),check=False)
