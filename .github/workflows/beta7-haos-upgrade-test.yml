@@ -8,7 +8,7 @@ permissions:
 
 jobs:
   synthetic-upgrade:
-    if: github.repository == 'Bib007/LTM-Local-Territory-Manager' && github.ref == 'refs/heads/test/beta7-haos-upgrade-20261227' && (startsWith(github.event.head_commit.message, '[supervisor-ci] active-beta4-upgrade ') || github.event.head_commit.message == '[supervisor-ci] normal-journey f31-first-pairing desktop-witness portal-inputs beta7-setup-only')
+    if: github.repository == 'Bib007/LTM-Local-Territory-Manager' && github.ref == 'refs/heads/test/beta7-haos-upgrade-20261227' && (startsWith(github.event.head_commit.message, '[supervisor-ci] active-beta4-upgrade ') || github.event.head_commit.message == '[supervisor-ci] normal-journey f31-first-pairing desktop-witness portal-inputs beta7-setup-only' || github.event.head_commit.message == '[supervisor-ci] beta7 portal-store-upgrade from-published-0.1.11')
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -26,11 +26,21 @@ jobs:
         shell: bash
         env:
           LTM_CI_JOURNEY: primary
-          LTM_ACTIVE_BETA4_EXPECTED_VERSIONS: 2.0.0-beta.7/0.1.12
+          LTM_ACTIVE_BETA4_EXPECTED_VERSIONS: 2.0.0-beta.7/2.0.0-beta.7
         run: |
           set -euo pipefail
           source tests/integration/haos_beta7_sandbox_context.sh
           beta7_synthetic_upgrade_context
+          if beta7_synthetic_portal_store_context; then
+            git fetch --no-tags --depth=1 origin \
+              9a7fb4afdbccb0a7858c00ee3c39d1275349570f \
+              356e1562ac6d6f42236d19b4a0eb80d26a5e2590 66f3a22101b0360886640bda275f8b873a513076
+            npm --prefix portal install --ignore-scripts --no-audit --no-fund
+            bundle="$RUNNER_TEMP/beta7-portal-store-content.mjs"
+            portal/node_modules/.bin/esbuild portal/frontend/content_crypto.mjs --bundle --platform=browser --format=esm --outfile="$bundle"
+            bash tests/integration/haos_supervisor_portal_update.sh --private-fictional "$bundle" --portal-store-upgrade
+            exit 0
+          fi
           baseline=5c3568664b0e42702cfe2740499088c17b1b95d7
           published=5688ecdf30246b84d232e7d203a4204c69a5a2df
           git fetch --no-tags --depth=1 origin \

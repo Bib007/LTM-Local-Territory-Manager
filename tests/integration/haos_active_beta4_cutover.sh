@@ -12,7 +12,7 @@ active_beta4_cutover() (
   local newer_desktop=$1 newer_portal=$2 desktop_container=$3 portal_container=$4 copy_helper=$5
   local desktop_version=$6 portal_version=$7
   case "$desktop_version/$portal_version" in
-    2.0.0-beta.6/0.1.11|2.0.0-beta.7/0.1.12) ;;
+    2.0.0-beta.6/0.1.11|2.0.0-beta.7/2.0.0-beta.7) ;;
     *) return 1 ;;
   esac
   local desk=local_distrikt_beta port=local_ltm_portal_fixture_preview

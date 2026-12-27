@@ -16,9 +16,12 @@ import re
 import tarfile
 from tempfile import NamedTemporaryFile
 
+# The two normal HAOS beta apps ship as one versioned pair. The historical
+# builders are run from their original commits, with their original versions.
+NORMAL_HAOS_BETA_VERSION = "2.0.0-beta.7"
 PACKAGES = {
-    "desktop": ("beta", "distrikt_beta", "distrikt", "2.0.0-beta.7", "config.yaml"),
-    "portal": ("portal-haos-preview", "ltm_portal_fixture_preview", "ltm_portal_fixture_preview", "0.1.12", "config.json"),
+    "desktop": ("beta", "distrikt_beta", "distrikt", NORMAL_HAOS_BETA_VERSION, "config.yaml"),
+    "portal": ("portal-haos-preview", "ltm_portal_fixture_preview", "ltm_portal_fixture_preview", NORMAL_HAOS_BETA_VERSION, "config.json"),
 }
 FORMAT = "ltm-haos-beta1-normal"
 MAX_METADATA = 64 * 1024

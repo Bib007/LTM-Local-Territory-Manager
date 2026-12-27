@@ -905,6 +905,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     }));
   }
   function clearAvailable() {
+    if (availableStatus) delete availableStatus.dataset.readFailure;
     availableVersion++;
     availableAbort?.abort();
     availableRows=[];availableState='';claimRow=null;claimMessage='';
@@ -922,17 +923,27 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     const current=client, version=++availableVersion, controller=new AbortController();
     const live=()=>!disposed&&client===current&&version===availableVersion&&stage==='confirmed';
     availableAbort=controller;
+    delete availableStatus.dataset.readFailure;
     availableRows=[];availableState='availableLoading';
     const read=Promise.resolve().then(()=>current.send('cards.available',{},undefined,controller.signal));
     availableRead=read;paint();
-    const limit=setTimeout(()=>controller.abort(),10000);
+    let timedOut=false, responseArrived=false;
+    const limit=setTimeout(()=>{timedOut=true;controller.abort();},10000);
     try {
       const result=await read;
+      responseArrived=true;
       if (!live()) return;
       if (controller.signal.aborted) throw new Error('Unconfirmed list');
       availableRows=availableTerritoryRows(result,!!claim);
       availableState=availableRows.length?'availableReady':'availableEmpty';
-    } catch { if(live()) availableState='availableError'; }
+    } catch {
+      if (live()) {
+        // Deliberately coarse: a rejection before a payload reaches this
+        // view does not establish an HTTP failure or a network outage.
+        availableStatus.dataset.readFailure=timedOut?'timeout':responseArrived?'response-validation':'request-rejected';
+        availableState='availableError';
+      }
+    }
     finally {
       clearTimeout(limit);
       if (availableRead===read) {availableRead=null;availableAbort=null;}
@@ -997,6 +1008,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     }
   });
   function clearMine() {
+    if (mineStatus) delete mineStatus.dataset.readFailure;
     closeMap(false);clearActions();
     mineVersion++;
     mineAbort?.abort();
@@ -1012,6 +1024,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     if (statsOpen||!mine || stage !== 'confirmed' || !client || disposed || mineRead || mapRead || actionRead || availableRead || mapRow || actionDraft || claimRow) return;
     const current = client, version = ++mineVersion;
     const live = () => !disposed && client === current && version === mineVersion && stage === 'confirmed';
+    delete mineStatus.dataset.readFailure;
     mineRows = []; mineState = 'mineLoading';
     const controller = new AbortController();
     mineAbort = controller;
@@ -1021,9 +1034,11 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     // not look enabled and then get silently ignored by the read guard.
     mineRead = read;
     paint();
-    const limit = setTimeout(() => controller.abort(), 10000);
+    let timedOut=false, responseArrived=false;
+    const limit = setTimeout(()=>{timedOut=true;controller.abort();}, 10000);
     try {
       const out = await read;
+      responseArrived=true;
       if (!live()) return;
       if (controller.signal.aborted) throw new Error('Unconfirmed list');
       if (!Array.isArray(out?.assignments) || Object.keys(out).length !== 1)
@@ -1038,7 +1053,14 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       });
       mineState = mineRows.length ? 'mineReady' : 'mineEmpty';
       if(actionMessage==='problem') actionMessage='';
-    } catch { if (live()) mineState = 'mineError'; }
+    } catch {
+      if (live()) {
+        // Deliberately coarse: a rejection before a payload reaches this
+        // view does not establish an HTTP failure or a network outage.
+        mineStatus.dataset.readFailure=timedOut?'timeout':responseArrived?'response-validation':'request-rejected';
+        mineState='mineError';
+      }
+    }
     finally {
       clearTimeout(limit);
       if (mineRead === read) { mineRead = null; mineAbort = null; }

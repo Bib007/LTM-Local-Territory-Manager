@@ -744,7 +744,7 @@ finally:
             from os import environ
 
             expected = environ.get("LTM_ACTIVE_BETA4_EXPECTED_VERSIONS", "2.0.0-beta.6/0.1.11")
-            if (expected not in ("2.0.0-beta.6/0.1.11", "2.0.0-beta.7/0.1.12")
+            if (expected not in ("2.0.0-beta.6/0.1.11", "2.0.0-beta.7/2.0.0-beta.7")
                     or expected != f"{self.versions[DESK]}/{self.versions[PORT]}"):
                 raise ValueError("Unexpected successor package versions")
         self._browser_runtime = self._checked_origin()

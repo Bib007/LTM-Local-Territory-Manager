@@ -79,6 +79,9 @@ class AvailableInitialViewTests(unittest.TestCase):
                                 const {mountPortalLogin} = await import('/portal-login.mjs');
                                 window.requests = [];
                                 window.mineResult = null;
+                                const originalTimer=window.setTimeout;
+                                window.setTimeout=(fn,ms,...args)=>originalTimer(fn,
+                                  window.availableMode==='timeout'&&ms===10000?25:ms,...args);
                                 Object.defineProperty(navigator.credentials, 'get', {
                                   value: async () => ({toJSON: () => ({id:'fictional'})})
                                 });
@@ -87,7 +90,7 @@ class AvailableInitialViewTests(unittest.TestCase):
                                   showMine:true, showAvailable:true, showMap:true, autoLoadAvailable:auto,
                                   showActions:auto, returnOnly:false, reviewOnReturn:auto,
                                   renderS12:auto ? async()=>document.createElement('canvas') : null,
-                                  createReadyClient:async () => ({discard(){}, async send(op,body) {
+                                  createReadyClient:async () => ({discard(){}, async send(op,body,_retry,signal) {
                                     requests.push(op);
                                     if (op==='auth.options') return {kind:'authentication',
                                       publicKey:{challenge:'YXNk',allowCredentials:[],timeout:30000}};
@@ -103,7 +106,12 @@ class AvailableInitialViewTests(unittest.TestCase):
                                         window.finishMine = () => resolve({assignments:[]});
                                       });
                                     }
-                                    if (op==='cards.available') return {cards:window.offer||[]};
+                                    if (op==='cards.available') {
+                                      if (window.availableMode==='invalid') return {};
+                                      if (window.availableMode==='timeout') return new Promise((_,reject)=>
+                                        signal.addEventListener('abort',()=>reject(Error('synthetic-private-message'))));
+                                      return {cards:window.offer||[]};
+                                    }
                                     if (op==='cards.claim') {
                                       window.offer=null;
                                       return {loan_id:'00000000-0000-4000-8000-000000000023',
@@ -288,6 +296,7 @@ class AvailableInitialViewTests(unittest.TestCase):
                             refresh.click()
                             page.get_by_text("Dine distrikter kunne ikke hentes sikkert.",exact=True).wait_for()
                             self.assertFalse(card.is_visible())
+                            self.assertEqual(page.locator("[data-mine-status]").get_attribute("data-read-failure"),"request-rejected")
                             if auto:
                                 page.locator("[data-mine-help]").get_by_text(
                                     "Listen blev ikke hentet.", exact=False).wait_for()
@@ -316,6 +325,17 @@ class AvailableInitialViewTests(unittest.TestCase):
                                 available_tab.click()
                                 page.locator("[data-available-load]").click()
                                 page.get_by_text("Der er ingen ledige digitale kort.",exact=True).wait_for()
+                                status = page.locator("[data-available-status]")
+                                for mode, failure in [("invalid","response-validation"),("timeout","timeout")]:
+                                    page.evaluate("mode=>window.availableMode=mode",mode)
+                                    page.locator("[data-available-load]").click()
+                                    status.get_by_text("Ledige kort kunne ikke hentes sikkert.", exact=True).wait_for()
+                                    self.assertEqual(status.get_attribute("data-read-failure"),failure)
+                                self.assertNotIn("synthetic-private-message",page.content())
+                                page.evaluate("window.availableMode=null")
+                                page.locator("[data-available-load]").click()
+                                status.get_by_text("Der er ingen ledige digitale kort.",exact=True).wait_for()
+                                self.assertIsNone(status.get_attribute("data-read-failure"))
                         finally:
                             page.close()
             finally:

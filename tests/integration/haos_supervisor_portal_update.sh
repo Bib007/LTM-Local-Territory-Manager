@@ -4,7 +4,7 @@
 set -euo pipefail
 umask 077
 source tests/integration/haos_beta7_sandbox_context.sh
-[[ ( $# == 2 || ( $# == 3 && ( $3 == --fresh-profile || $3 == --paired-full || $3 == --candidate-startup ||  $3 == --candidate-pair || $3 == --paired-targeted || $3 == --paired-owned-login || $3 == --paired-owned-cards || $3 == --existing-desktop || $3 == --existing-portal || $3 == --normal-journey || $3 == --shared-group-journey || $3 == --catalog-journey || $3 == --active-beta4-upgrade ) ) ) &&
+[[ ( $# == 2 || ( $# == 3 && ( $3 == --fresh-profile || $3 == --paired-full || $3 == --candidate-startup ||  $3 == --candidate-pair || $3 == --paired-targeted || $3 == --paired-owned-login || $3 == --paired-owned-cards || $3 == --existing-desktop || $3 == --existing-portal || $3 == --normal-journey || $3 == --shared-group-journey || $3 == --catalog-journey || $3 == --active-beta4-upgrade || $3 == --portal-store-upgrade ) ) ) &&
    $1 == --private-fictional && ${GITHUB_ACTIONS:-} == true &&
    ${RUNNER_ENVIRONMENT:-} == github-hosted ]] || exit 64
 sandbox_upgrade=
@@ -13,6 +13,7 @@ if [[ ${GITHUB_EVENT_NAME:-} != pull_request ]]; then
   beta7_synthetic_upgrade_context || exit 64
   case "${3:-}" in
     --active-beta4-upgrade) sandbox_upgrade=1 ;;
+    --portal-store-upgrade) beta7_synthetic_portal_store_context || exit 64 ;;
     --normal-journey)
       beta7_synthetic_first_pair_context || exit 64
       sandbox_first_pair=1 ;;
@@ -31,13 +32,16 @@ if [[ $fresh_profile == --active-beta4-upgrade ]]; then
   first_revision=5c3568664b0e42702cfe2740499088c17b1b95d7
   source tests/integration/haos_active_beta4_cutover.sh
 fi
-if [[ $fresh_profile == --normal-journey || $fresh_profile == --shared-group-journey || $fresh_profile == --catalog-journey || $fresh_profile == --active-beta4-upgrade ]]; then
+if [[ $fresh_profile == --portal-store-upgrade || $fresh_profile == --normal-journey || $fresh_profile == --shared-group-journey || $fresh_profile == --catalog-journey || $fresh_profile == --active-beta4-upgrade ]]; then
   normal=1
   normal_desktop_version=$(python3 -c 'from scripts.assemble_haos_beta1_manifest import PACKAGES; print(PACKAGES["desktop"][3])')
   normal_portal_version=$(python3 -c 'from scripts.assemble_haos_beta1_manifest import PACKAGES; print(PACKAGES["portal"][3])')
   source tests/integration/haos_normal_witness.sh
 fi
-if [[ $fresh_profile == --paired-targeted ]]; then
+if [[ $fresh_profile == --portal-store-upgrade ]]; then
+  beta7_synthetic_portal_store_context || exit 64
+  subject=$(git log -1 --format=%s)
+elif [[ $fresh_profile == --paired-targeted ]]; then
   [[ ${GITHUB_HEAD_REF:-} == feature/ltm2-haos-congregation-beta &&
      $(git log -1 --format=%s) == '[supervisor-ci] paired-targeted '* ]] || exit 64
   targeted_profile=--targeted-first-card
@@ -144,6 +148,10 @@ fi
 echo "Exact Supervisor source commit: $(git rev-parse HEAD)"
 image=ghcr.io/home-assistant/devcontainer@sha256:5f035ed098b61fc4ea2a9f8da476b09f701c4a12aec3b99cc93d37d80398ed04
 old=27da3ae7e89c2cfdc64ac6f8c4e764ee80eaa620
+if [[ $fresh_profile == --portal-store-upgrade ]]; then
+  old=9a7fb4afdbccb0a7858c00ee3c39d1275349570f
+  [[ $(git rev-parse "$old:ltm_portal_fixture_preview") == 5e64a14986214d29812c09b281bff3bcc0734b6c ]]
+fi
 slug=ltm_portal_fixture_preview
 app=local_$slug
 nested_app=
@@ -174,7 +182,7 @@ if [[ -n $normal ]]; then
   if [[ -n $active_upgrade ]]; then
     successor_versions=${LTM_ACTIVE_BETA4_EXPECTED_VERSIONS:-2.0.0-beta.6/0.1.11}
     case "$successor_versions" in
-      2.0.0-beta.6/0.1.11|2.0.0-beta.7/0.1.12) ;;
+      2.0.0-beta.6/0.1.11|2.0.0-beta.7/2.0.0-beta.7) ;;
       *) exit 64 ;;
     esac
     successor_desktop_version=${successor_versions%/*}
@@ -341,6 +349,53 @@ bootstrap_supervisor() {
   fi
   echo 'Official isolated Supervisor ready (not a physical HAOS system).'
 }
+
+app_info() {
+  ha apps info "$app" --raw-json | jq -e '
+    if .result != "ok" then error("Supervisor app info unavailable")
+    else .data | {slug, version, version_latest, update_available, state} end'
+}
+replace_store_source() {
+  # Stage after Supervisor bootstrap in the same repository filesystem. Avoid
+  # relying on /tmp surviving bootstrap or on a cross-mount rename.
+  local source=$1 manifest=$2 repo_dir incoming
+  case "$manifest" in config.json|config.yaml) ;; *) return 64 ;; esac
+  repo_dir=/mnt/supervisor/apps/local/ltm-test
+  incoming="$repo_dir/.ltm-portal-ci-incoming"
+  docker exec "$name" mkdir "$incoming"
+  docker cp "$source/." "$name:$incoming/"
+  docker exec "$name" bash -ec '
+    current=$1/$2
+    incoming=$3
+    retired=$1/.ltm-portal-ci-retired
+    manifest=$4
+    if [[ ! -f $current/$manifest || ! -f $incoming/$manifest || -e $retired ]]; then
+      echo "Missing expected synthetic Store sources or unexpected retired directory." >&2
+      exit 1
+    fi
+    mv -T -- "$current" "$retired"
+    mv -T -- "$incoming" "$current"
+    touch -- "$current/$manifest"
+    # Remove only disposable source files, never the installed app or its /data.
+    rm -r -- "$retired"
+  ' bash "$repo_dir" "$slug" "$incoming" "$manifest"
+  echo 'Replaced only the local Store sources; reloading the Store.'
+  if ! reload_test_store; then
+    echo 'Supervisor rejected Store reload after replacing synthetic sources.' >&2
+    app_info >&2 || true
+    return 1
+  fi
+  echo 'Supervisor accepted Store reload; checking the offered version.'
+}
+update_visible() {
+  app_info | jq -e --arg app "$app" --arg old "$1" --arg version "$wanted" '
+    .slug == $app and .version == $old and .version_latest == $version and .update_available == true' >/dev/null
+}
+if [[ $fresh_profile == --portal-store-upgrade ]]; then
+  source tests/integration/haos_beta7_portal_store_upgrade.sh
+  beta7_portal_store_upgrade
+  exit 0
+fi
 
 if [[ $fresh_profile == --normal-journey &&
       ( $subject == '[supervisor-ci] normal-journey f31-empty-install '* ||
@@ -510,11 +565,6 @@ fi
 ha apps install "$app"
 ha apps start "$app"
 fi
-app_info() {
-  ha apps info "$app" --raw-json | jq -e '
-    if .result != "ok" then error("Supervisor app info unavailable")
-    else .data | {slug, version, version_latest, update_available, state} end'
-}
 portal_home_ready() {
   local candidate
   # The upstream Supervisor uses app_<slug> and can migrate addon_<slug>
@@ -620,42 +670,6 @@ ha apps stop "$app"
 echo 'Stopped the installed app; preparing the replacement Store sources.'
 fi
 fi
-replace_store_source() {
-  # Stage after Supervisor bootstrap in the same repository filesystem. Avoid
-  # relying on /tmp surviving bootstrap or on a cross-mount rename.
-  local source=$1 manifest=$2 repo_dir incoming
-  case "$manifest" in config.json|config.yaml) ;; *) return 64 ;; esac
-  repo_dir=/mnt/supervisor/apps/local/ltm-test
-  incoming="$repo_dir/.ltm-portal-ci-incoming"
-  docker exec "$name" mkdir "$incoming"
-  docker cp "$source/." "$name:$incoming/"
-  docker exec "$name" bash -ec '
-    current=$1/$2
-    incoming=$3
-    retired=$1/.ltm-portal-ci-retired
-    manifest=$4
-    if [[ ! -f $current/$manifest || ! -f $incoming/$manifest || -e $retired ]]; then
-      echo "Missing expected synthetic Store sources or unexpected retired directory." >&2
-      exit 1
-    fi
-    mv -T -- "$current" "$retired"
-    mv -T -- "$incoming" "$current"
-    touch -- "$current/$manifest"
-    # Remove only disposable source files, never the installed app or its /data.
-    rm -r -- "$retired"
-  ' bash "$repo_dir" "$slug" "$incoming" "$manifest"
-  echo 'Replaced only the local Store sources; reloading the Store.'
-  if ! reload_test_store; then
-    echo 'Supervisor rejected Store reload after replacing synthetic sources.' >&2
-    app_info >&2 || true
-    return 1
-  fi
-  echo 'Supervisor accepted Store reload; checking the offered version.'
-}
-update_visible() {
-  app_info | jq -e --arg app "$app" --arg old "$1" --arg version "$wanted" '
-    .slug == $app and .version == $old and .version_latest == $version and .update_available == true' >/dev/null
-}
 if [[ -z $paired_full && $fresh_profile != --existing-desktop ]]; then
 replace_store_source "$stage" config.json
 if ! wait_for 45 update_visible 0.1.4; then
@@ -1186,7 +1200,7 @@ with urlopen("http://127.0.0.1:8099/health",timeout=2) as reply:
     fi
     desktop_existing_receipt
     if [[ -n $active_upgrade ]]; then
-      (cd "$temp/normal-packages" && sha256sum LTM-Desktop-2.0.0-beta.6-HAOS.tar.gz LTM-Portal-0.1.11-HAOS.tar.gz)
+      (cd "$temp/normal-packages" && sha256sum         "LTM-Desktop-$successor_desktop_version-HAOS.tar.gz" "LTM-Portal-$successor_portal_version-HAOS.tar.gz")
       exit 0
     fi
     # Retain exactly the two reviewed archives, never the temporary installation.
