@@ -116,7 +116,7 @@ if (globalThis.isSecureContext && valid(accountId,fingerprint)) {
       return current.entries;
     } : null;
     mountPortalLogin(root, {accountId, showMine:protectedCards,showAvailable:protectedCards,
-      autoLoadAvailable:reviewedActions,
+      autoLoadAvailable:reviewedActions,shellLanguage:language,
       mountCongregation, mountIbList, mountIbNote, readS12Back, editIb:editableIb,
       mountIbCases:caseSummary?.mountIbCaseSummary ?? null,
       showMap:protectedCards,mapBrowserBack:reviewedCards,showClaim:cardActions,showActions:cardActions,returnOnly:testActions&&!reviewedActions,reviewOnReturn:reviewedActions,

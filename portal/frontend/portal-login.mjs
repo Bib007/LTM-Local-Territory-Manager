@@ -47,9 +47,9 @@ const words = {
 };
 const navCopy = {
   da:{label:'Portal-navigation',mine:'Mine kort',available:'Ledige kort',account:'Min konto',
-      state:'Du er logget ind med din adgangsnøgle.',back:'Tilbage til Mine distrikter',mineIntro:'Her er dine aktuelle distriktskort.',availableIntro:'Tag et ledigt digitalt distriktskort, når du har brug for det.',seeAvailable:'Se ledige digitale distrikter →',accessTitle:'Adgangsnøgle',shortcutTitle:'Føj Portal til hjemmeskærmen',shortcut:'På iPhone: Åbn Del i Safari og vælg Føj til hjemmeskærm. På Android: Åbn menuen i Chrome og vælg Føj til startskærm.'},
+      state:'Du er logget ind med din adgangsnøgle.',display:'Visning',language:'Sprog i Portal',back:'Tilbage til Mine distrikter',mineIntro:'Her er dine aktuelle distriktskort.',availableIntro:'Tag et ledigt digitalt distriktskort, når du har brug for det.',seeAvailable:'Se ledige digitale distrikter →',accessTitle:'Adgangsnøgle',shortcutTitle:'Føj Portal til hjemmeskærmen',shortcut:'På iPhone: Åbn Del i Safari og vælg Føj til hjemmeskærm. På Android: Åbn menuen i Chrome og vælg Føj til startskærm.'},
   en:{label:'Portal navigation',mine:'My cards',available:'Available cards',account:'My account',
-      state:'You are signed in with your passkey.',back:'Back to My territories',mineIntro:'Here are your current territories.',availableIntro:'Take an available digital territory when you need one.',seeAvailable:'See available digital territories →',accessTitle:'Passkey',shortcutTitle:'Add Portal to your home screen',shortcut:'On iPhone, use Share in Safari and choose Add to Home Screen. On Android, open the Chrome menu and choose Add to Home screen.'}
+      state:'You are signed in with your passkey.',display:'Display',language:'Portal language',back:'Back to My territories',mineIntro:'Here are your current territories.',availableIntro:'Take an available digital territory when you need one.',seeAvailable:'See available digital territories →',accessTitle:'Passkey',shortcutTitle:'Add Portal to your home screen',shortcut:'On iPhone, use Share in Safari and choose Add to Home Screen. On Android, open the Chrome menu and choose Add to Home screen.'}
 };
 const navIcons = {
   mine:'<path d="M5 5h14v14H5zM8 8h8v8H8z"/>',
@@ -252,8 +252,9 @@ export function projectTerritory(rings) {
   return {outline,center:cy.toFixed(5)+','+longitude.toFixed(5)};
 }
 
-export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null, showMine=false, showMap=false, showActions=false, returnOnly=false, reviewOnReturn=false, showAvailable=false, autoLoadAvailable=false, showClaim=showAvailable, mapBrowserBack=false, localOnly=false, mountIbList=null, mountIbNote=null, mountIbCases=null, editIb=false, mountProposal=null, mountStatistics=null, mountCongregation=null, renderS12=null, readS12Back=null}={}) {
+export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null, showMine=false, showMap=false, showActions=false, returnOnly=false, reviewOnReturn=false, showAvailable=false, autoLoadAvailable=false, showClaim=showAvailable, mapBrowserBack=false, localOnly=false, mountIbList=null, mountIbNote=null, mountIbCases=null, editIb=false, mountProposal=null, mountStatistics=null, mountCongregation=null, renderS12=null, readS12Back=null, shellLanguage=null}={}) {
   if (!root || root.children.length || typeof createReadyClient !== 'function'
+      || (shellLanguage!==null && (!(shellLanguage instanceof HTMLSelectElement) || shellLanguage.ownerDocument!==root.ownerDocument))
       || (mountProposal !== null && (typeof mountProposal!=='function' || showMine || showAvailable))
       || (mountStatistics !== null && (typeof mountStatistics!=='function' || mountProposal))
       || (mountCongregation !== null && (typeof mountCongregation!=='function' || mountProposal || mountStatistics || !showMine))
@@ -287,6 +288,10 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       <button type="button" class="territory-nav-back" data-list-return></button>
       <h2 id="portal-account-title"></h2>
       <section class="territory-account-card"><h3 data-account-access></h3><p data-account-state></p></section>
+      ${shellLanguage ? `<section class="territory-account-card territory-account-display"><h3 data-account-display></h3>
+        <label><span data-account-language-label></span><select data-account-language>
+          <option value="da" lang="da">Dansk</option><option value="en" lang="en">English</option>
+        </select></label></section>` : ''}
       <section class="territory-account-card"><h3 data-account-shortcut-title></h3><p data-account-shortcut></p></section>
       <button type="button" data-auth-logout data-auth-copy="logout" hidden></button>
     </section><p data-claim-navigation-result role="status" hidden></p>` : ''}
@@ -381,6 +386,14 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     <button type="button" data-loan-refresh hidden></button>` : ''}`;
   if(autoLoadAvailable) root.classList.add('reviewed-portal-cards');
   const q = key => root.querySelector(key);
+  const accountLanguage=q('[data-account-language]');
+  accountLanguage?.addEventListener('change',()=>{
+    if(stage!=='confirmed'||disposed||territoryTab!=='account'||!['da','en'].includes(accountLanguage.value)) return;
+    if(shellLanguage.value!==accountLanguage.value){
+      shellLanguage.value=accountLanguage.value;
+      shellLanguage.dispatchEvent(new Event('change'));
+    }
+  });
   const login = q('[data-auth-login]'), invite = q('[data-auth-invite]'), form = q('form');
   const input = q('input'), next = q('[data-auth-continue]'), logout = q('[data-auth-logout]');
   const status = q('[data-auth-status]');
@@ -575,6 +588,11 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       for(const back of root.querySelectorAll('[data-list-return]')) back.textContent='‹ '+nav.back;
       accountView.querySelector('[data-account-access]').textContent=nav.accessTitle;
       accountView.querySelector('[data-account-state]').textContent=nav.state;
+      if(accountLanguage){
+        q('[data-account-display]').textContent=nav.display;
+        q('[data-account-language-label]').textContent=nav.language;
+        accountLanguage.value=lang;
+      }
       accountView.querySelector('[data-account-shortcut-title]').textContent=nav.shortcutTitle;
       accountView.querySelector('[data-account-shortcut]').textContent=nav.shortcut;
       const mineIntro=q('[data-mine-intro]'),seeAvailable=q('[data-see-available]');

@@ -496,6 +496,12 @@ h2 { font-size: 1.2rem; line-height: 1.25; margin-bottom: .65rem; }
   margin-top: .65rem; gap: .5rem;
 }
 .haos-portal .territory-detail-actions .territory-loan-choices button { width: 100%; }
+.haos-portal .territory-account-display label {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  column-gap: .6rem; row-gap: .35rem; margin-top: .5rem;
+}
+.haos-portal .territory-account-display select { max-width: 100%; }
+
 
 .haos-portal .reviewed-portal-cards [data-map-close] { color: var(--accent); }
 @media (max-width: 22rem) {
