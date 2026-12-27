@@ -1,0 +1,34 @@
+name: Local Territory Manager 1.x Beta
+version: "1.16.1-beta.1"
+slug: distrikt_beta_1x
+init: false
+description: "Lokalt overblik over distriktskort, udleveringer, gennemgange og print"
+url: https://github.com/Bib007/LTM-Local-Territory-Manager
+arch:
+  - amd64
+  - aarch64
+startup: application
+boot: manual
+timeout: 180
+backup_exclude:
+  - "*"
+ingress: false
+host_network: false
+hassio_api: false
+homeassistant_api: true
+ports:
+  8789/tcp: 8789
+ports_description:
+  8789/tcp: "Privat webside med eget login — kun LAN/VPN"
+webui: "http://[HOST]:[PORT:8789]/"
+# Supervisor checks that the listening port accepts connections. This does not
+# establish that application requests or external services are healthy.
+watchdog: "tcp://[HOST]:[PORT:8789]"
+options:
+  access_host: "homeassistant.local"
+  password: ""
+  drift_status: true
+schema:
+  access_host: str
+  password: password
+  drift_status: bool
