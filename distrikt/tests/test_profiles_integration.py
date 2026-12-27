@@ -473,15 +473,11 @@ class ProfilesIntegrationTests(unittest.TestCase):
         self.assertNotIn('desktop_setup_fingerprint',self.state(self.admin)['settings']['portal_setup'])
 
     def test_f31_first_pairing_write_uses_current_admin_and_loopback_origin(self):
-        from portal import haos_pair_setup
+        calls = []
         path = "/api/portal/first-pairing"
         request = {"portal_pin": "ab" * 32, "confirmed": True}
-        options = {"congregation_peer_transport": True, "version_token": "x" * 43}
-        draft_key = haos_pair_setup.DESKTOP_PAIR_DRAFT
-        own = "cd" * 32
         self.server.haos_pairing_state = "setup"
-        self.server.haos_stage_first_pairing = lambda data: haos_pair_setup.save_desktop_pairing_draft(
-            self.store, options, data)
+        self.server.haos_stage_first_pairing = lambda data: calls.append(data) or {"state": "staged"}
         reader,_,_ = self.reader(["cards.view","settings.manage","users.manage"])
         with self.assertRaises(urllib.error.HTTPError) as error:
             self.value(path, request, self.admin)
@@ -491,18 +487,13 @@ class ProfilesIntegrationTests(unittest.TestCase):
             with self.assertRaises(urllib.error.HTTPError) as error:
                 self.request(path, request, session, extra)
             self.assertEqual(error.exception.code, 403)
-        self.assertNotIn(draft_key, self.store.require("settings", "config"))
-        with patch.object(haos_pair_setup, "desktop_setup_fingerprint", return_value=own):
-            self.assertEqual(self.value(path, request, self.admin), {"state": "staged"})
-            cfg = self.store.require("settings", "config")
-            self.assertEqual(cfg[draft_key]["portal_pin"], request["portal_pin"])
-            self.assertNotIn(draft_key, self.state(self.admin)["settings"])
-            self.assertEqual(haos_pair_setup.load_desktop_pairing_draft(
-                options, cfg)["peer_fingerprint"], request["portal_pin"])
+        self.assertEqual(calls, [])
+        self.assertEqual(self.value(path, request, self.admin), {"state": "staged"})
         self.server.haos_pairing_state = "paired"
         with self.assertRaises(urllib.error.HTTPError) as error:
             self.value(path, request, self.admin)
         self.assertEqual(error.exception.code, 403)
+        self.assertEqual(calls, [request])
 
     def test_f31_origin_policy_http_admits_only_current_admin_with_portal_enabled(self):
         calls = []

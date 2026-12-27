@@ -74,6 +74,31 @@ class HAOSOwnedPairTests(fixture.PairingTests):
                 public.return_value = identity
                 self.assertIs(haos_pair_setup.load_desktop_pairing_draft(switches, config), switches)
 
+    def test_initial_pairing_review_persists_only_public_setup_for_the_same_local_store(self):
+        from contextlib import closing
+        from distrikt.app.store import Store
+
+        options = {"congregation_peer_transport": True, "version_token": "x" * 43}
+        request = {"portal_pin": "ab" * 32, "confirmed": True}
+        field = haos_pair_setup.DESKTOP_PAIR_DRAFT
+        with tempfile.TemporaryDirectory() as work, patch.object(
+                haos_pair_setup, "desktop_setup_fingerprint", return_value="cd" * 32):
+            with closing(Store(work)) as store:
+                with self.assertRaises(PermissionError):
+                    haos_pair_setup.save_desktop_pairing_draft(store, options, request)
+                with store.transaction():
+                    state = dict(store.require("settings", "config"), portal_opt_in=True)
+                    store.put("settings", state)
+                card = store.mutate("card.save", {"number": "F31-01", "temporary": True})["id"]
+                self.assertEqual(haos_pair_setup.save_desktop_pairing_draft(store, options, request),
+                                 {"state": "staged"})
+            with closing(Store(work)) as reopened:
+                saved = reopened.require("settings", "config")
+                self.assertNotIn("version_token", saved[field])
+                self.assertEqual(haos_pair_setup.load_desktop_pairing_draft(options, saved)["peer_fingerprint"],
+                                 request["portal_pin"])
+                self.assertEqual(reopened.require("cards", card)["number"],"F31-01")
+
     def test_startup_retries_contact_but_never_data_version(self):
         with patch.object(haos_peer_transport, "sleep") as pause:
             with patch.object(haos_peer_transport, "probe_portal_transport",

@@ -698,13 +698,8 @@ else:
     if action=="offline":
         change("portal.setup.disable",{})
         expect(call("/api/state")["settings"]["portal_setup"]["state"]=="disabled","f31-operator-off")
-        try:
-            denial=call("/api/portal/connection-test",{})
-        except SystemExit as error:
-            expect(str(error)=="LTM-DESKTOP-CI /api/portal/connection-test http-403","f31-off-probe-denied")
-        else:
-            expect(denial.get("result",{}).get("transport") in ("disabled","not_configured"),
-                   "f31-off-probe-denied")
+        expect(call("/api/portal/connection-test",{})=={"ok":True,"result":{"transport":"unavailable"}},
+               "f31-off-probe-denied")
 state=call("/api/state")
 expect(any(row["id"]==baseline and row["number"]=="TEST-F31-01" for row in state["cards"]),"f31-paper-preserved")
 print(json.dumps({"card":baseline}))
