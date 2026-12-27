@@ -67,3 +67,30 @@ test('absent denominator is not zero coverage and known visit points are not vis
   assert.equal(readCongregationStats({...fixture,projection_version:'1.0.0'}),null);
   assert.equal(readCongregationStats({...fixture,periods:{...fixture.periods,service:{...period,start:'2025-02-30'}}}),null);
 });
+
+test('only an exact reviewed detail displays the fixed month table and approximate duration',()=>{
+  const months = ['2025-09','2025-10','2025-11','2025-12','2026-01','2026-02','2026-03'];
+  const detail = {monthly_completions: months.map((month,i)=>({month,recorded:[5,null,0,0,8,0,null][i]})),
+    rounded_completed_return_days: 15};
+  const source = {...fixture,reviewed_detail:detail};
+  const root = new Element('section'), view = mountCongregationStats(root);
+  view.paint(source,'en');
+  assert.equal(walk(root).find(x=>x.tag==='caption').textContent,'Completions by month');
+  assert.deepEqual(walk(root).filter(x=>x.tag==='td').map(x=>x.textContent),['5','Not shown','0','0','8','0','Not shown']);
+  assert.ok(walk(root).some(x=>x.tag==='dd'&&x.textContent==='About 15 days'));
+  view.paint({...source,reviewed_detail:{...detail,rounded_completed_return_days:null}},'da');
+  assert.equal(walk(root).find(x=>x.tag==='caption').textContent,'Gennemgange pr. måned');
+  assert.ok(walk(root).some(x=>x.tag==='dd'&&x.textContent==='Ikke nok historik til visning'));
+  assert.ok(!walk(root).some(x=>['a','button','input','select','form'].includes(x.tag)));
+  for (const invalid of [{...detail,sample_size:8},{...detail,rounded_completed_return_days:3},
+      ...[{recorded:2},{recorded:true},{month:'2025-08'}].map(change=>({
+        ...detail,monthly_completions:[{...detail.monthly_completions[0],...change},...detail.monthly_completions.slice(1)]
+      }))]) {
+    const input = {...fixture,reviewed_detail:invalid};
+    assert.equal(readCongregationStats(input),null);
+    view.paint(input,'en');
+    assert.ok(!walk(root).some(x=>x.tag==='table'||x.tag==='meter'));
+  }
+  view.paint(fixture,'en');
+  assert.ok(!walk(root).some(x=>x.tag==='table'));
+});

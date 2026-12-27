@@ -465,6 +465,42 @@ class AccessPolicyTest(unittest.TestCase):
                                       payload=data | {"statistics_revision":2})
         self.denied(self.policy.congregation_statistics, self.s1)
 
+    def test_statistics_detail_has_one_fixed_shape_and_requires_its_own_exact_review(self):
+        from portal.access_policy import _readonly
+        counts = dict.fromkeys(("completions","territories","completed_territories","missing",
+                                "assigned","home","missing_assigned","missing_home"), 1)
+        period = {"start":"2026-09-01","end":"2026-12-11", **counts}
+        detail = {"monthly_completions": [{"month": f"2026-{month:02d}", "recorded": n}
+                                         for month,n in enumerate((5, None, 0, 6), 9)],
+                  "rounded_completed_return_days": 10}
+        data = {"projection_version":"1.1.0","statistics_revision":1,"as_of":"2026-12-11",
+                "periods":dict.fromkeys(("calendar","service","rolling"), period),
+                "territory_totals":dict.fromkeys(("visit_points","unknown_visit_cards",
+                    "complete_visit_points","temporary_cards"), 1), "reviewed_detail":detail}
+        selection = {k:v for k,v in data.items() if k != "projection_version"}
+        self.evidence.stats = Projection(data, 1, self.fresh, True)
+        base = {k:v for k,v in selection.items() if k != "reviewed_detail"}
+        self.evidence.disclosure_safe = lambda view: view == _readonly(base)
+        self.denied(self.policy.congregation_statistics, self.s1)
+        held = []
+        self.evidence.disclosure_safe = lambda view: held.append(view) is None and view == _readonly(selection)
+        output = self.policy.congregation_statistics(self.s1)
+        self.assertEqual(output, selection)
+        with self.assertRaises(TypeError):
+            held[0]["reviewed_detail"]["monthly_completions"][0]["recorded"] = 6
+        output["reviewed_detail"]["monthly_completions"][0]["recorded"] = 9
+        self.assertEqual(held[0]["reviewed_detail"]["monthly_completions"][0]["recorded"], 5)
+        for malformed in (dict(detail, sample_size=17), dict(detail, rounded_completed_return_days=3),
+                          dict(detail, monthly_completions=detail["monthly_completions"][:-1])):
+            self.evidence.stats = replace(self.evidence.stats, payload=data | {"reviewed_detail":malformed})
+            self.evidence.disclosure_safe = lambda view: True
+            self.denied(self.policy.congregation_statistics, self.s1)
+        for row_change in ({"month":"2026-08"}, {"recorded":1}, {"recorded":True}):
+            rows = detail["monthly_completions"]
+            bad = dict(detail, monthly_completions=[rows[0] | row_change, *rows[1:]])
+            self.evidence.stats = replace(self.evidence.stats, payload=data | {"reviewed_detail":bad})
+            self.denied(self.policy.congregation_statistics, self.s1)
+
 
 class GroupRosterScaleTest(unittest.TestCase):
     def test_six_groups_126_people_with_digital_and_paper_loans(self):

@@ -253,6 +253,7 @@
     "distrikt/portal/__init__.py": "portal/__init__.py",
     "distrikt/portal/__main__.py": "portal/__main__.py",
     "distrikt/portal/access_policy.py": "portal/access_policy.py",
+    "distrikt/portal/congregation_stats_contract.py": "portal/congregation_stats_contract.py",
     "distrikt/portal/account_administration.py": "portal/account_administration.py",
     "distrikt/portal/account_recovery.py": "portal/account_recovery.py",
     "distrikt/portal/app.py": "portal/app.py",

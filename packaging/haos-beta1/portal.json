@@ -246,6 +246,7 @@
     "ltm_portal_fixture_preview/portal/__init__.py": "portal/__init__.py",
     "ltm_portal_fixture_preview/portal/__main__.py": "portal/__main__.py",
     "ltm_portal_fixture_preview/portal/access_policy.py": "portal/access_policy.py",
+    "ltm_portal_fixture_preview/portal/congregation_stats_contract.py": "portal/congregation_stats_contract.py",
     "ltm_portal_fixture_preview/portal/account_administration.py": "portal/account_administration.py",
     "ltm_portal_fixture_preview/portal/account_recovery.py": "portal/account_recovery.py",
     "ltm_portal_fixture_preview/portal/app.py": "portal/app.py",

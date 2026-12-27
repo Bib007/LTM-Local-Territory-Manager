@@ -179,11 +179,9 @@ class DesktopDirectoryReceipts:
                             and type(member["display_name"]) is str and member["display_name"].startswith("TEST-"))
                         p.uuid(member["publisher_id"])
                 else:
-                    require(payload.get("projection_version") == "1.0.0"
-                            and payload.keys() == {"projection_version","statistics_revision","as_of",
-                                                "periods","territory_totals"}
-                            and payload["statistics_revision"] == rev
-                            and verify_disclosure(payload) is True)
+                    from .congregation_stats_contract import validate_statistics_envelope
+                    validate_statistics_envelope(payload)
+                    require(payload["statistics_revision"] == rev and verify_disclosure(payload) is True)
                 envelope = p.canonical(payload)
                 require(0 < len(envelope) <= 256 * 1024)
                 return envelope.decode("utf-8")

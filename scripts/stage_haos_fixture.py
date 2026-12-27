@@ -12,7 +12,7 @@ DOCKERFILE = CONTAINER + "Dockerfile.haos-smoke"
 RUNTIME = (
     "portal/__init__.py", "portal/config.py", "portal/contract_version.py",
     "portal/fixtures.py", "portal/storage.py", "portal/requirements.txt",
-    "portal/access_policy.py", "portal/domain_guard.py", "portal/sync_identity.py",
+    "portal/access_policy.py", "portal/congregation_stats_contract.py", "portal/domain_guard.py", "portal/sync_identity.py",
     CONTAINER + "haos_smoke.py", CONTAINER + "backup_probe.py",
 )
 MIGRATIONS = "portal/migrations/"

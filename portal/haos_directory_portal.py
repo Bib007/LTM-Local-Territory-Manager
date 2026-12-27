@@ -215,9 +215,9 @@ class PortalDirectoryProjectionJournal:
             reviewed_roster_calendar_months(value)
             require(value["group_id"] == key)
         else:
-            require(value.get("projection_version") == "1.0.0"
-                    and value.keys() == {"projection_version","statistics_revision","as_of","periods","territory_totals"}
-                    and callable(verify_disclosure) and verify_disclosure(raw) is True)
+            from .congregation_stats_contract import validate_statistics_envelope
+            validate_statistics_envelope(value)
+            require(callable(verify_disclosure) and verify_disclosure(raw) is True)
 
         with self._open() as (db,observed):
             desktop = observed[0]
@@ -671,11 +671,12 @@ def approved_fictional_disclosure(root, binding, raw):
             and approval.keys() == {"fictional_only","desktop","portal","epoch","revision","as_of","sha256",
                                     "valid_until","reviews"})
     value = p.loads(raw)
-    require(type(value) is dict and p.canonical(value) == raw and value.keys() ==
-                {"projection_version","statistics_revision","as_of","periods","territory_totals"})
+    from .congregation_stats_contract import validate_statistics_envelope
+    require(type(value) is dict and p.canonical(value) == raw)
+    validate_statistics_envelope(value)
     now = datetime.now(timezone.utc)
     expiry = datetime.fromisoformat(approval["valid_until"])
-    return (approval["fictional_only"] is True and value["projection_version"] == "1.0.0"
+    return (approval["fictional_only"] is True
             and expiry.tzinfo is timezone.utc and now < expiry
             and expiry.timestamp()-now.timestamp() <= 86400
             and (approval["desktop"],approval["portal"],approval["epoch"]) == binding.identity()[:3]

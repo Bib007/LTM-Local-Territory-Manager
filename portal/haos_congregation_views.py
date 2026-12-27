@@ -248,7 +248,7 @@ class HAOSDirectoryStoredViews:
     """Normal guarded fictional roster and exact reviewed statistics."""
 
     def __init__(self, owner):
-        from .access_policy import AccessPolicy, Projection
+        from .access_policy import AccessPolicy, Projection, _readonly
         from .content_transport import Route
         from .congregation_view_routes import reviewed_fictional_paper_roster
         from .haos_directory_portal import (read_witnessed_fictional_group,
@@ -288,7 +288,7 @@ class HAOSDirectoryStoredViews:
                     current()
                     return result
                 data = read_witnessed_fictional_statistics(scope,recheck=current,deadline=owner._deadline)
-                minimized = {key:value for key,value in data.items() if key != "projection_version"}
+                minimized = _readonly({key:value for key,value in data.items() if key != "projection_version"})
                 fresh = Freshness(scope.installation_id,scope.epoch_id,issued,original,True)
 
                 class Authority:
