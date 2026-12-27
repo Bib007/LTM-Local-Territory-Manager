@@ -1,6 +1,8 @@
 # LTM
 
 ## Release tracks and current priority
+
+- Before every Beta or Stable publication, write and verify a short user-facing changelog in Danish and English for the exact release version. Cover what changed, known issues and any action for testers. For paired 2.0 HAOS Betas, record one entry for Desktop and Portal in [the HAOS Beta changelog](docs/ltm2/HAOS-BETA-CHANGELOG.md); keep any packaged changelog copies in sync before building. Do not start publication without the entry, and do not rewrite already published package contents just to backfill release notes.
 - For 1.x: develop is the regular development/Beta source, main is Stable, and beta is the generated HA Desktop update channel. Preserve the existing release process.
 - For 2.0: develop-2.0.0 is the integration branch. Do not merge 2.0 into develop or main just to trigger an old release workflow. The first target is one installable, private, fictional-only HAOS Beta 1 for the existing Desktop Beta and Betaportal installations.
 - On 2.0 tasks, [Beta 1 scope and release procedure](docs/ltm2/BETA1-SCOPE.md) is the current owner-approved priority. Older prompts/plans that forbid even preparing an installable beta or require all backlog work before Beta 1 are superseded for this scope. Publication and changing an actual HAOS installation still require explicit owner approval.
