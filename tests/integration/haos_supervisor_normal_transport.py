@@ -2025,6 +2025,7 @@ def run_installed_journey(transport, context, staff_context, *, foreign_context=
                 revoke_access=revoke_access if reviewed is None else None, group_action=group_action,
                 reviewed_transfer=reviewed,replacement_context=transfer_context,
                 take_reviewed_handoff=take_reviewed_handoff if reviewed is not None else None,
+                expired_group_mail=transfer_context is not None and os.environ.get("LTM_CI_F71_EXPIRED_MAIL")=="1",
                 review_probe=transfer_context is not None and os.environ.get("LTM_CI_F71_REVIEW_PROBE")=="1",
                 read_closed_history=(lambda:operator("read-transfer-history",chosen["publisher"])) if closed_history else None)
         except RuntimeError:

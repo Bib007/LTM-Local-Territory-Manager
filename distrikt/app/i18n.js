@@ -3404,7 +3404,7 @@ const I18n={
   "Slet permanent":"Delete permanently",
   "Slettet · kan gendannes i 48 timer ved fejl":"Deleted · restore within 48 hours if needed",
   "Posten er slettet permanent":"Record permanently deleted",
-  "Send først, når modtageren er klar. Koden udløber hurtigt, og den nye adgangsnøgle skal oprettes med det samme.":"Wait until the recipient is ready. The code expires quickly, and they must create the new passkey right away.",
+  "Send først, når modtageren er klar. Koden udløber efter ét minut. En ubrugt, udløbet kode kan erstattes, når du har kontrolleret modtageren igen.":"Wait until the recipient is ready. The code expires after one minute. You can replace an unused expired code after verifying the recipient again.",
  "Første parring":"Initial pairing",
  "Brug dette offentlige fingeraftryk, når Portal skal godkende Desktop. Kontrollér Portalens eget fingeraftryk separat. Visningen ændrer ikke parringen.":"Use this public fingerprint when Portal asks you to approve Desktop. Verify Portal’s own fingerprint separately. Viewing it does not change the pairing.",
  "Forbindelser":"Connections",

@@ -60,7 +60,8 @@ def digest(value):
 
 
 _GROUP_DRAIN_TESTS = frozenset(("test_d66_targeted_desktop_joint_group_drain_current_role_journals",
-                                "test_d66_targeted_desktop_group_transfer_code_from_reviewed_capture_mail"))
+                                "test_d66_targeted_desktop_group_transfer_code_from_reviewed_capture_mail",
+                                "test_d66_targeted_desktop_reviewed_mail_replaces_only_an_expired_unused_transfer_code"))
 
 
 class DurableAssignmentTests(d19.DesktopBindingTests):
@@ -368,7 +369,11 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
     def test_d66_targeted_desktop_group_transfer_code_from_reviewed_capture_mail(self):
         self._d66_group_drain_case(mail=True)
 
-    def _d66_group_drain_case(self, *, mail):
+    @unittest.skipUnless(os.environ.get("LTM_G41_WORKERD")=="1","requires independent workerd witness")
+    def test_d66_targeted_desktop_reviewed_mail_replaces_only_an_expired_unused_transfer_code(self):
+        self._d66_group_drain_case(mail=True, expired_mail=True)
+
+    def _d66_group_drain_case(self, *, mail, expired_mail=False):
         """Exact local integrated test; not a mounted Supervisor or release run."""
         from socket import socketpair
         from time import monotonic
@@ -830,9 +835,9 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
             acct_pointer=portal_account_pointer(paccount)
             result,_=paired(GroupRetirementQuery(query,with_reviewed_target=True))
             return result
-        def owner_recovery(proof,redemption=None):
+        def owner_recovery(proof,redemption=None,**options):
             return transfer_recovery_invitation(paccount,portal_gate,witnessed=proof,
-                read_desktop=lambda:desktop_pointer,deadline=until(),redemption=redemption)
+                read_desktop=lambda:desktop_pointer,deadline=until(),redemption=redemption,**options)
 
         from contextlib import ExitStack
         from time import sleep
@@ -960,6 +965,46 @@ class DurableAssignmentTests(d19.DesktopBindingTests):
         with self.assertRaises(AccessDenied):
             owner_recovery(fresh)
         ctx=Context(uid(),"pre_auth",pair.portal_id,pair.epoch_id,None,None,None,None)
+        if expired_mail:
+            with paccount.open() as db:
+                original=db.execute("""SELECT sequence,expires FROM haos_group_recovery_ticket
+                    WHERE account_id=?""",(account,)).fetchone()
+                attempts=db.execute("SELECT count(*) FROM c13_attempts WHERE account_id=?",(account,)).fetchone()
+            expiry=original[1]
+            def clock_at(stamp):
+                return lambda:datetime.fromtimestamp(stamp,timezone.utc)
+            def reviewed(proof,stamp):
+                return owner_recovery(proof,clock=clock_at(stamp),_include_expiry=True,
+                                      _replace_expired_unused=True)
+            with self.assertRaises(AccessDenied):
+                reviewed(fresh,expiry-1)
+            with self.assertRaises(AccessDenied):
+                reviewed(replace(fresh,target_group_id=group),expiry)
+            self.assertEqual(portal_account_pointer(paccount),fresh.portal_pointer)
+            replacement=reviewed(fresh,expiry)
+            updated=transfer_proof()
+            self.assertNotEqual(replacement.code,recovery)
+            self.assertEqual(replacement.expires_at,expiry+60)
+            with paccount.open() as db:
+                self.assertEqual(db.execute("""SELECT sequence,issued,expires,state FROM haos_group_recovery_ticket
+                    WHERE account_id=?""",(account,)).fetchone(),(original[0]+1,expiry,expiry+60,"issued"))
+                self.assertEqual(db.execute("SELECT enabled FROM accounts WHERE account_id=?",(account,)).fetchone(),(0,))
+                self.assertEqual(db.execute("SELECT count(*) FROM c13_attempts WHERE account_id=?",(account,)).fetchone(),attempts)
+                self.assertEqual(db.execute("SELECT revoked FROM b12_credentials WHERE account_id=?",(account,)).fetchall(),[(1,)])
+            with self.assertRaises(AccessDenied):
+                reviewed(updated,expiry+1)
+            def evidence_at(code):
+                raw=p.canonical({"invitation_token":code})
+                return VerifiedEnvelope(PURPOSE,raw,p.digest(p.loads(raw)),uid(),uid(),uid(),
+                    "fixture-sign","fixture-encrypt",pair.portal_id,pair.epoch_id,ctx.session_id,None,BETA_ORIGIN,
+                    "fixture-server-sign","fixture-server-encrypt",uid(),expiry,expiry+30,"a"*64)
+            with self.assertRaises(AccessDenied):
+                owner_recovery(updated,(ctx,evidence_at(recovery)),clock=clock_at(expiry+1))
+            _,registration=owner_recovery(updated,(ctx,evidence_at(replacement.code)),clock=clock_at(expiry+1))
+            self.assertEqual(registration["kind"],"registration")
+            with self.assertRaises(AccessDenied):
+                reviewed(transfer_proof(),expiry+61)
+            return
         stamp=int(datetime.now(timezone.utc).timestamp())
         body=p.canonical({"invitation_token":recovery})
         evidence=VerifiedEnvelope(PURPOSE,body,p.digest(p.loads(body)),uid(),uid(),uid(),"fixture-sign","fixture-encrypt",

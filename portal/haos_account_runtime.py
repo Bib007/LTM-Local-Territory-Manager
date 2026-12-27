@@ -325,7 +325,7 @@ class HAOSAccountRuntime:
             if stage=="side_plan":
                 return self._invoke(read_committed_group_side_plan,self._login._account_store,self._login._gate,**kwargs)
             handoff=self._invoke(transfer_recovery_invitation,self._login._account_store,self._login._gate,
-                                 _include_expiry=True,**kwargs)
+                                 _include_expiry=True,_replace_expired_unused=(stage=="issue_mail_handoff"),**kwargs)
             require(type(handoff) is CommittedGroupRecoveryHandoff and monotonic()<deadline)
             if stage=="issue_mail_handoff":
                 return handoff

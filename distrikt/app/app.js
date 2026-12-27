@@ -1027,7 +1027,7 @@ function portalPublisherPreview(setup){
      <button type="button" data-group-intent-adopt hidden>${ui('Bekræft spærringen i Portal')}</button>
      <button type="button" data-group-intent-prepare hidden>${ui('Klargør den godkendte målgruppe')}</button>
      <div data-group-transfer-mail hidden>
-      <p id="portalTransferTiming" class="hint">${ui('Send først, når modtageren er klar. Koden udløber hurtigt, og den nye adgangsnøgle skal oprettes med det samme.')}</p>
+      <p id="portalTransferTiming" class="hint">${ui('Send først, når modtageren er klar. Koden udløber efter ét minut. En ubrugt, udløbet kode kan erstattes, når du har kontrolleret modtageren igen.')}</p>
       <label for="portalTransferRecipient">${ui('Mailadresse til engangskoden')}</label>
       <input id="portalTransferRecipient" data-group-mail-address type="email" autocomplete="off" maxlength="254" list="portalTransferRecipients" aria-describedby="portalTransferTiming">
       <datalist id="portalTransferRecipients" data-group-mail-choices></datalist>
@@ -1444,7 +1444,9 @@ document.addEventListener('click',async event=>{
    send.hidden=false;
    output.textContent=I18n.text('Bekræft modtageren, før engangskoden sendes.')+' '+recipient;
   }else if(sending&&result.status==='mail_accepted'){
-   mail.hidden=true;address.value='';
+   // A later code requires a new manual recipient review. Portal refuses
+   // replacement while the existing code is valid or if it was redeemed.
+   portalGroupMailApproval.delete(panel);address.value='';
    keyOffer.dataset.publisher=publisher;keyOffer.hidden=false;
    output.textContent=I18n.text('Mailtjenesten har modtaget engangskoden. Portal-adgangen er stadig spærret.');
   }else throw new Error();
@@ -1452,7 +1454,7 @@ document.addEventListener('click',async event=>{
   if(unchanged()){
    const busy=groupIntentBusy(error);
    if(sending&&busy){portalGroupMailApproval.set(panel,previous);send.hidden=false;}
-   else if(sending){mail.hidden=true;address.value='';}
+   else if(sending){portalGroupMailApproval.delete(panel);address.value='';}
    output.textContent=I18n.text(busy?'En forbindelsestest kører allerede.'
      :'Afsendelsen er ikke bekræftet. Kontrollér status før et nyt forsøg.');
   }
@@ -1508,6 +1510,10 @@ document.addEventListener('click',async event=>{
     'Målgruppen er bekræftet i begge systemer. Portal-adgangen er stadig spærret.',
     'Adgangen er åbnet i den godkendte målgruppe. Brug den nye adgangsnøgle til at logge ind.'
    ][post]);
+   if(post===3){
+    panel.querySelector('[data-group-transfer-mail]').hidden=true;
+    portalGroupMailApproval.delete(panel);
+   }
    const mail=post===1&&portalGroupMailOptions.has(panel)?panel.querySelector('[data-group-transfer-mail]'):null;
    const next=mail||{1:handoff,2:keyOffer,3:keyAck,4:prospective,5:disabledTarget,6:activeCards}[post];
    if(next){next.dataset.publisher=publisher;next.hidden=false;}

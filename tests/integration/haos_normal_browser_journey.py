@@ -31,7 +31,7 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
                                 issue_card_in_desktop, restart_apps, read_desktop_receipt, review_ib,
                                 check_other_account, beta4_before_upgrade=False, revoke_access=None, group_action=None,
                                 reviewed_transfer=None,replacement_context=None,take_reviewed_handoff=None,
-                                review_probe=False,read_closed_history=None):
+                                review_probe=False,read_closed_history=None,expired_group_mail=False):
     """Normal private login, claim, restart and return; exact Desktop receipt is required."""
     from playwright.sync_api import expect
 
@@ -47,6 +47,8 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
         raise ValueError("Exact isolated reviewed transfer browser inputs required")
     if read_closed_history is not None and (not callable(read_closed_history) or reviewed_transfer is None or review_probe):
         raise ValueError("Closed-history testing requires the exact reviewed transfer")
+    if expired_group_mail and (reviewed_transfer is None or review_probe or read_closed_history is not None):
+        raise ValueError("Mail expiry requires the exact unredeemed installed transfer")
     if review_probe and reviewed_transfer is None:
         raise ValueError("The diagnostic preview requires the normal reviewed Desktop browser")
     if type(invitation) is not dict or set(invitation) != {"link", "code", "expires_at"}:
@@ -466,12 +468,30 @@ def run_normal_browser_journey(context, *, private_response, invitation, card_nu
                 phase="f71-reviewed-owner-send-handoff"
                 reviewed_transfer("handoff")
                 code=take_reviewed_handoff(fields["account"][0])
+                failure_text="The action could not be confirmed. Ask the owner to check its status before trying again."
+                if expired_group_mail:
+                    from time import sleep
+
+                    phase="f71-reviewed-expire-unused-code"
+                    sleep(62)  # Actual group invitation TTL is 60 seconds; no test clock in the apps.
+                    replacement.bring_to_front()
+                    replacement_visit()
+                    refused=submit_transfer(code)
+                    expect(refused.get_by_text(failure_text,exact=True)).to_be_visible(timeout=16000)
+                    expect(refused.get_by_role("button",name="Create new passkey",exact=True)).to_be_hidden()
+                    replacement_visit()
+                    phase="f71-reviewed-send-replacement"
+                    reviewed_transfer("handoff")  # Full new recipient review + send in ordinary UI.
+                    new_code=take_reviewed_handoff(fields["account"][0])
+                    if new_code==code:
+                        raise ValueError("The replacement did not supersede the expired group code")
+                    code=new_code
+                    print("Installed F71 refused the expired unused code and sent a distinct reviewed replacement.",flush=True)
                 replacement.bring_to_front()
                 phase="f71-reviewed-redeem-in-new-browser"
                 observing_transfer=True
                 panel=submit_transfer(code)
-                failure=panel.get_by_text("The action could not be confirmed. Ask the owner to check its status before trying again.",
-                                          exact=True)
+                failure=panel.get_by_text(failure_text,exact=True)
                 create=panel.get_by_role("button",name="Create new passkey",exact=True)
                 create.or_(failure).first.wait_for(state="visible")
                 if not create.is_visible():

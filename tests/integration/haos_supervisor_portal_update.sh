@@ -48,7 +48,7 @@ if [[ $fresh_profile == --normal-journey &&
       $subject == '[supervisor-ci] normal-journey f31-first-pairing '* ]]; then
   export LTM_CI_F31_FIRST_PAIRING=1
 fi
-unset LTM_F32_NO_NETWORK_MAIL LTM_CI_LEGACY_MAIL_MIGRATION LTM_CI_F71_REVIEWED_TRANSFER LTM_CI_F71_REVIEW_PROBE LTM_CI_F71_CLOSED_HISTORY LTM_CI_F71_MAIL_CAPTURE
+unset LTM_F32_NO_NETWORK_MAIL LTM_CI_LEGACY_MAIL_MIGRATION LTM_CI_F71_REVIEWED_TRANSFER LTM_CI_F71_REVIEW_PROBE LTM_CI_F71_CLOSED_HISTORY LTM_CI_F71_MAIL_CAPTURE LTM_CI_F71_EXPIRED_MAIL
 if [[ $fresh_profile == --normal-journey &&
       $(git log -1 --format=%s) == '[supervisor-ci] normal-journey f32-reset '* ]]; then
   export LTM_F32_NO_NETWORK_MAIL=1
@@ -63,6 +63,9 @@ if [[ $fresh_profile == --normal-journey &&
   export LTM_CI_F71_REVIEWED_TRANSFER=1
   if [[ $subject == '[supervisor-ci] normal-journey f71-reviewed-transfer stock-mail '* ]]; then
     export LTM_CI_F71_MAIL_CAPTURE=1
+    if [[ $subject == '[supervisor-ci] normal-journey f71-reviewed-transfer stock-mail expired-code '* ]]; then
+      export LTM_CI_F71_EXPIRED_MAIL=1
+    fi
   elif [[ $subject == '[supervisor-ci] normal-journey f71-reviewed-transfer review-probe '* ]]; then
     export LTM_CI_F71_REVIEW_PROBE=1
   elif [[ $subject == '[supervisor-ci] normal-journey f71-reviewed-transfer closed-history '* ]]; then

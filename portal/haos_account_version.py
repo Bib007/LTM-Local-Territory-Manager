@@ -283,7 +283,8 @@ class CommittedGroupRecoveryHandoff:
 
 
 def transfer_recovery_invitation(store, gate, *, witnessed, read_desktop, deadline, redemption=None,
-                                 clock=None, _owned_db=None, _browser_db=None, _include_expiry=False):
+                                 clock=None, _owned_db=None, _browser_db=None, _include_expiry=False,
+                                 _replace_expired_unused=False):
     """Private C13 issuance or redemption; the browser never receives an issued code."""
     from datetime import datetime, timezone
     from . import content_profile as p
@@ -295,7 +296,8 @@ def transfer_recovery_invitation(store, gate, *, witnessed, read_desktop, deadli
     from .session_security import Context
 
     require(not isolated_owned_login_image() and type(witnessed) is VerifiedGroupRetirement and callable(read_desktop)
-            and type(_include_expiry) is bool
+            and type(_include_expiry) is bool and type(_replace_expired_unused) is bool
+            and (not _replace_expired_unused or _include_expiry and redemption is None)
             and (redemption is None or (not _include_expiry and type(redemption) is tuple and len(redemption)==2)))
     scope,query,target=_check_transfer_recovery_scope(store,witnessed,read_desktop)
     clock=clock or (lambda:datetime.now(timezone.utc))
@@ -309,10 +311,23 @@ def transfer_recovery_invitation(store, gate, *, witnessed, read_desktop, deadli
         row=db.execute("""SELECT target_group_id,revision,sequence,issued,expires,state FROM haos_group_recovery_ticket
             WHERE account_id=?""",(scope.account_id,)).fetchone() if group_recovery_ticket_table(db) else None
         if redemption is None:
-            require(row is None)
-            existing=db.execute("SELECT sequence,issued,revision,redemption_hash FROM c13_invitations WHERE account_id=?",
-                                (scope.account_id,)).fetchone()
-            if existing is not None:
+            existing=db.execute("""SELECT sequence,issued,revision,redemption_hash,expires,
+                publisher_id,installation_id,epoch_id,purpose,token_hash FROM c13_invitations WHERE account_id=?""",
+                (scope.account_id,)).fetchone()
+            if row is not None:
+                # A separately reviewed send may replace precisely the expired
+                # unused code for this same closed transfer. It is not a reset
+                # of the account, its access revision, or the attempt journal.
+                require(_replace_expired_unused and row[:2]==(target,scope.revision)
+                        and row[5]=="issued" and row[3]<row[4]<=issued
+                        and existing is not None and existing[:9]==(
+                            row[2],row[3],scope.revision,None,row[4],scope.publisher_id,
+                            scope.installation_id,scope.epoch_id,PURPOSE)
+                        and existing[9] is not None
+                        and (not group_registration_table(db) or db.execute(
+                            "SELECT 1 FROM haos_group_registration WHERE account_id=?",
+                            (scope.account_id,)).fetchone() is None))
+            elif existing is not None:
                 require(issued>=existing[1] and scope.revision>existing[2])
             return Decision(scope.account_id,scope.publisher_id,scope.installation_id,scope.epoch_id,
                 scope.revision,PURPOSE,1 if existing is None else existing[0]+1,issued,issued+60)
@@ -358,8 +373,15 @@ def transfer_recovery_invitation(store, gate, *, witnessed, read_desktop, deadli
             token,_=issuer._issue_locked(decision,replace_revoked=True)
             if not group_recovery_ticket_table(db):
                 db.execute(_GROUP_RECOVERY_TICKET)
-            db.execute("INSERT INTO haos_group_recovery_ticket VALUES (?,?,?,?,?,?,'issued')",
-                (scope.account_id,target,scope.revision,decision.sequence,decision.issued,decision.expires))
+            changed=db.execute("""INSERT INTO haos_group_recovery_ticket
+                VALUES (:account,:target,:revision,:sequence,:issue,:expiry,'issued')
+                ON CONFLICT(account_id) DO UPDATE SET sequence=excluded.sequence,issued=excluded.issued,
+                    expires=excluded.expires
+                WHERE :replace=1 AND target_group_id=excluded.target_group_id AND revision=excluded.revision
+                    AND state='issued' AND sequence+1=excluded.sequence AND expires<=excluded.issued""",
+                dict(account=scope.account_id,target=target,revision=scope.revision,sequence=decision.sequence,
+                     issue=decision.issued,expiry=decision.expires,replace=int(_replace_expired_unused))).rowcount
+            require(changed==1)
             if _include_expiry:
                 return CommittedGroupRecoveryHandoff(token,decision.expires)
             return token
