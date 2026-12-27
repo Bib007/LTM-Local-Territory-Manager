@@ -782,6 +782,8 @@ const I18n={
   "Hent adgangsstatus":"Check access status",
   "Ønsket adgang":"Desired access",
   "Gem Portaladgang":"Save Portal access",
+  "Flyt privat adgang til Desktop og slå den fra":"Move private access to Desktop and turn it off",
+  "Flyt styringen af privat adgang til Desktop og slå adgangen fra nu? Du kan tænde privat adgang igen fra Desktop.":"Move control of private access to Desktop and turn it off now? You can turn private access on again from Desktop.",
   "Ønsket adgang er gemt. Kontrollerer, om den er aktiv …":"Desired access is saved. Checking whether it is active …",
   "Ønsket adgang er gemt, men aktiv adgang kunne ikke bekræftes. Hent adgangsstatus igen.":"Desired access is saved, but active access could not be confirmed. Refresh access status.",
   "Privat adgang":"Private access",

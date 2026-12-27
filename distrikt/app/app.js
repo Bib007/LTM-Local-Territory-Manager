@@ -2153,6 +2153,7 @@ function portalOriginSettings(setup){
   <label for="portalOriginMode">${ui('Ønsket adgang')}</label>
   <select id="portalOriginMode" disabled></select>
   <button type="button" data-portal-origin-action="save" disabled>${ui('Gem Portaladgang')}</button>
+  <button type="button" data-portal-origin-action="adopt-local" hidden disabled>${ui('Flyt privat adgang til Desktop og slå den fra')}</button>
  </div>
  <p class="hint" role="status" data-portal-origin-status></p>
  </section>`;
@@ -2165,16 +2166,21 @@ document.addEventListener('click',async event=>{
  const select=panel.querySelector('#portalOriginMode');
  const save=panel.querySelector('[data-portal-origin-action="save"]');
  const status=panel.querySelector('[data-portal-origin-action="status"]');
+ const adoption=panel.querySelector('[data-portal-origin-action="adopt-local"]');
  const output=panel.querySelector('[data-portal-origin-status]');
- const saving=button.dataset.portalOriginAction==='save';
+ const adopting=button.dataset.portalOriginAction==='adopt-local';
+ const saving=adopting||button.dataset.portalOriginAction==='save';
  const generation=Number(select.dataset.generation);
- const previous=select.value;
+ const previous=adopting?'off':select.value;
+ const confirmation=adopting?'Flyt styringen af privat adgang til Desktop og slå adgangen fra nu? Du kan tænde privat adgang igen fra Desktop.':
+  'Skift, hvor Portal kan åbnes? Kort og adgangsnøgler bliver bevaret.';
  if(saving&&(!Number.isSafeInteger(generation)||generation<0||!Object.hasOwn(PORTAL_ORIGIN_NAMES,previous)
-  ||previous==='unavailable'||!window.confirm(I18n.text('Skift, hvor Portal kan åbnes? Kort og adgangsnøgler bliver bevaret.'))))return;
- status.disabled=true;select.disabled=true;save.disabled=true;
+  ||previous==='unavailable'||!window.confirm(I18n.text(confirmation))))return;
+ status.disabled=true;select.disabled=true;save.disabled=true;if(adoption)adoption.disabled=true;
  try{
-  let result=await(await api('/api/portal/origin-policy',
-   saving?{action:'configure',mode:previous,generation}:{action:'status'})).json();
+  const request=saving?{action:'configure',mode:previous,generation}:{action:'status'};
+  if(adopting)request.adopt_local=true;
+  let result=await(await api('/api/portal/origin-policy',request)).json();
   if(!panel.isConnected)return;
   if(!portalOriginResultValid(result))throw Error(I18n.text('Portal kunne ikke bekræfte ændringen.'));
   if(saving&&result.mode!==result.active){
@@ -2199,6 +2205,11 @@ document.addEventListener('click',async event=>{
   select.value=result.mode;
   select.dataset.generation=String(result.generation);
   select.disabled=false;save.disabled=false;
+  if(adoption){
+   const canAdopt=result.eligible.length===2&&result.eligible.includes('local');
+   adoption.hidden=!canAdopt;
+   adoption.disabled=!canAdopt;
+  }
   output.textContent=portalOriginStatusText(result);
  }catch(error){if(panel.isConnected)output.textContent=error.message;}
  finally{if(panel.isConnected)status.disabled=false;}

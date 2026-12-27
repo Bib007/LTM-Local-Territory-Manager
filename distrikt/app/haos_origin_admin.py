@@ -16,9 +16,12 @@ def bind_origin_admin(server):
         if body == {"action":"status"}:
             wire = body
         else:
-            require(body.keys() == {"action","mode","generation"} and body["action"] == "configure")
-            wire = {"action":"configure","intent":checked_intent({
-                "mode":body["mode"],"generation":body["generation"],"operation":str(uuid4())})}
+            fields = {"action","mode","generation"}
+            require(body.keys() in (fields, fields | {"adopt_local"}) and body["action"] == "configure")
+            intent = {"mode":body["mode"],"generation":body["generation"],"operation":str(uuid4())}
+            if "adopt_local" in body:
+                intent["adopt_local"] = body["adopt_local"]
+            wire = {"action":"configure","intent":checked_intent(intent)}
 
         def check():
             with accounts.authorized_session(session) as user, store.lock:

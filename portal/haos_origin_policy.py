@@ -19,7 +19,9 @@ def _uuid(value):
 
 
 def checked_intent(value):
-    require(type(value) is dict and value.keys() == {"mode", "generation", "operation"}
+    fields = {"mode", "generation", "operation"}
+    require(type(value) is dict and value.keys() in (fields, fields | {"adopt_local"})
+            and ("adopt_local" not in value or value["adopt_local"] is True and value["mode"] == "off")
             and type(value["mode"]) is str and value["mode"] in MODES
             and type(value["generation"]) is int and 0 <= value["generation"] < _MAX_GENERATION
             and _uuid(value["operation"]))
@@ -48,7 +50,9 @@ class PortalOriginPolicy:
             raw = stream.read(1025)
         require(len(raw) <= 1024)
         value = json.loads(raw)
-        require(type(value) is dict and value.keys() == {*self.identity, "mode", "generation", "operation"}
+        fields = {*self.identity, "mode", "generation", "operation"}
+        require(type(value) is dict and value.keys() in (fields, fields | {"desktop_local"})
+                and ("desktop_local" not in value or value["desktop_local"] is True and value["generation"] != 0)
                 and type(value["format"]) is int
                 and all(value[key] == expected for key, expected in self.identity.items())
                 and type(value["mode"]) is str and value["mode"] in MODES
@@ -66,7 +70,8 @@ class PortalOriginPolicy:
         _private_directory(self.path)
         with _slot_lock(self.path):
             value = self._read(migrate=True)
-            if value["mode"] not in self.eligible:
+            if (value["mode"] not in self.eligible or
+                    value.get("desktop_local") is True and self.eligible != frozenset({"off","local"})):
                 # Losing a provisioned origin is a stop, not permission to
                 # reopen it later if the origin becomes eligible again. This
                 # system-only transition can never select an active origin.
@@ -76,20 +81,34 @@ class PortalOriginPolicy:
                 self._save(value, recheck=lambda: True)
             return self._status(value)
 
+    def desktop_owns_local(self):
+        """Read an explicit private-only adoption for this paired installation, without creating policy."""
+        require(self.eligible == frozenset({"off","local"}))
+        if not os.path.lexists(self.path):
+            return False
+        _private_directory(self.path)
+        with _slot_lock(self.path):
+            return self._read().get("desktop_local") is True
+
     def apply(self, intent, *, recheck):
         intent = checked_intent(intent)
         require(callable(recheck))
         _private_directory(self.path)
         with _slot_lock(self.path):
             prior = self._read()
-            require(intent["mode"] in self.eligible)
+            adoption = intent.get("adopt_local") is True
+            require(intent["mode"] in self.eligible and
+                    (not adoption or self.eligible == frozenset({"off","local"})))
             if intent["operation"] == prior["operation"]:
                 require(intent["generation"] + 1 == prior["generation"]
-                        and intent["mode"] == prior["mode"] and recheck() is True)
+                        and intent["mode"] == prior["mode"]
+                        and (not adoption or prior.get("desktop_local") is True) and recheck() is True)
                 return self._status(prior)
             require(intent["generation"] == prior["generation"])
             value = dict(self.identity, mode=intent["mode"], generation=prior["generation"]+1,
                          operation=intent["operation"])
+            if adoption or prior.get("desktop_local") is True and self.eligible == frozenset({"off","local"}):
+                value["desktop_local"] = True
             self._save(value,recheck=recheck)
             return self._status(value)
 

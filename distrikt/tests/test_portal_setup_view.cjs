@@ -353,3 +353,35 @@ test('changing Portal origin rechecks active status without resending the write'
  assert.equal(view.save.disabled,true);
  assert.equal(view.status.disabled,false);
 });
+
+test('private origin adoption is reviewed, sent as off, and not offered for public access',async()=>{
+ const calls=[],handlers=[],confirmation=[];
+ const source=app.slice(app.indexOf('const PORTAL_ORIGIN_NAMES='),app.indexOf('function portalAdminPage()'));
+ let permit=false,publicEligible=false;
+ const env={document:{addEventListener:(_name,fn)=>handlers.push(fn),createElement:()=>({})},
+  I18n:{text:x=>x,format:(_text,{mode,active})=>`${mode}/${active}`},
+  window:{confirm:text=>{confirmation.push(text);return permit;}},api:async(_url,body)=>{
+   calls.push(JSON.parse(JSON.stringify(body)));
+   return {json:async()=>({mode:'off',active:'off',generation:3,eligible:publicEligible?['off','local','public']:['off','local']})};
+  }};
+ vm.runInNewContext(source,env);
+ const select={value:'local',dataset:{},replaceChildren(){}},adoption={hidden:true,disabled:true};
+ const status={},fields={'#portalOriginMode':select,'[data-portal-origin-action="save"]':{},
+  '[data-portal-origin-action="status"]':status,'[data-portal-origin-action="adopt-local"]':adoption,
+  '[data-portal-origin-status]':{}};
+ const panel={isConnected:true,querySelector:key=>fields[key]};
+ const click=async(action,control)=>handlers[0]({target:{closest:()=>({disabled:control.disabled,
+  dataset:{portalOriginAction:action},closest:()=>panel})}});
+ await click('status',status);
+ assert.equal(adoption.hidden,false);
+ await click('adopt-local',adoption);
+ assert.equal(calls.length,1);
+ assert.match(confirmation.at(-1),/slå adgangen fra nu/);
+ permit=true;
+ await click('adopt-local',adoption);
+ assert.deepEqual(calls.at(-1),{action:'configure',mode:'off',generation:3,adopt_local:true});
+ publicEligible=true;
+ await click('status',status);
+ assert.equal(adoption.hidden,true);
+ assert.equal(adoption.disabled,true);
+});

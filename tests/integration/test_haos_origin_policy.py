@@ -3,6 +3,8 @@ from tempfile import TemporaryDirectory
 from contextlib import contextmanager
 from time import monotonic, sleep
 import stat
+from types import SimpleNamespace
+from unittest.mock import patch
 import unittest
 from uuid import uuid4
 
@@ -60,6 +62,55 @@ class PortalOriginPolicyTest(unittest.TestCase):
         with self.assertRaises(PermissionError):
             policy.apply(dict(mode="public", generation=0, operation=str(uuid4())), recheck=lambda: True)
         self.assertEqual(policy.status()["generation"], 0)
+
+    def test_explicit_local_adoption_is_private_only_and_starts_off(self):
+        private = self.open(("off", "local"))
+        self.assertFalse(private.desktop_owns_local())
+        self.assertFalse(self.path.exists())
+        self.assertEqual(private.status()["mode"],"local")
+        adopt = dict(mode="off",generation=0,operation=str(uuid4()),adopt_local=True)
+        for intent in (dict(adopt,mode="public"),dict(adopt,mode="local"),dict(adopt,adopt_local=False)):
+            with self.assertRaises(PermissionError):
+                private.apply(intent,recheck=lambda:True)
+        with self.assertRaises(PermissionError):
+            self.open().apply(adopt,recheck=lambda:True)
+        with self.assertRaises(PermissionError):
+            private.apply(adopt,recheck=lambda:False)
+        self.assertFalse(private.desktop_owns_local())
+        self.assertEqual(private.apply(adopt,recheck=lambda:True)["mode"],"off")
+        after = self.open(("off", "local"),initial="off")
+        self.assertTrue(after.desktop_owns_local())
+        self.assertEqual(after.status()["generation"],1)
+        self.assertTrue(private.apply(adopt,recheck=lambda:True)["mode"]=="off")
+        with self.assertRaises(PermissionError):
+            self.open(("off", "local"),epoch=str(uuid4())).desktop_owns_local()
+        self.assertEqual(self.open(("off",),initial="off").status()["mode"],"off")
+        self.assertFalse(after.desktop_owns_local())
+        self.assertEqual(after.status()["generation"],2)
+
+    def test_normal_pair_restores_only_adopted_private_capability_and_veto_cancels(self):
+        from portal import haos_pair_setup
+        from portal.haos_peer_registry import HAOSPortalPeerRegistry
+
+        path = self.path / "origin-policy"
+        slot = PortalOriginPolicy(path, **self.ids, eligible=frozenset({"off","local"}), initial="local")
+        owner = SimpleNamespace(installation_identity=lambda:(self.ids["installation"],self.ids["epoch"]))
+        paired = {"congregation_peer_transport":True}
+        with (patch.dict("os.environ", {"LTM_PRIVATE_PAIR_CANDIDATE":"1"}),
+              patch.object(haos_pair_setup, "isolated_owned_login_image", return_value=False),
+              patch.object(haos_pair_setup, "PORTAL", self.path),
+              patch.object(HAOSPortalPeerRegistry,"from_owned_admin_key",return_value=owner)):
+            restore = haos_pair_setup._managed_local_after_pair
+            self.path.mkdir()
+            self.assertFalse(restore(paired))
+            slot.apply(dict(mode="off",generation=0,operation=str(uuid4()),adopt_local=True),recheck=lambda:True)
+            self.assertTrue(restore(paired))
+            self.assertFalse(restore(dict(paired,public_beta_login=True)))
+            self.assertFalse(restore(dict(paired,private_device_login=True)))
+            self.assertEqual(slot.status()["mode"],"off")
+            self.assertFalse(restore(dict(paired,paired_local_origin=False)))
+            self.assertFalse(restore(paired))
+            self.assertFalse(slot.desktop_owns_local())
 
     def test_linked_state_never_opens_fallback(self):
         policy = self.open()

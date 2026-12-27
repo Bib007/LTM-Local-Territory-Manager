@@ -460,6 +460,31 @@ def pair_from_options(role, options, *, listening=lambda: None):
         _prepare_directory_marker_option(root, config, options)
     return "paired"
 
+def _managed_local_after_pair(options):
+    """Restore only a reviewed private listener capability on the matching paired Portal."""
+    if (os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") != "1" or isolated_owned_login_image()
+            or options.get("congregation_peer_transport") is not True
+            or options.get("private_device_login") is True or options.get("public_beta_login") is True):
+        return False
+    from .haos_peer_registry import HAOSPortalPeerRegistry
+    from .haos_origin_policy import PortalOriginPolicy
+
+    installation, epoch = HAOSPortalPeerRegistry.from_owned_admin_key().installation_identity()
+    slot = PORTAL / "origin-policy"
+    identity = {"installation":installation,"epoch":epoch}
+    policy = PortalOriginPolicy(slot, **identity, eligible=frozenset({"off","local"}), initial="off")
+    if not policy.desktop_owns_local():
+        return False
+    if "paired_local_origin" in options:
+        if options["paired_local_origin"] is not True:
+            # Explicit old operator-off wins and cancels adoption, even if the
+            # current desired mode is already off. Removing the option later
+            # must not silently restore that revoked capability.
+            PortalOriginPolicy(slot, **identity, eligible=frozenset({"off"}), initial="off").status()
+        return False
+    return True
+
+
 @contextmanager
 def serve_portal_pairing(options,state,*,open_owned_accounts=None,open_owned_origin=None):
     """Start the paired listener after pairing; keep Ingress responsive.
@@ -487,33 +512,42 @@ def serve_portal_pairing(options,state,*,open_owned_accounts=None,open_owned_ori
                                    "Indtast Desktopens fingeraftryk og den separate versionsadresse i Portal.")
                 return
             paired = True
+            accounts_factory, origin_factory = open_owned_accounts, open_owned_origin
+            managed_local = False
+            if accounts_factory is None and not stopped.is_set():
+                managed_local = _managed_local_after_pair(options)
+                if managed_local:
+                    from .haos_invitation_handoff import open_paired_group_mail_login
+                    from .container.haos_public_beta_tunnel import serve_local_congregation_origin
+
+                    accounts_factory, origin_factory = open_paired_group_mail_login, serve_local_congregation_origin
             with ExitStack() as lifetime:
                 if stopped.is_set():
                     return
                 runtime = None
-                if open_owned_accounts is None:
+                if accounts_factory is None:
                     lifetime.enter_context(portal_transport_service())
                 else:
                     from .haos_account_runtime import serve_owned_peer_transport
 
-                    runtime = lifetime.enter_context(open_owned_accounts())
+                    runtime = lifetime.enter_context(accounts_factory())
                     if stopped.is_set():
                         return
                     controller = None
-                    if open_owned_origin is not None and not isolated_owned_login_image():
+                    if origin_factory is not None and not isolated_owned_login_image():
                         from .haos_peer_registry import HAOSPortalPeerRegistry
                         from .haos_origin_policy import PortalOriginController, PortalOriginPolicy
                         from .container.haos_public_beta_tunnel import (serve_congregation_beta,
                                                                         serve_local_congregation_origin)
-                        if open_owned_origin in (serve_congregation_beta,serve_local_congregation_origin):
-                            initial = "public" if open_owned_origin is serve_congregation_beta else "local"
+                        if origin_factory in (serve_congregation_beta,serve_local_congregation_origin):
+                            initial = "public" if origin_factory is serve_congregation_beta else "local"
                             launchers = {"local":lambda:serve_local_congregation_origin(runtime,manage=True)}
                             if initial == "public":
                                 launchers["public"] = lambda:serve_congregation_beta(runtime,manage=True)
                             owner = HAOSPortalPeerRegistry.from_owned_admin_key()
                             installation, epoch = owner.installation_identity()
                             policy = PortalOriginPolicy(PORTAL / "origin-policy",installation=installation,epoch=epoch,
-                                eligible=frozenset({"off",*launchers}),initial=initial)
+                                eligible=frozenset({"off",*launchers}),initial="off" if managed_local else initial)
                             controller = PortalOriginController(policy,launchers)
                     if controller is not None:
                         lifetime.enter_context(serve_owned_peer_transport(runtime,
@@ -521,8 +555,8 @@ def serve_portal_pairing(options,state,*,open_owned_accounts=None,open_owned_ori
                         lifetime.enter_context(controller.run())
                     else:
                         lifetime.enter_context(serve_owned_peer_transport(runtime))
-                        if open_owned_origin is not None:
-                            lifetime.enter_context(open_owned_origin(runtime))
+                        if origin_factory is not None:
+                            lifetime.enter_context(origin_factory(runtime))
                 state.peer_listener_started = True
                 state.pair_help = None
                 # A missing card slot or witness must not stop the established

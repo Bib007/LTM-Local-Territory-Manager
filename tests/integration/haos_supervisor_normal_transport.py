@@ -349,6 +349,8 @@ with os.fdopen(os.open(root/name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,
             baseline = self.f31_stage("prepare", administrator, desktop_pin=pins[DESK], portal_pin=pins[PORT])
             print("F31 installed Desktop saved the reviewed public Portal identity without pairing.", flush=True)
         self.options(PORT,portal)
+        if os.environ.get("LTM_CI_ORIGIN_ADOPTION")=="1":
+            self._fictional_adoption_options = {key:value for key,value in portal.items() if key!="paired_local_origin"}
         self.restart(PORT)
         self.checkpoint = 'portal-pairing-listener'
         self.await_result(PORT,SETUP_READY,seconds=25)
@@ -740,6 +742,8 @@ catalog_packet_fields={
     "check-expansion-fences":{"action","administrator","publisher","cards"},
     "origin-close":{"action","administrator","card"},
     "origin-still-closed":{"action","administrator","card","generation"},
+    "origin-adopt":{"action","administrator","card"},
+    "origin-reopen":{"action","administrator","card","generation"},
 }
 if type(packet) is dict and packet.get("action") in catalog_packet_fields:
     assert packet.keys() == catalog_packet_fields[packet["action"]]
@@ -894,7 +898,7 @@ else:
     expect(login().get("ok") is True,"profile-login")
     csrf=csrf_token()
     action=packet["action"]
-    if action in ("origin-close","origin-still-closed"):
+    if action in ("origin-close","origin-adopt","origin-still-closed","origin-reopen"):
         from time import monotonic,sleep
         state=call("/api/state")
         expect(state.get("settings",{}).get("portal_setup",{}).get("can_manage_origin") is True,
@@ -912,9 +916,12 @@ else:
                     return observed["generation"]
                 sleep(.25)
             raise SystemExit("LTM-DESKTOP-CI origin-restart-status-not-confirmed")
-        if action=="origin-close":
+        if action in ("origin-close","origin-adopt"):
             previous=read_mode("local")
-            result=call("/api/portal/origin-policy",{"action":"configure","mode":"off","generation":previous})
+            change_origin={"action":"configure","mode":"off","generation":previous}
+            if action=="origin-adopt":
+                change_origin["adopt_local"]=True
+            result=call("/api/portal/origin-policy",change_origin)
             expect(result.get("mode")=="off" and result.get("generation")==previous+1,
                    "origin-restart-close-receipt")
             expect(read_mode("off")==previous+1,"origin-restart-off-confirmed")
@@ -922,7 +929,14 @@ else:
         else:
             expect(type(packet["generation"]) is int and read_mode("off")==packet["generation"],
                    "origin-restart-closed-generation-unchanged")
-            print(json.dumps({"still_off":True}))
+            if action=="origin-reopen":
+                generation=packet["generation"]
+                resumed=call("/api/portal/origin-policy",{"action":"configure","mode":"local","generation":generation})
+                expect(resumed.get("mode")=="local" and resumed.get("generation")==generation+1
+                       and read_mode("local")==generation+1,"origin-restart-explicit-private-reopen")
+                print(json.dumps({"local_only":True}))
+            else:
+                print(json.dumps({"still_off":True}))
         raise SystemExit(0)
     if action=="reset-paper-snapshot":
         state=call("/api/state")
@@ -2096,20 +2110,34 @@ def run_installed_journey(transport, context, staff_context, *, foreign_context=
             return json.loads(out.stdout)
 
         transport.checkpoint = "origin-close-from-installed-desktop"
-        stopped = origin_operation("origin-close")
+        adopting = os.environ.get("LTM_CI_ORIGIN_ADOPTION") == "1"
+        stopped = origin_operation("origin-adopt" if adopting else "origin-close")
         generation = stopped.get("closed_generation")
         if type(generation) is not int or generation<1:
             raise RuntimeError("No confirmed fictional listener closure")
         transport.checkpoint = "origin-restart-apps-while-closed"
         # Do not use restart_pair(): it expects Portal's browser listener up.
+        if adopting:
+            transport.options(PORT,transport._fictional_adoption_options)
         transport.restart(PORT)
         transport.await_result(PORT,_PORTAL_PEER_HEALTH,seconds=40)
+        if adopting:
+            transport.command(PORT,"python3","-c", "import json;from pathlib import Path;"
+                "options=json.loads(Path('/data/options.json').read_bytes());"
+                "assert 'paired_local_origin' not in options and options.get('public_beta_login') is not True")
         transport.restart(DESK)
         transport.await_result(DESK,_DESKTOP_HTTP_READY,transport.versions[DESK],seconds=45)
         if (transport.paired_credential()!=identity
                 or origin_operation("origin-still-closed",generation=generation)!={"still_off":True}):
             raise RuntimeError("Origin restart did not preserve the paired installation and closed mode")
         print("Installed Desktop switched Portal access off; both restarted with the same pairing, no public mode and unchanged card.",flush=True)
+        if adopting:
+            if origin_operation("origin-reopen",generation=generation)!={"local_only":True}:
+                raise RuntimeError("Private adopted Portal did not reopen on an explicit Desktop action")
+            transport.browser_bridge()
+            if origin_operation("origin-close")!={"closed_generation":generation+2}:
+                raise RuntimeError("The adopted private Portal could not be closed again")
+            print("Installed Portal stayed off without its legacy local option, then Desktop reopened only private access and closed it again.",flush=True)
 
     # Finish on the already upgraded disposable Desktop, with Portal stopped.
     transport.checkpoint="paper-without-portal"
