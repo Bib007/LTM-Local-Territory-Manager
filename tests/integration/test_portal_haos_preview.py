@@ -37,6 +37,9 @@ class HaosPreview(unittest.IsolatedAsyncioTestCase):
             app.state.peer_listener_started = False
             with patch("portal.haos_deployment.preparation_state", return_value="not_configured"):
                 page = (await request(app, INGRESS_PEER, "/"))[2]
+            self.assertNotIn(b"haos-test-cards", page)
+            self.assertIn(b"./first-review.js", page)
+            self.assertIn(b"./approve-desktop", (await request(app, INGRESS_PEER, "/first-review.js"))[2])
             nonce = review.challenge(local)
             self.assertIn(f'data-review="{nonce}"'.encode(), page)
             headers = [(b"x-ingress-path", b"/api/hassio_ingress/fixture"),
@@ -62,6 +65,33 @@ class HaosPreview(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(review.peer, peer)
             self.assertIsNone(review.challenge(local))
             self.assertNotIn("peer_fingerprint", options)
+
+    def test_public_choice_is_bound_to_pair_and_provisioned_tunnel(self):
+        from portal import haos_pair_setup as pair
+        from portal.container import haos_public_beta_tunnel as tunnel
+        from uuid import uuid4
+
+        installation, epoch, connector = [str(uuid4()) for _ in range(3)]
+        with tempfile.TemporaryDirectory() as work, patch.object(pair, "PORTAL", Path(work)), \
+                patch.object(tunnel, "provisioned_beta_tunnel", return_value=connector) as provisioned, \
+                patch.object(pair, "portal_setup_fingerprint", return_value="a"*64), \
+                patch.object(pair, "isolated_owned_login_image", return_value=False):
+            options = {"congregation_peer_transport": True}
+            review = pair._blank_portal_review(options)
+            self.assertEqual(review.tunnel, connector)
+            self.assertIsNone(pair._blank_portal_review(dict(options, public_beta_login=False)).tunnel)
+            nonce = review.challenge(review.local)
+            self.assertFalse(review.approve(nonce, "b"*64, tunnel="other"))
+            self.assertTrue(review.approve(nonce, "b"*64, tunnel=connector))
+            self.assertIsNone(pair._reviewed_connector(installation, epoch))
+            self.assertEqual(pair._reviewed_connector(installation, epoch, approval=review.approved_tunnel), connector)
+            self.assertEqual(pair._reviewed_connector(installation, epoch), connector)
+            self.assertIsNone(pair._reviewed_connector(installation, str(uuid4())))
+            self.assertIsNone(pair._reviewed_connector(str(uuid4()), epoch))
+            provisioned.return_value = str(uuid4())
+            self.assertIsNone(pair._reviewed_connector(installation, epoch))
+            provisioned.return_value = None
+            self.assertIsNone(pair._reviewed_connector(installation, epoch))
 
     async def test_internal_pair_help_distinguishes_setup_from_pairing(self):
         with tempfile.TemporaryDirectory() as work:

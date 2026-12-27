@@ -14,7 +14,13 @@ LTM Portal er den mobile del af Local Territory Manager. Brug den sammen med **D
 2. Klargør den separate **Beta 10-backup** før en Desktop-opgradering. Hvis Desktop stopper med en fejl om manglende backup, så stop og afinstallér ikke.
 3. Når installatøren har klargjort den sikre forbindelse mellem appsene, skal du åbne **Distrikt Beta → Open Web UI** og aktivere LTM Portal under Indstillinger. Vælg **Portal → Forbind Desktop og Portal → Brug den parrede Portaladresse**, og test forbindelsen. Under **Hvor Portal kan åbnes** kan en administrator vælge mellem de adgangsveje, installationen er klargjort til. Brug din eksisterende adgangsnøgle efter opdatering.
 
-Førstegangsparring og godkendelse af en ny offentlig forbindelse er installationsopgaver. De almindelige Portal-indstillinger ændres i Desktop; kopiér ikke installationsnøgler eller tunneloplysninger til browseren.
+### Kun ved ny parring
+
+1. Åbn Portal via **Open Web UI** i Home Assistant over HTTPS. Hold siden med Portalens offentlige fingeraftryk åben. Hvis appsene allerede er parret, skal du beholde parringen.
+2. Aktivér Portal i Desktop. Åbn **Indstillinger → Portal** som administrator via Desktops beskyttede lokale adgang på `127.0.0.1`. Sammenlign fingeraftrykkene i de to apps. Gem de fire Desktop-nøgler og vælg **Medtag Portalens tre særskilte nøgler**. Gem også Portalens kontrollerede fingeraftryk til næste opstart. Kladden udløber efter en time.
+3. Angiv Desktops offentlige fingeraftryk i Portal. Hvis en separat betatunnel er klargjort, kan du tillade, at Desktop senere tilbyder offentlig adgang. Tunnelens legitimationsoplysninger skal forblive i Portalens beskyttede lager.
+4. Godkend i Portal og genstart Desktop inden for 90 sekunder. Opdatér status i Portal, og test forbindelsen i Desktop. Ved udløb før parring skal du genstarte Portal og kontrollere fingeraftrykkene igen. Offentlig og privat browseradgang starter slukket.
+5. Under **Hvor Portal kan åbnes** i Desktop vælger du en klargjort adgangsvej. Kontrollér både ønsket og aktiv adgang. Behold gamle HA-indstillinger ved opdatering, indtil de er flyttet.
 
 **Denne beta er kun til opdigtede personer, adresser og kort.** Brug ikke rigtige distrikts- eller IB-oplysninger. Portal erstatter ikke Stable eller den normale Portal.
 

@@ -327,15 +327,62 @@ def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=
             review = getattr(app.state, "first_review", None)
             headers = request.headers
             if (review is None or headers.get("sec-fetch-site") != "same-origin"
-                    or headers.get("content-length") != "64"
                     or headers.get("content-type") != "text/plain"
                     or not headers.get("x-ingress-path", "").startswith("/api/hassio_ingress/")
+                    or headers.get("x-ltm-tunnel") not in (None, "allow")
+                    or ("x-ltm-tunnel" in headers and not review.tunnel)
                     or not headers.get("x-ltm-review")):
                 return Response(status_code=403)
-            raw = await request.body()
-            if len(raw) != 64 or not raw.isascii() or not review.approve(headers["x-ltm-review"], raw.decode()):
+            raw = bytearray()
+            async for chunk in request.stream():
+                if len(raw) + len(chunk) > 64:
+                    return Response(status_code=403)
+                raw.extend(chunk)
+            if len(raw) != 64 or not raw.isascii() or not review.approve(
+                    headers["x-ltm-review"], raw.decode(), tunnel=review.tunnel if "x-ltm-tunnel" in headers else None):
                 return Response(status_code=403)
             return Response(status_code=202)
+
+        @app.get("/first-review.js")
+        def first_review_script():
+            return Response(r"""
+;(() => {
+  const box = document.querySelector('[data-review]');
+  if (!box) return;
+  if (!window.isSecureContext) {
+    box.querySelector('[role=status]').textContent = 'Åbn Home Assistant via HTTPS for at godkende Desktop.';
+    return;
+  }
+  const pin = box.querySelector('[data-desktop-pin]');
+  const check = box.querySelector('[data-reviewed]');
+  const button = box.querySelector('[data-approve]');
+  const status = box.querySelector('[role=status]');
+  pin.oninput = () => { check.checked = false; button.disabled = true; };
+  check.onchange = () => {
+    button.disabled = !check.checked || !/^[a-f0-9]{64}$/.test(pin.value);
+    status.textContent = check.checked && button.disabled ?
+      'Indtast alle 64 tegn fra Desktop.' : 'Der åbnes ingen browseradgang.';
+  };
+  button.onclick = async () => {
+    if (button.disabled || !check.checked) return;
+    const choice = box.querySelector('[data-connector]');
+    if (choice) choice.disabled = true;
+    button.disabled = check.disabled = pin.disabled = true;
+    try {
+      const connector = box.querySelector('[data-connector]:checked');
+      const headers = {'X-LTM-Review':box.dataset.review,'Content-Type':'text/plain'};
+      if (connector) headers['X-LTM-Tunnel'] = 'allow';
+      const result = await fetch('./approve-desktop', {method:'POST', mode:'same-origin',
+        credentials:'same-origin', redirect:'error', cache:'no-store',
+        headers, body:pin.value});
+      if (result.status !== 202) throw new Error();
+      status.textContent = 'Godkendelsen er modtaget. Genstart Desktop nu. Opdatér siden for at kontrollere parringen.';
+    } catch {
+      status.textContent = 'Godkendelsen kunne ikke bekræftes. Opdatér siden, og kontrollér status.';
+    }
+  };
+})();
+""", media_type="text/javascript")
 
     @app.get("/health")
     def health():
@@ -377,6 +424,11 @@ def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=
                     review = getattr(app.state, "first_review", None)
                     nonce = review.challenge(pin) if review else None
                     if nonce:
+                        public_choice = ""
+                        if review.tunnel:
+                            public_choice = ('<label><input type="checkbox" data-connector> '
+                                'Tillad, at Desktop senere kan vælge betaportal.localterritorymanager.com '
+                                'via den klargjorte tunnel. Adgangen forbliver slukket indtil da.</label>')
                         identity += f'''<div data-review="{nonce}">
                           <p>Gem først Portalens fingeraftryk og nøglerne i Desktop under Indstillinger → Portal.</p>
                           <label>Desktops offentlige fingeraftryk
@@ -384,14 +436,27 @@ def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=
                           </label>
                           <label><input type="checkbox" data-reviewed> Jeg har sammenlignet begge fingeraftryk
                           og godkender, at Portal modtager sine nøgler fra denne Desktop.</label>
+                          {public_choice}
                           <button type="button" data-approve disabled>Godkend Desktop i 90 sekunder</button>
                           <p role="status">Godkendelsen åbner hverken privat eller offentlig browseradgang.</p>
                         </div>'''
-                    hint = ("Kontrollér fingeraftrykkene på Desktop og Portal, før du sammenkobler appsene. "
-                            "Her vises kun Portalens offentlige identitet. Ingen parring er ændret.")
+                    if not app.state.pair_help:
+                        hint = ("Kontrollér begge fingeraftryk, før du sammenkobler appsene."
+                                if nonce else "Kontrollér opsætningen i Desktop, og opdatér siden.")
             panel = (f'<section class="panel" aria-labelledby="haos-pairing-title">'
                      f'<h2 id="haos-pairing-title">Forbind til Desktop</h2>'
                      f'<p>{escape(hint)}</p>{identity}</section>')
+            if congregation_transport and pairing_options is not None and not (device_login or public_beta):
+                return HTMLResponse(f'''<!doctype html><html lang="da"><head><meta charset="utf-8">
+                  <meta name="viewport" content="width=device-width, initial-scale=1">
+                  <title>Forbind til Desktop · LTM Portal Beta</title>
+                  <link rel="stylesheet" href="./portal.css">
+                  <script type="module" src="./first-review.js"></script></head>
+                  <body><main class="frame portal-pairing">
+                    <h1>LTM Portal Beta</h1>{panel}
+                    <p>Adgang, invitationer og mail administreres i Desktop under Indstillinger → Portal.</p>
+                    <a href="./">Opdatér status</a>
+                  </main></body></html>''')
             source = source.replace('<div class="panels">', panel + '<div class="panels">', 1)
         if rehearsal:
             source = source.replace("HAOS-prøve: fiktive data.",
@@ -433,40 +498,6 @@ def create_preview_app(*, store=persistent_store, rehearsal=False, device_login=
         through_ingress = "fetch('./health', {cache: 'no-store', credentials: 'same-origin',"
         if script.count(original) != 1:
             raise RuntimeError("The HAOS preview health request needs updating")
-        if paired_connection and congregation_transport and not (rehearsal or device_login or public_beta):
-            script += r"""
-;(() => {
-  const box = document.querySelector('[data-review]');
-  if (!box) return;
-  if (!window.isSecureContext) {
-    box.querySelector('[role=status]').textContent = 'Åbn Home Assistant via HTTPS for at godkende Desktop.';
-    return;
-  }
-  const pin = box.querySelector('[data-desktop-pin]');
-  const check = box.querySelector('[data-reviewed]');
-  const button = box.querySelector('[data-approve]');
-  const status = box.querySelector('[role=status]');
-  pin.oninput = () => { check.checked = false; button.disabled = true; };
-  check.onchange = () => {
-    button.disabled = !check.checked || !/^[a-f0-9]{64}$/.test(pin.value);
-    status.textContent = check.checked && button.disabled ?
-      'Indtast alle 64 tegn fra Desktop.' : 'Der åbnes ingen browseradgang.';
-  };
-  button.onclick = async () => {
-    if (button.disabled || !check.checked) return;
-    button.disabled = check.disabled = pin.disabled = true;
-    try {
-      const result = await fetch('./approve-desktop', {method:'POST', mode:'same-origin',
-        credentials:'same-origin', redirect:'error', cache:'no-store',
-        headers:{'X-LTM-Review':box.dataset.review,'Content-Type':'text/plain'}, body:pin.value});
-      if (result.status !== 202) throw new Error();
-      status.textContent = 'Godkendelsen er modtaget. Genstart Desktop nu. Opdatér siden for at kontrollere parringen.';
-    } catch {
-      status.textContent = 'Godkendelsen kunne ikke bekræftes. Opdatér siden, og kontrollér status.';
-    }
-  };
-})();
-"""
         return Response(script.replace(original, through_ingress, 1), media_type="text/javascript")
 
     return app

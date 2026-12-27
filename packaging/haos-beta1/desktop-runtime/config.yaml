@@ -25,7 +25,7 @@ webui: "http://[HOST]:[PORT:8788]/"
 # establish that application requests or external services are healthy.
 options:
   private_pc_browser: false
-  congregation_peer_transport: false
+  congregation_peer_transport: true
   fictional_catalog_followup: false
   operator_fictional_beta10_import: false
   beta_invitation_mail: false

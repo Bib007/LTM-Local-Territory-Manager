@@ -808,7 +808,9 @@ def _managed_local_after_pair(options):
 
 class FirstPortalReview:
     """One Ingress approval for a blank Portal. Never store or infer a peer pin."""
-    def __init__(self, local):
+    def __init__(self, local, tunnel=None):
+        self.tunnel = tunnel
+        self.approved_tunnel = None
         self.local = local
         self.lock = Lock()
         self.ready = Event()
@@ -825,13 +827,16 @@ class FirstPortalReview:
                 self.deadline = time.monotonic() + 300
             return self.nonce
 
-    def approve(self, nonce, peer):
+    def approve(self, nonce, peer, *, tunnel=None):
         with self.lock:
             if (self.ready.is_set() or time.monotonic() >= self.deadline
                     or not self.nonce or not nonce.isascii() or not secrets.compare_digest(nonce, self.nonce)
                     or len(peer) != 64 or any(c not in "0123456789abcdef" for c in peer)
                     or peer == self.local or portal_setup_fingerprint() != self.local):
                 return False
+            if tunnel is not None and (not self.tunnel or self.tunnel != tunnel):
+                return False
+            self.approved_tunnel = tunnel
             self.peer = peer
             self.ready.set()
             return True
@@ -846,7 +851,37 @@ def _blank_portal_review(options):
             or os.path.lexists(PORTAL / _PORTAL_WITNESS_RECEIPT)):
         return None
     local = portal_setup_fingerprint()
-    return FirstPortalReview(local) if local else None
+    if not local:
+        return None
+    tunnel = None
+    if "public_beta_login" not in options:
+        from .container.haos_public_beta_tunnel import provisioned_beta_tunnel
+        tunnel = provisioned_beta_tunnel()
+    return FirstPortalReview(local, tunnel)
+
+
+def _reviewed_connector(installation, epoch, *, approval=None):
+    """Bind the operator's separate opt-in to this pairing and provisioned connector."""
+    from .container.haos_public_beta_tunnel import provisioned_beta_tunnel
+    from .haos_invite_mail import _open_private
+
+    path = PORTAL / "reviewed-beta-connector.json"
+    try:
+        tunnel = provisioned_beta_tunnel()
+        if not tunnel:
+            return None
+        record = {"installation": installation, "epoch": epoch, "tunnel": tunnel}
+        if approval is not None:
+            if approval != tunnel:
+                return None
+            _save(path, json.dumps(record).encode("ascii"))
+        with os.fdopen(_open_private(path), "rb") as stream:
+            raw = stream.read(513)
+        if len(raw) <= 512 and json.loads(raw, object_pairs_hook=_unique) == record:
+            return tunnel
+    except (OSError, ValueError, TypeError):
+        pass
+    return None
 
 
 @contextmanager
@@ -868,6 +903,8 @@ def serve_portal_pairing(options,state,*,open_owned_accounts=None,open_owned_ori
 
     def work():
         active_options = options
+        approved_tunnel = None
+        received_witness = False
         paired = False
         try:
             def waiting():
@@ -889,6 +926,7 @@ def serve_portal_pairing(options,state,*,open_owned_accounts=None,open_owned_ori
                         require(_portal_first_pair_eligible(active_options))
                         result = pair_from_options("portal", active_options, listening=waiting)
                         require(result == "paired")
+                        approved_tunnel = review.approved_tunnel
                     finally:
                         state.first_review = None
             if result == "setup":
@@ -938,6 +976,12 @@ def serve_portal_pairing(options,state,*,open_owned_accounts=None,open_owned_ori
                                 launchers["public"] = lambda:serve_congregation_beta(runtime,manage=True)
                             owner = HAOSPortalPeerRegistry.from_owned_admin_key()
                             installation, epoch = owner.installation_identity()
+                            if (managed_local and received_witness and "public_beta_login" not in options
+                                    and "paired_local_origin" not in options):
+                                reviewed = _reviewed_connector(installation, epoch, approval=approved_tunnel)
+                                if reviewed:
+                                    launchers["public"] = lambda:serve_congregation_beta(
+                                        runtime, manage=True, reviewed_tunnel=reviewed)
                             policy = PortalOriginPolicy(PORTAL / "origin-policy",installation=installation,epoch=epoch,
                                 eligible=frozenset({"off",*launchers}),initial="off" if managed_local else initial)
                             controller = PortalOriginController(policy,launchers)

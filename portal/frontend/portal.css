@@ -517,3 +517,13 @@ h2 { font-size: 1.2rem; line-height: 1.25; margin-bottom: .65rem; }
 .congregation-coverage dd { font-size: 1.6rem; }
 .congregation-coverage meter { display: block; width: 100%; height: .8rem; margin: .45rem 0; accent-color: var(--accent); }
 .congregation-coverage p { margin: .45rem 0 0; color: var(--muted); font-size: .9rem; font-weight: 400; }
+
+.portal-pairing { max-width: 38rem; padding-block: 1.5rem; overflow-wrap: anywhere; }
+.portal-pairing [data-review] { display: grid; gap: 1rem; }
+.portal-pairing [data-desktop-pin], .portal-pairing code {
+  display: block; width: 100%; margin-top: .5rem; padding: .8rem;
+  color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: .6rem;
+  font: .95rem/1.5 monospace; user-select: all;
+}
+.portal-pairing [data-approve] { background: var(--accent); color: var(--accent-ink); min-height: 48px; }
+.portal-pairing [data-approve]:disabled { opacity: .6; }

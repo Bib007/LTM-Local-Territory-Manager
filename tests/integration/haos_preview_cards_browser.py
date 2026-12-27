@@ -58,6 +58,50 @@ mountPortalLogin(document.querySelector('section'),{accountId:crypto.randomUUID(
     await page.context.close()
 
 
+async def review_desktop(browser, prefix):
+    """Simulate the Supervisor ingress adapter with the real production review routes."""
+    from portal import haos_pair_setup as pair
+    local, peer = "a"*64, "b"*64
+    app = create_preview_app(paired_connection=True, congregation_transport=True,
+                             pairing_options={"congregation_peer_transport":True})
+    app.state.pair_help = None
+    app.state.peer_listener_started = False
+    review = app.state.first_review = pair.FirstPortalReview(local)
+    page = await browser.new_page(viewport={"width":320,"height":780})
+    page.set_default_timeout(5000)
+
+    async def serve(route):
+        req = route.request
+        url = urlsplit(req.url)
+        if url.netloc != "ha-fixture.test" or not url.path.startswith(prefix):
+            await route.abort()
+            return
+        fields = dict(req.headers)
+        fields["x-ingress-path"] = prefix
+        # The proxy carries the browser's same-origin context, including on WebKit.
+        fields.setdefault("sec-fetch-site", "same-origin")
+        status, headers, body = await request(app, INGRESS_PEER, "/" + url.path[len(prefix):],
+            method=req.method, headers=[(k.encode(),v.encode()) for k,v in fields.items()],
+            body=req.post_data_buffer or b"")
+        await route.fulfill(status=status, headers={k.decode():v.decode() for k,v in headers.items()}, body=body)
+
+    with patch.object(pair, "portal_setup_fingerprint", return_value=local), \
+            patch("portal.haos_deployment.preparation_state", return_value="not_configured"):
+        await page.route("**/*", serve)
+        await page.goto("https://ha-fixture.test" + prefix)
+        await expect(page.locator("[data-portal-pairing-identity]")).to_have_text(local)
+        await expect(page.locator("[data-approve]")).to_be_disabled()
+        await page.fill("[data-desktop-pin]", peer)
+        await page.check("[data-reviewed]")
+        assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        await page.click("[data-approve]")
+        await expect(page.locator("[role=status]")).to_contain_text("Genstart Desktop")
+        assert review.peer == peer and review.approved_tunnel is None
+        await page.reload()
+        await expect(page.locator("[data-approve]")).to_have_count(0)
+    await page.context.close()
+
+
 async def run(engine):
     prefix = "/api/hassio_ingress/fake/"
     async with async_playwright() as pw:
@@ -111,6 +155,7 @@ async def run(engine):
                     assert not invalid, invalid
                     await page.context.close()
                 assert app.state.path.read_bytes() == original
+        await review_desktop(browser, prefix)
         for width in ((320, 1024) if engine == "chromium" else (390,)):
             await reviewed_documents(browser, width)
         await browser.close()
