@@ -350,7 +350,18 @@ with os.fdopen(os.open(root/name,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,
             print("F31 installed Desktop saved the reviewed public Portal identity without pairing.", flush=True)
         self.options(PORT,portal)
         if os.environ.get("LTM_CI_ORIGIN_ADOPTION")=="1":
-            self._fictional_adoption_options = {key:value for key,value in portal.items() if key!="paired_local_origin"}
+            # Pair setup stores these role-specific inputs under the installed
+            # applications' own identities. The migration must not need a
+            # second copy in Supervisor configuration after successful pairing.
+            self._retired_pairing_options = frozenset({
+                "peer_fingerprint", "version_origin", "version_token",
+                "card_version_token", "directory_version_token",
+            })
+            self._fictional_adoption_options = {
+                role:{key:value for key,value in options.items()
+                      if key not in self._retired_pairing_options | {"paired_local_origin"}}
+                for role, options in ((PORT,portal), (DESK,desktop))
+            }
         self.restart(PORT)
         self.checkpoint = 'portal-pairing-listener'
         self.await_result(PORT,SETUP_READY,seconds=25)
@@ -2123,22 +2134,27 @@ def run_installed_journey(transport, context, staff_context, *, foreign_context=
         # Do not use restart_pair(): it expects Portal's browser listener up.
         if adopting:
             transport.checkpoint = "origin-remove-legacy-option"
-            transport.options(PORT,transport._fictional_adoption_options)
-            print("Supervisor accepted Portal configuration without the optional private listener field.",flush=True)
+            for role, options in transport._fictional_adoption_options.items():
+                transport.options(role,options)
+            print("Supervisor accepted both configurations without the already stored pairing inputs.",flush=True)
         transport.checkpoint = "origin-restart-portal-while-closed"
         transport.restart(PORT)
         transport.await_result(PORT,_PORTAL_PEER_HEALTH,seconds=40)
-        if adopting:
-            transport.checkpoint = "origin-verify-legacy-option-absent"
-            # Supervisor owns this file; unlike the ordinary Portal worker,
-            # the disposable fixture's operator can verify the persisted keys.
-            # Do not print values or alter file ownership or permissions.
-            transport.run("docker","exec","--user","0:0",transport.app(PORT),"python3","-c",
-                "import json;from pathlib import Path;"
-                "options=json.loads(Path('/data/options.json').read_bytes());"
-                "assert 'paired_local_origin' not in options and options.get('public_beta_login') is not True")
         transport.restart(DESK)
         transport.await_result(DESK,_DESKTOP_HTTP_READY,transport.versions[DESK],seconds=45)
+        if adopting:
+            transport.checkpoint = "origin-verify-legacy-options-absent"
+            # Only inspect option names in the disposable Supervisor fixture.
+            for role in (DESK,PORT):
+                excluded = transport._retired_pairing_options | (
+                    {"paired_local_origin"} if role == PORT else {"version_setup_key"})
+                transport.run("docker","exec","--user","0:0",transport.app(role),"python3","-c",
+                    "import json,sys;from pathlib import Path;"
+                    "options=json.loads(Path('/data/options.json').read_bytes());"
+                    "assert not set(sys.argv[1:])&options.keys() and options.get('public_beta_login') is not True",
+                    *sorted(excluded))
+            transport.checkpoint = "origin-verify-persisted-witness"
+            transport.await_result(DESK,VERSION_READY,seconds=30)
         if (transport.paired_credential()!=identity
                 or origin_operation("origin-still-closed",generation=generation)!={"still_off":True}):
             raise RuntimeError("Origin restart did not preserve the paired installation and closed mode")
