@@ -1,0 +1,138 @@
+name: Publish the checked HAOS Beta 7 pair
+on:
+  push:
+    branches: [release-task/haos-beta7-7af8bbb]
+    paths: [.github/workflows/publish-checked-haos-beta7.yml]
+permissions: {}
+concurrency:
+  group: publish-checked-haos-beta7
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'Bib007/LTM-Local-Territory-Manager' && github.ref == 'refs/heads/release-task/haos-beta7-7af8bbb' && github.event.head_commit.message == '[release] publish checked HAOS Beta 7 pair'
+    permissions:
+      contents: write
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 7af8bbb97cfdb04e583a39edd520785b0ad17f68
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - name: Build and verify the exact two normal packages
+        id: stage
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          source=7af8bbb97cfdb04e583a39edd520785b0ad17f68
+          test "$(git rev-parse HEAD)" = "$source"
+          test "$(git rev-parse HEAD^{tree})" = ac5159af2bf13be8d1e9b12bfb4779fb0b32d645
+          test "$(gh api "/repos/$GITHUB_REPOSITORY/actions/runs/52137759028" --jq '[.head_sha,.status,.conclusion]|join(" ")')" = '694b372f467e150f6a5baf19d9173a8e54db9489 completed success'
+          test "$(gh api "/repos/$GITHUB_REPOSITORY/actions/runs/52134848175" --jq '[.head_sha,.status,.conclusion]|join(" ")')" = '982a9fb5af83f30cf0835108f9d4adced21aab22 completed success'
+          npm --prefix portal install --ignore-scripts --no-audit --no-fund
+          scratch="$(mktemp -d "$RUNNER_TEMP/ltm7-release.XXXXXXXX")"
+          bundle="$scratch/content.mjs"
+          portal/node_modules/.bin/esbuild portal/frontend/content_crypto.mjs --bundle --platform=browser --format=esm --outfile="$bundle"
+          bundle_sha=555050d24cd52fc9c2479dd8755b5a28eecf1ba934d58437b682472e45d252b8
+          printf '%s  %s\n' "$bundle_sha" "$bundle" | sha256sum --check
+          python3 scripts/build_normal_haos_beta1.py --expected-revision "$source" --portal-bundle "$bundle" --expected-bundle-sha256 "$bundle_sha" --output "$scratch/packages"
+          d="$scratch/packages/LTM-Desktop-2.0.0-beta.7-HAOS.tar.gz"
+          p="$scratch/packages/LTM-Portal-2.0.0-beta.7-HAOS.tar.gz"
+          d_sha="$(sha256sum "$d" | cut -d' ' -f1)"
+          p_sha="$(sha256sum "$p" | cut -d' ' -f1)"
+          python3 scripts/assemble_haos_beta1_manifest.py --expected-revision "$source" --desktop "$d" --desktop-sha256 "$d_sha" --portal "$p" --portal-sha256 "$p_sha" --output "$scratch/package-index.json"
+          jq -e --slurp '.[0].source_revision == .[1].source_revision and .[0].packages == .[1].packages' "$scratch/package-index.json" "$scratch/packages/haos-build-handoff.json" >/dev/null
+          git fetch --no-tags --depth=1 origin refs/heads/beta:refs/remotes/origin/beta refs/heads/portal-haos-preview:refs/remotes/origin/portal-haos-preview
+          desktop=213a19daa72ae70b9c74ae774a8c5f3643801bd9
+          portal=9a7fb4afdbccb0a7858c00ee3c39d1275349570f
+          test "$(git rev-parse refs/remotes/origin/beta)" = "$desktop"
+          test "$(git rev-parse refs/remotes/origin/portal-haos-preview)" = "$portal"
+          test -z "$(git ls-remote --tags origin refs/tags/2.0.0-beta.7 refs/tags/v2.0.0-beta.7)"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git worktree add --detach "$scratch/desktop" "$desktop"
+          git worktree add --detach "$scratch/portal" "$portal"
+          python3 - "$scratch" "$source" "$d_sha" "$p_sha" <<'PY'
+          import hashlib, json, shutil, sys, tarfile
+          from pathlib import Path, PurePosixPath
+          root, source = Path(sys.argv[1]), sys.argv[2]
+          roles = (
+              ("desktop","beta","distrikt","distrikt_beta","config.yaml","2.0.0-beta.6",sys.argv[3]),
+              ("portal","portal-haos-preview","ltm_portal_fixture_preview","ltm_portal_fixture_preview","config.json","0.1.11",sys.argv[4]),
+          )
+          for role, channel, folder, slug, conf, old_version, digest in roles:
+              wt = root / role
+              manifest = dict(channel=channel,folder=folder,slug=slug,role=role,version="2.0.0-beta.7",
+                              source_revision=source,fictional_only=True,format="ltm-haos-beta1-normal")
+              old = dict(manifest,version=old_version,source_revision="b3c84a4d32e2294b10648fa71e585746e9751f37")
+              assert json.loads((wt / "haos-release-input.json").read_bytes()) == old
+              f = root / "packages" / f"LTM-{role.capitalize()}-2.0.0-beta.7-HAOS.tar.gz"
+              with f.open("rb") as data:
+                  assert hashlib.file_digest(data,"sha256").hexdigest() == digest
+              with tarfile.open(f, mode="r:gz") as archive:
+                  paths = set()
+                  for m in archive.getmembers():
+                      p = PurePosixPath(m.name)
+                      assert p.parts and not p.is_absolute() and ".." not in p.parts
+                      assert all(part not in (".git", ".github", "") for part in p.parts)
+                      assert p.parts[0] == folder or m.name in ("repository.yaml","haos-release-input.json")
+                      assert (m.isfile() or m.isdir()) and m.mode & 0o7000 == 0 and p not in paths
+                      paths.add(p)
+                  assert json.load(archive.extractfile("haos-release-input.json")) == manifest
+                  config = archive.extractfile(folder + "/" + conf).read().decode()
+                  if role == "desktop":
+                      assert 'version: "2.0.0-beta.7"' in config.splitlines() and f"slug: {slug}" in config.splitlines()
+                  else:
+                      assert json.loads(config)["slug"] == slug and json.loads(config)["version"] == "2.0.0-beta.7"
+                  assert archive.extractfile("repository.yaml").read() == (wt / "repository.yaml").read_bytes()
+                  shutil.rmtree(wt / folder)
+                  archive.extractall(wt, filter="data")
+          PY
+          for role in desktop portal; do
+            git -C "$scratch/$role" add --all
+            git -C "$scratch/$role" diff --cached --check
+          done
+          git -C "$scratch/desktop" commit -m 'Publish Desktop 2.0.0-beta.7 on Home Assistant beta'
+          git -C "$scratch/portal" commit -m 'Publish Portal 2.0.0-beta.7 on Home Assistant beta'
+          desktop_next="$(git -C "$scratch/desktop" rev-parse HEAD)"
+          portal_next="$(git -C "$scratch/portal" rev-parse HEAD)"
+          test "$(git rev-parse "$desktop_next^")" = "$desktop"
+          test "$(git rev-parse "$portal_next^")" = "$portal"
+          printf 'desktop=%s\nportal=%s\ndesktop_sha256=%s\nportal_sha256=%s\n' "$desktop_next" "$portal_next" "$d_sha" "$p_sha" >> "$GITHUB_OUTPUT"
+          printf 'Checked exact source and both 2.0.0-beta.7 HAOS packages; no branch changed yet.\n'
+      - uses: actions/checkout@v7
+        with:
+          ref: 7af8bbb97cfdb04e583a39edd520785b0ad17f68
+          path: release-transport
+      - name: Publish and verify the two existing beta refs atomically
+        shell: bash
+        working-directory: release-transport
+        env:
+          DESKTOP_NEXT: ${{ steps.stage.outputs.desktop }}
+          PORTAL_NEXT: ${{ steps.stage.outputs.portal }}
+          DESKTOP_SHA256: ${{ steps.stage.outputs.desktop_sha256 }}
+          PORTAL_SHA256: ${{ steps.stage.outputs.portal_sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$DESKTOP_NEXT" =~ ^[a-f0-9]{40}$ && "$PORTAL_NEXT" =~ ^[a-f0-9]{40}$ ]]
+          [[ "$DESKTOP_SHA256" =~ ^[a-f0-9]{64}$ && "$PORTAL_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          git fetch --no-tags "$GITHUB_WORKSPACE" "$DESKTOP_NEXT" "$PORTAL_NEXT"
+          test "$(git rev-parse "$DESKTOP_NEXT^")" = 213a19daa72ae70b9c74ae774a8c5f3643801bd9
+          test "$(git rev-parse "$PORTAL_NEXT^")" = 9a7fb4afdbccb0a7858c00ee3c39d1275349570f
+          test "$(git ls-remote --refs origin refs/heads/beta | cut -f1)" = 213a19daa72ae70b9c74ae774a8c5f3643801bd9
+          test "$(git ls-remote --refs origin refs/heads/portal-haos-preview | cut -f1)" = 9a7fb4afdbccb0a7858c00ee3c39d1275349570f
+          test -z "$(git ls-remote --tags origin refs/tags/2.0.0-beta.7 refs/tags/v2.0.0-beta.7)"
+          git push --atomic origin "$DESKTOP_NEXT:refs/heads/beta" "$PORTAL_NEXT:refs/heads/portal-haos-preview"
+          test "$(git ls-remote --refs origin refs/heads/beta | cut -f1)" = "$DESKTOP_NEXT"
+          test "$(git ls-remote --refs origin refs/heads/portal-haos-preview | cut -f1)" = "$PORTAL_NEXT"
+          printf 'Verified atomic Beta 7 pair: Desktop %s sha256 %s; Portal %s sha256 %s\n' "$DESKTOP_NEXT" "$DESKTOP_SHA256" "$PORTAL_NEXT" "$PORTAL_SHA256"
