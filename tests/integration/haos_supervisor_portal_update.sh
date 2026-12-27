@@ -1169,6 +1169,16 @@ with urlopen("http://127.0.0.1:8099/health",timeout=2) as reply:
       (cd "$temp/normal-packages" && sha256sum LTM-Desktop-2.0.0-beta.6-HAOS.tar.gz LTM-Portal-0.1.11-HAOS.tar.gz)
       exit 0
     fi
+    # Retain exactly the two reviewed archives, never the temporary installation.
+    if [[ $subject == '[supervisor-ci] normal-journey f31-first-pairing desktop-witness portal-inputs beta6-handoff' &&
+          ${LTM_CI_JOURNEY:-} == primary ]]; then
+      destination="${RUNNER_TEMP:?}/ltm6-checked-pair"
+      mkdir -m 700 "$destination"
+      for item in LTM-Desktop-2.0.0-beta.6-HAOS.tar.gz LTM-Portal-0.1.11-HAOS.tar.gz haos-build-handoff.json; do
+        install -m 0600 "$temp/normal-packages/$item" "$destination/$item"
+        cmp "$temp/normal-packages/$item" "$destination/$item"
+      done
+    fi
     # Record the exact successfully rehearsed normal archives, no publication.
     (cd "$temp/normal-packages" && sha256sum "LTM-Desktop-$normal_desktop_version-HAOS.tar.gz" "LTM-Portal-$normal_portal_version-HAOS.tar.gz")
     exit 0
