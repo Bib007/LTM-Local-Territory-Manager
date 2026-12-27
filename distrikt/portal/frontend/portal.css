@@ -193,24 +193,24 @@ h2 { font-size: 1.2rem; line-height: 1.25; margin-bottom: .65rem; }
 
 /* The installed Portal uses the demo's light blue palette, even when the OS is dark. */
 .haos-portal {
-  color-scheme: light;
-  --bg: #f2f5f8;
-  --surface: #fff;
-  --hero: #e8eff5;
-  --text: #1e3345;
-  --muted: #4d6578;
-  --accent: #245f8b;
-  --accent-ink: #fff;
-  --line: #bdcbd6;
-  --error: #a02e23;
+  color-scheme: light dark;
+  --bg: light-dark(#f2f5f8,#131d24);
+  --surface: light-dark(#fff,#1b2933);
+  --hero: light-dark(#e8eff5,#243642);
+  --text: light-dark(#1e3345,#ecf5fa);
+  --muted: light-dark(#4d6578,#b5cbd8);
+  --accent: light-dark(#245f8b,#9bd4fa);
+  --accent-ink: light-dark(#fff,#172b37);
+  --line: light-dark(#bdcbd6,#698392);
+  --error: light-dark(#a02e23,#ffb3a5);
   --portal-shadow: 0 8px 26px rgb(26 55 82 / 7%);
 }
 .haos-portal :is([hidden], #portal-login [hidden]) { display: none !important; }
 .haos-portal .frame { width: min(100% - 2rem, 66rem); }
-.haos-portal .shell-header { background: #fff; }
+.haos-portal .shell-header { background: var(--surface); }
 .haos-header .portal-account-shortcut {
   width: 44px; height: 44px; padding: 9px; border-radius: 50%;
-  display: grid; place-items: center; color: var(--accent); background: #f0f6fc;
+  display: grid; place-items: center; color: var(--accent); background: var(--hero);
 }
 .portal-account-shortcut svg { width: 23px; height: 23px; }
 .haos-header:has(.portal-account-shortcut:not([hidden])) .locale { margin-inline-start: auto; }
@@ -226,27 +226,30 @@ h2 { font-size: 1.2rem; line-height: 1.25; margin-bottom: .65rem; }
 .haos-beta { padding: .12rem .45rem; border: 1px solid #a48a58; border-radius: .4rem;
   background: #fff0cf; color: #654512; font-size: .73rem; font-weight: 700; }
 .haos-header .locale select { min-width: 5.2rem; }
-.haos-content .hero { border-radius: 1rem; background: linear-gradient(125deg,#dceaf5,#eef5fa); }
+.haos-content .hero { border-radius: 1rem; background: linear-gradient(125deg,var(--hero),var(--bg)); }
 .haos-content h1 { letter-spacing: -.025em; }
 .haos-welcome p:last-child { font-size: clamp(.94rem,2vw,1.08rem); }
 .haos-entry-help, .haos-portal #portal-login { box-shadow: var(--portal-shadow); }
 .haos-entry-help { margin-top: 1rem; max-width: 38rem; border-inline-start: .22rem solid var(--accent); }
 .haos-entry-help .eyebrow { margin-top: 0; color: var(--accent); }
 .haos-entry-help h2 { margin-block: .3rem .6rem; }
+.haos-entry-help .haos-entry-followup { margin-block-start: 1rem; padding-block-start: .85rem; border-block-start: 1px solid var(--line); }
+.haos-entry-help .haos-entry-followup h3 { margin: 0; font-size: 1rem; }
+.haos-entry-help .haos-entry-followup p { margin: .3rem 0 0; }
 .haos-portal #portal-login:not([data-auth-state="confirmed"]) { max-width: 38rem; }
 .haos-portal #portal-login[data-auth-state="confirmed"] { margin-top: 0; }
 .haos-portal #portal-login [data-auth-status]:empty { display: none; }
 .haos-portal #portal-login button { padding: .52rem .9rem; font-weight: 620; }
-.haos-portal button:hover { background: #e8eff5; }
+.haos-portal button:hover { background: var(--hero); }
 .haos-portal :is([data-auth-login],[data-auth-continue],.territory-primary,[data-claim-index],#portal-invitation-form button) {
   background: var(--accent); color: var(--accent-ink); border-color: var(--accent);
 }
 .haos-portal :is([data-auth-login],[data-auth-continue],.territory-primary,[data-claim-index],#portal-invitation-form button):hover {
-  background: #1b4c71; color: #fff;
+  background: light-dark(#1b4c71,#b4def9); color: var(--accent-ink);
 }
 .haos-portal button:disabled { opacity: .63; cursor: default; }
 .haos-portal input:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
-.haos-portal #portal-invitation-form { background: #f2f5f8; padding: 1rem; border-radius: .75rem; }
+.haos-portal #portal-invitation-form { background: var(--bg); padding: 1rem; border-radius: .75rem; }
 .haos-portal #portal-invitation-form label { font-weight: 620; }
 .haos-shortcut { color: var(--muted); font-size: .9rem; margin-top: 1rem; }
 .haos-portal :is([data-mine-list],[data-available-list]) {
@@ -254,17 +257,17 @@ h2 { font-size: 1.2rem; line-height: 1.25; margin-bottom: .65rem; }
   gap: .8rem; margin-block: .8rem;
 }
 .haos-portal :is([data-mine-list],[data-available-list]) > li {
-  margin: 0; background: #fbfcfe; border-radius: .75rem; padding: 1rem; align-items: start;
+  margin: 0; background: var(--surface); border-radius: .75rem; padding: 1rem; align-items: start;
 }
 .haos-portal [data-mine-list] > li { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: .45rem .7rem; }
 .haos-portal [data-mine-list] .territory-badge {
-  color: #244d6c; background: #e1edf7; padding: .15rem .45rem; border-radius: 1rem; font-size: .76rem; align-self: start;
+  color: light-dark(#244d6c,#cde8fa); background: light-dark(#e1edf7,#294b61); padding: .15rem .45rem; border-radius: 1rem; font-size: .76rem; align-self: start;
 }
 .haos-portal :is(.mine-card-facts,.territory-loan-choices) { grid-column: 1 / -1; }
 .haos-portal .mine-card-facts { flex-direction: column; gap: .18rem; margin-block: .12rem; }
 .haos-portal .territory-loan-choices { padding-top: 0; }
 .haos-portal .territory-primary { justify-self: start; margin-top: .2rem; }
-.haos-portal .territory-map [data-map-viewport] { background: #edf3f8; border-radius: .85rem; }
+.haos-portal .territory-map [data-map-viewport] { background: light-dark(#edf3f8,#253644); border-radius: .85rem; }
 @media (max-width: 26rem) {
   .haos-header .locale > span { display: none; }
   .haos-portal .auth-actions button { width: 100%; }
@@ -298,8 +301,8 @@ h2 { font-size: 1.2rem; line-height: 1.25; margin-bottom: .65rem; }
 }
 .haos-territory-nav button svg { width: 1.2rem; height: 1.2rem; }
 .haos-portal #portal-login .haos-territory-nav button[aria-current="page"] {
-  background: #e4eff8;
-  color: #174e76;
+  background: var(--hero);
+  color: var(--accent);
 }
 @media (max-width: 42rem) {
   .haos-portal:has(.haos-territory-nav:not([hidden])) { padding-bottom: calc(4.5rem + env(safe-area-inset-bottom)); }
@@ -368,14 +371,14 @@ h2 { font-size: 1.2rem; line-height: 1.25; margin-bottom: .65rem; }
 .territory-list-heading strong { min-width: 0; font-size: 1.02rem; }
 .haos-portal .territory-list-card .territory-badge {
   flex: none; padding: .2rem .55rem; border-radius: 999px;
-  color: #244d6c; background: #e1edf7; font-size: .76rem; font-weight: 700;
+  color: light-dark(#244d6c,#cde8fa); background: light-dark(#e1edf7,#294b61); font-size: .76rem; font-weight: 700;
 }
-.haos-portal [data-mine-list] .territory-list-card .territory-badge { color: #24563f; background: #e0f0e5; }
+.haos-portal [data-mine-list] .territory-list-card .territory-badge { color: light-dark(#24563f,#c9f2d8); background: light-dark(#e0f0e5,#284735); }
 .territory-list-area,.haos-portal .territory-detail-area { font-size: .9rem; color: var(--muted); }
 .territory-detail-area:empty { display: none; }
 .territory-card-facts { margin: .25rem 0; display: flex; flex-wrap: wrap; gap: .4rem; }
 .territory-card-fact {
-  flex: 1 1 5.3rem; min-width: 0; border: 1px solid var(--line); background: #f4f8fb;
+  flex: 1 1 5.3rem; min-width: 0; border: 1px solid var(--line); background: light-dark(#f4f8fb,#233641);
   border-radius: .55rem; padding: .35rem .5rem;
 }
 .territory-card-fact dt { color: var(--muted); font-size: .7rem; line-height: 1.25; }
@@ -478,6 +481,15 @@ h2 { font-size: 1.2rem; line-height: 1.25; margin-bottom: .65rem; }
   padding: .3rem .68rem; font-size: clamp(1.45rem,6.6vw,1.9rem); line-height: 1.15;
 }
 .haos-portal .territory-detail-cover > :is([data-map-facts],[data-map-status],[data-map-retry]) { margin-inline: .85rem; }
+/* Keep the compact date/fact strip in one row on phones.
+   Only facts already available for this card occupy a column. */
+.haos-portal .territory-detail-cover .territory-card-facts {
+  display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0,1fr);
+  gap: clamp(.25rem,1.5vw,.5rem); margin-block: .35rem .75rem;
+}
+.haos-portal .territory-detail-cover .territory-card-fact {
+  padding-inline: clamp(.25rem,1.6vw,.5rem); overflow-wrap: anywhere;
+}
 .haos-portal .territory-detail-cover > [data-map-retry] { margin-block: .45rem .85rem; }
 .haos-portal .reviewed-portal-cards .territory-detail-cover > [data-map-body] > [data-map-viewport] {
   height: clamp(15rem,45dvh,25.625rem);
@@ -538,3 +550,56 @@ h2 { font-size: 1.2rem; line-height: 1.25; margin-bottom: .65rem; }
 }
 .portal-pairing [data-approve] { background: var(--accent); color: var(--accent-ink); min-height: 48px; }
 .portal-pairing [data-approve]:disabled { opacity: .6; }
+
+/* Signed-in card layout: apply presentation only, preserving data and controls. */
+.haos-portal #portal-login.reviewed-portal-cards[data-auth-state="confirmed"] {
+  --publisher-green: #28664e;
+  --publisher-muted: light-dark(#60716c,#b8cfc5);
+  --publisher-line: light-dark(#d8e0da,#6e887c);
+  --publisher-soft: light-dark(#f6f7f3,#243831);
+  --line: var(--publisher-line);
+  --muted: var(--publisher-muted);
+  color: light-dark(#18342f,#ecf7f1);
+}
+.haos-portal .reviewed-portal-cards .territory-list-cover {
+  aspect-ratio: auto;
+  height: 115px;
+  min-height: 0;
+}
+.haos-portal .reviewed-portal-cards .territory-list-body { padding: 12px; }
+.haos-portal #portal-login.reviewed-portal-cards :is(
+  [data-claim-index], [data-map-loan="return"]
+) { color: white; border-color: var(--publisher-green); background: var(--publisher-green); }
+.haos-portal #portal-login.reviewed-portal-cards :is(
+  [data-claim-index], [data-map-loan="return"]
+):hover { filter: brightness(.94); }
+.haos-portal .reviewed-portal-cards .territory-detail-actions .territory-loan-choices {
+  grid-template-columns: minmax(0,1fr);
+}
+.haos-portal .reviewed-portal-cards .territory-account-guidance {
+  background: var(--publisher-soft);
+  border: 0;
+}
+.haos-portal #portal-login.reviewed-portal-cards [data-portal-account] [data-auth-logout] { width: 100%; }
+.haos-portal #portal-login.reviewed-portal-cards .haos-territory-nav button[aria-current="page"] {
+  background: none; color: light-dark(#28664e,#a7e7c3); font-weight: 800;
+}
+
+/* Opening an assigned card is navigation, not a primary loan action. */
+.haos-portal #portal-login.reviewed-portal-cards[data-auth-state="confirmed"]
+  .territory-list-body [data-map-index] {
+  color: inherit; background: var(--surface); border-color: var(--line);
+}
+.haos-portal #portal-login.reviewed-portal-cards[data-auth-state="confirmed"]
+  .territory-list-body [data-map-index]:hover:not([aria-disabled="true"]) {
+  background: var(--publisher-soft);
+}
+
+/* Surface preference is local to the normal Portal shell. */
+.haos-portal[data-theme="light"] { color-scheme: light; }
+.haos-portal[data-theme="dark"] { color-scheme: dark; }
+.haos-header .portal-theme { display: flex; gap: .35rem; align-items: center; margin-inline-start: auto; }
+.haos-header .portal-theme select { max-width: 100%; }
+@media (max-width: 430px) {
+  .haos-header .portal-theme { flex-basis: 100%; justify-content: flex-end; }
+}

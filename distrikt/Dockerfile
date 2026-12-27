@@ -1,6 +1,6 @@
 FROM python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3
 ARG BUILD_ARCH
-LABEL io.hass.type="app" io.hass.version="2.0.0-beta.6" io.hass.arch="${BUILD_ARCH}"
+LABEL io.hass.type="app" io.hass.version="2.0.0-beta.7" io.hass.arch="${BUILD_ARCH}"
 WORKDIR /opt/distrikt
 COPY portal/requirements.txt portal/requirements.txt
 RUN python -m pip install --no-cache-dir --only-binary=:all: -r portal/requirements.txt && python -m pip check
@@ -16,4 +16,4 @@ COPY run.sh normal_private_beta.py operator_legacy_import.py paired_runtime.py s
 ENV LTM_PRIVATE_PAIR_CANDIDATE=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/opt/distrikt:/opt/distrikt/app
 USER 0:0
 CMD ["/opt/distrikt/run.sh"]
-LABEL org.opencontainers.image.revision="b3c84a4d32e2294b10648fa71e585746e9751f37"
+LABEL org.opencontainers.image.revision="7af8bbb97cfdb04e583a39edd520785b0ad17f68"

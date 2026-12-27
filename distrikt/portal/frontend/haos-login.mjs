@@ -10,6 +10,37 @@ const shortcut = document.querySelector('#login-shortcut');
 const language = document.querySelector('#language');
 const forget = document.querySelector('#login-forget');
 const hint = document.querySelector('#login-entry-hint');
+// Store only the visual choice, independently of browser/account linkage.
+const themeKey = 'ltm-portal-appearance-v1';
+const themeValues = ['system','light','dark'];
+const theme = document.createElement('select');
+const themeLabel = document.createElement('label'), themeCaption = document.createElement('span');
+themeLabel.className = 'portal-theme';
+for (const value of themeValues) theme.add(new Option('',value));
+themeLabel.append(themeCaption,theme);
+language.closest('label').after(themeLabel);
+let themePreference = 'system';
+try {
+  const savedTheme = localStorage.getItem(themeKey);
+  if (themeValues.includes(savedTheme)) themePreference = savedTheme;
+} catch {}
+function applyTheme() {
+  document.body.dataset.theme = theme.value = themePreference;
+}
+function translateTheme() {
+  const en = language.value === 'en';
+  themeCaption.textContent = en ? 'Theme' : 'Tema';
+  const labels = en ? ['System','Light','Dark'] : ['System','Lys','Mørk'];
+  for (const [i, label] of labels.entries()) theme.options[i].textContent = label;
+}
+theme.addEventListener('change', () => {
+  themePreference = themeValues.includes(theme.value) ? theme.value : 'system';
+  applyTheme();
+  try { localStorage.setItem(themeKey,themePreference); } catch {}
+});
+language.addEventListener('change', translateTheme);
+applyTheme();
+translateTheme();
 const BROWSER_LINK = 'ltm-haos-beta-browser-link-v1';
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const valid = (accountId,fingerprint) => typeof accountId==='string' && uuid.test(accountId)
@@ -34,19 +65,21 @@ const entryCopy = {
   da:{language:'Sprog', access:'ADGANG TIL PORTALEN', eyebrow:'DIT DISTRIKTSOVERBLIK', welcome:'Velkommen til LTM Portal',
     intro:'Find dine distrikter, åbn kortet, og meld distriktet gennemgået, når du er klar.',
     footer:'LTM Portal Beta · Kun fiktive testdata', forget:'Glem denne browser',
-    missingTitle:'Ingen adgangsnøgle registreret i denne browser',
-    missing:'Kontakt din gruppetilsynsmand eller en distriktstjener for at få adgang. Har du allerede en adgangsnøgle, så åbn dit gamle startlink én gang for at knytte den til denne browser.',
+    missingTitle:'Du har ikke adgang',
+    missing:'Prøv at åbne dit personlige startlink fra invitationen i den browser, du brugte, da du satte Portal op.',
+    missingHelpTitle:'Har du stadig brug for hjælp?',
+    missingHelp:'Spørg gerne din menigheds distriktstjener om hjælp.',
     checkingTitle:'Gør login klar', checking:'Kontrollerer den gemte Portal-forbindelse…',
-    invalidTitle:'Startlinket kunne ikke læses', invalid:'Åbn startlinket fra din invitation igen, eller bed om et nyt.',
     unavailableTitle:'Portal kunne ikke åbne login', unavailable:'Prøv at opdatere siden. Hvis det ikke hjælper, så åbn dit startlink igen eller kontakt en distriktstjener.',
     hint:'Du logger ind med din adgangsnøgle. Brug Glem denne browser, hvis du deler enheden.'},
   en:{language:'Language', access:'PORTAL ACCESS', eyebrow:'YOUR TERRITORIES', welcome:'Welcome to LTM Portal',
     intro:'Find your territories, open the map and report a territory as completed when you’re ready.',
     footer:'LTM Portal Beta · Fictional test data only', forget:'Forget this browser',
-    missingTitle:'No passkey linked to this browser',
-    missing:'Contact your group overseer or a territory servant for access. If you already have a passkey, open your original start link once to link it to this browser.',
+    missingTitle:'You don’t have access',
+    missing:'Try opening the personal start link from your invitation in the browser you used to set up Portal.',
+    missingHelpTitle:'Still need a hand?',
+    missingHelp:'Please ask your congregation’s territory servant for help.',
     checkingTitle:'Preparing sign-in', checking:'Checking the saved Portal connection…',
-    invalidTitle:'This start link could not be read', invalid:'Open the start link from your invitation again or ask for a new one.',
     unavailableTitle:'Portal could not open sign-in', unavailable:'Reload the page. If that does not help, open your start link again or contact a territory servant.',
     hint:'Use your passkey to sign in. Use Forget this browser on a shared device.'}
 };
@@ -56,8 +89,10 @@ function paint(notify = true) {
   const t = entryCopy[document.documentElement.lang];
   for (const node of document.querySelectorAll('[data-entry-copy]')) node.textContent = t[node.dataset.entryCopy];
   language.setAttribute('aria-label', t.language);
-  document.querySelector('#entry-title').textContent = t[entryState+'Title'];
-  message.textContent = t[entryState];
+  const copyState = entryState === 'invalid' ? 'missing' : entryState;
+  document.querySelector('#entry-title').textContent = t[copyState+'Title'];
+  message.textContent = t[copyState];
+  document.querySelector('#login-next-help').hidden = copyState !== 'missing';
   forget.textContent = t.forget;
   const signedIn = root.dataset.authState === 'confirmed';
   forget.hidden = !saved || signedIn;
