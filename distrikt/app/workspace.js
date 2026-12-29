@@ -748,6 +748,46 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   const label={weekly:'Ugentligt',monthly:'Månedligt',first:'Første dag i måneden',last:'Sidste dag i måneden',dates:'Faste datoer'}[r.frequency];
   return `<p class="hint">${r.frequency==='weekly'?ui('Ugentligt · {day}',{day:I18n.text(this.weekdays[r.weekday])}):ui(label)} · ${ui('Næste gang: {date}',{date:fmt(r.next_due)})}${r.next_due<=state.today?' · '+ui('Forfalden'):''}</p>`;
  },
+ taskDestinations(){
+  if(state.profile&&typeof ProfilesUI==='undefined')return [];
+  const allowed=[];
+  if(!state.profile||ProfilesUI.settingsAllowed?.('data'))allowed.push(['backup','Åbn indstillinger for sikkerhedskopi']);
+  if(state.address_task?.available&&(!state.profile||ProfilesUI.canAction('address.task.configure')))
+   allowed.push(['address-check','Indstil automatisk adressekontrol']);
+  return allowed;
+ },
+ taskDestinationField(note){
+  if(note.followup_key)return '';
+  const choices=this.taskDestinations();
+  if(!choices.length||(note.task_target&&!choices.some(([key])=>key===note.task_target)))return '';
+  const options=choices.map(([key,label])=>`<option value="${key}" ${key===note.task_target?'selected':''} data-ui="${esc(label)}">${esc(I18n.text(label))}</option>`).join('');
+  return `<label for="taskDestination">${ui('Genvej fra opgaven')}</label><select name="task_target" id="taskDestination">
+   <option value="" data-ui="Ingen genvej">${esc(I18n.text('Ingen genvej'))}</option>${options}</select>`;
+ },
+ taskDestinationButton(note){
+  const destination=note.task_target&&this.taskDestinations().find(([key])=>key===note.task_target);
+  if(destination)return `<button type="button" data-work="task-destination" data-id="${esc(note.id)}">${ui(destination[1])}</button>`;
+  if(note.followup_key&&(!state.profile||typeof ProfilesUI!=='undefined'&&ProfilesUI.pageAllowed?.('Opfølgninger')))
+   return `<button type="button" data-work="task-destination" data-id="${esc(note.id)}">${ui('Åbn tilknyttet opfølgning')}</button>`;
+  return '';
+ },
+ async openTaskDestination(id){
+  const note=state.notes.find(row=>row.id===id);
+  if(!note||state.profile&&!ProfilesUI.pageAllowed('Opgaver'))return;
+  const destination=note.task_target&&this.taskDestinations().find(([key])=>key===note.task_target);
+  if(destination?.[0]==='backup'){await this.handle('backup-settings',{});return;}
+  if(destination?.[0]==='address-check'){
+   if(!SettingsViewDrafts.canLeave()||page==='Kortopsætning'&&!GeoUI.canLeave())return;
+   await closeRequested();
+   if(!el('dialog').open)this.addressTaskForm();
+   return;
+  }
+  if(!note.followup_key||state.profile&&!ProfilesUI.pageAllowed('Opfølgninger'))return;
+  let category;
+  try{[category]=JSON.parse(note.followup_key);}catch{return;}
+  if(!['checks','reprint','loans','addresses'].includes(category))return;
+  await this.openFollowups(category,note.followup_key);
+ },
  taskButton(n){
   const future=n.recurrence&&n.recurrence.next_due>state.today;
   const label=future?'Ikke forfalden':n.resolved?'Genåbn':'Marker udført eller svar';
@@ -758,7 +798,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
  recurringTasks(){
   const due=state.notes.filter(n=>!n.resolved&&n.recurrence?.next_due&&n.recurrence.next_due<=state.today).sort((a,b)=>cmp(a.recurrence.next_due,b.recurrence.next_due));
   if(!due.length)return '';
-  return `<section id="recurringTasks" class="panel"><h3>${ui('Planlagte opgaver klar til handling')}</h3><p class="hint">${ui('Markér kun udført, når arbejdet er gjort. Opgavetekst og historik bevares.')}</p>${due.slice(0,50).map(n=>`<article class="taskRow"><div><p>${esc(n.text)}</p>${typeof TerritoryHelperUI==='undefined'?'':TerritoryHelperUI.taskDiagnostics(n)}${this.taskOwner(n)}${this.taskSchedule(n)}</div><div class="actions">${this.taskButton(n)}<button data-work="edit-note" data-id="${esc(n.id)}">${ui('Rediger')}</button></div></article>`).join('')}<button data-work="tasks">${ui('Se opgaver →')}</button>${due.length>50?`<p>${ui('De første 50 vises; se alle under Opgaver.')}</p>`:''}</section>`;
+  return `<section id="recurringTasks" class="panel"><h3>${ui('Planlagte opgaver klar til handling')}</h3><p class="hint">${ui('Markér kun udført, når arbejdet er gjort. Opgavetekst og historik bevares.')}</p>${due.slice(0,50).map(n=>`<article class="taskRow"><div><p>${esc(n.text)}</p>${typeof TerritoryHelperUI==='undefined'?'':TerritoryHelperUI.taskDiagnostics(n)}${this.taskOwner(n)}${this.taskSchedule(n)}</div><div class="actions">${this.taskDestinationButton(n)}${this.taskButton(n)}<button data-work="edit-note" data-id="${esc(n.id)}">${ui('Rediger')}</button></div></article>`).join('')}<button data-work="tasks">${ui('Se opgaver →')}</button>${due.length>50?`<p>${ui('De første 50 vises; se alle under Opgaver.')}</p>`:''}</section>`;
  },
  backupReminder(){
   if(typeof ProfilesUI!=='undefined'&&!ProfilesUI.has('backup.notify'))return '';
@@ -1099,7 +1139,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
    .sort((a,b)=>(this.taskFilter==='planned'?cmp(a.recurrence.next_due,b.recurrence.next_due):0)||cmp(b.created,a.created));
   const statusTabs=[['open','Åbne opgaver'],['planned','Planlagte opgaver'],['done','Udførte'],['all','Alle'],...((this.taskFilter==='replies'||state.notes.some(n=>n.task_history?.some(h=>h.recipient_self)))?[['replies','Svar til mig']]:[])].map(([k,t])=>`<button data-work="task-filter" data-value="${k}" aria-pressed="${this.taskFilter===k}" class="${this.taskFilter===k?'active':''}">${ui(t)}</button>`).join('');
   const ownerPicker=state.profile?`<label class="taskOwnerPicker"><span>${ui('Ansvarshavende')}</span><select data-work-select="task-owner-filter">${[['all','Alle ansvarshavende'],['mine','Mine opgaver'],['unassigned','Uden ansvarshavende']].map(([k,t])=>`<option value="${k}" ${this.taskOwnerFilter===k?'selected':''} data-ui="${esc(t)}">${esc(I18n.text(t))}</option>`).join('')}</select></label>`:'';
-  return `<div class="taskControls"><div class="taskSearchRow"><input data-work-input="tasks" value="${esc(this.taskQuery)}" ${I18n.attribute('placeholder','Søg opgave eller kortnummer')} ${I18n.attribute('aria','Søg opgaver')}><button class="primary" data-work="new-task">${ui('Ny opgave')}</button></div><div class="taskFilterRow"><div class="taskStatusFilters" role="group" ${I18n.attribute('aria','Status')}>${statusTabs}</div>${ownerPicker}${this.taskFilter!=='open'||this.taskOwnerFilter!=='all'||this.taskQuery?`<button type="button" data-work="reset-task-filters">${ui('Nulstil filtre')}</button>`:''}</div></div><section class="panel taskList"><p class="hint">${ui('Vælg Marker udført eller svar for at afslutte og eventuelt skrive et svar. Planlagte opgaver flyttes til næste dato. Andre opgaver findes under Udførte og kan genåbnes med Genåbn.')}</p>${items.slice(0,200).map(n=>`<article class="taskRow"><div><p>${esc(n.text)}</p>${this.taskOwner(n)}${this.taskSchedule(n)}${this.taskImages(n)}${this.taskHistory(n)}<small>${n.card_id?`${ui('Kort')} ${esc(taskCard(n.card_id)?.number||I18n.text('arkiveret'))}`:ui('Generel')} · ${fmt(n.date)} · ${ui('Opgave')}</small></div><div class="actions">${this.taskButton(n)}${n.territory_helper_diagnostics&&typeof TerritoryHelperUI!=='undefined'?TerritoryHelperUI.reviewButton(n.id):''}${card(n.card_id)?`<button data-action="detail" data-id="${n.card_id}">${ui('Åbn kort')}</button>`:''}<button data-work="edit-note" data-id="${n.id}">${ui('Rediger')}</button><button data-action="delete" data-module="notes" data-id="${n.id}" ${I18n.attribute('aria','Slet opgave')}>${ui('Slet')}</button></div></article>`).join('')||empty(ui('Ingen opgaver i denne visning.'))}<p class="hint">${ui('{count} i alt',{count:items.length})}${items.length>200?` · ${ui('De første 200 vises; afgræns søgningen.')}`:''}. ${ui('Alt gemmes privat på hovedsystemet.')}</p></section>${this.addressTaskPanel()}`;
+  return `<div class="taskControls"><div class="taskSearchRow"><input data-work-input="tasks" value="${esc(this.taskQuery)}" ${I18n.attribute('placeholder','Søg opgave eller kortnummer')} ${I18n.attribute('aria','Søg opgaver')}><button class="primary" data-work="new-task">${ui('Ny opgave')}</button></div><div class="taskFilterRow"><div class="taskStatusFilters" role="group" ${I18n.attribute('aria','Status')}>${statusTabs}</div>${ownerPicker}${this.taskFilter!=='open'||this.taskOwnerFilter!=='all'||this.taskQuery?`<button type="button" data-work="reset-task-filters">${ui('Nulstil filtre')}</button>`:''}</div></div><section class="panel taskList"><p class="hint">${ui('Vælg Marker udført eller svar for at afslutte og eventuelt skrive et svar. Planlagte opgaver flyttes til næste dato. Andre opgaver findes under Udførte og kan genåbnes med Genåbn.')}</p>${items.slice(0,200).map(n=>`<article class="taskRow"><div><p>${esc(n.text)}</p>${this.taskOwner(n)}${this.taskSchedule(n)}${this.taskImages(n)}${this.taskHistory(n)}<small>${n.card_id?`${ui('Kort')} ${esc(taskCard(n.card_id)?.number||I18n.text('arkiveret'))}`:ui('Generel')} · ${fmt(n.date)} · ${ui('Opgave')}</small></div><div class="actions">${this.taskDestinationButton(n)}${this.taskButton(n)}${n.territory_helper_diagnostics&&typeof TerritoryHelperUI!=='undefined'?TerritoryHelperUI.reviewButton(n.id):''}${card(n.card_id)?`<button data-action="detail" data-id="${n.card_id}">${ui('Åbn kort')}</button>`:''}<button data-work="edit-note" data-id="${n.id}">${ui('Rediger')}</button><button data-action="delete" data-module="notes" data-id="${n.id}" ${I18n.attribute('aria','Slet opgave')}>${ui('Slet')}</button></div></article>`).join('')||empty(ui('Ingen opgaver i denne visning.'))}<p class="hint">${ui('{count} i alt',{count:items.length})}${items.length>200?` · ${ui('De første 200 vises; afgræns søgningen.')}`:''}. ${ui('Alt gemmes privat på hovedsystemet.')}</p></section>${this.addressTaskPanel()}`;
  },
  taskOwner(n){if(!n.assigned&&!n.assignee_id)return '';const name=(state.task_users||[]).find(u=>u.id===n.assignee_id)?.name;return `<p class="hint taskOwner">${name?ui('Ansvarshavende: {name}',{name}):ui(n.assignee_self?'Du er ansvarshavende':n.assignee_id?'Ansvarshavende: inaktiv eller fjernet bruger':'En ansvarshavende er valgt')}</p>`;},
  taskOwnerField(n){if(n.private_task||!state.profile||!Array.isArray(state.task_users)||!ProfilesUI.has('notes.edit','notes.assign'))return '';const users=state.task_users,missing=n.assignee_id&&!users.some(u=>u.id===n.assignee_id);return `<label for="taskAssignee">${ui('Ansvarshavende (valgfri)')}</label><select id="taskAssignee" name="assignee_id"><option value="" data-ui="Ingen ansvarshavende">${esc(I18n.text('Ingen ansvarshavende'))}</option>${missing?`<option value="${esc(n.assignee_id)}" selected data-ui="Inaktiv eller fjernet bruger">${esc(I18n.text('Inaktiv eller fjernet bruger'))}</option>`:''}${users.map(u=>`<option value="${esc(u.id)}" ${n.assignee_id===u.id?'selected':''}>${esc(u.name)}</option>`).join('')}</select><input type="hidden" name="assignee_before" value="${esc(n.assignee_id||'')}"><p class="hint">${ui('Tildeling giver ingen nye rettigheder. Du skal have ret til opgavetildeling for at ændre den ansvarshavende.')}</p>`;},
@@ -1130,7 +1170,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   }
   return images;
  },
- noteForm(id='',cardId='',followup=null,seed=''){const n=state.notes.find(n=>n.id===id)||{text:followup?I18n.format(followup.text,followup.params):seed,card_id:cardId,task:true,...(followup?{followup_key:followup.key}:{})};openDialog(`<h2>${ui(id?'Rediger opgave':'Ny opgave')}</h2><form data-work-form="note" data-id="${id}"><label>${ui('Tilknytning')}</label><select name="card_id"><option value="" data-ui="Generel · uden distriktskort">${esc(I18n.text('Generel · uden distriktskort'))}</option>${[...state.cards,...(state.archived_cards||[]).filter(c=>c.id===n.card_id)].map(c=>`<option value="${c.id}" ${n.card_id===c.id?'selected':''}>${esc(I18n.text('Kort'))} ${esc(c.number)} · ${esc(c.name)}</option>`).join('')}</select><label>${ui('Tekst')}</label><textarea name="text" maxlength="1000" required>${esc(n.text)}</textarea>${this.taskOwnerField(n)}${!n.id&&!n.followup_key&&state.profile&&ProfilesUI.has('notes.edit','notes.assign')?`<label class="check"><input type="checkbox" name="private_task"> ${ui('Privat opgave · kun dig og den ansvarshavende')}</label>`:''}${n.followup_key?`<input type="hidden" name="followup_key" value="${esc(n.followup_key)}"><p class="hint">${ui('Tilknyttet en opfølgning. Opgaven markeres udført særskilt; kort og genprint ændres ikke.')}</p>`:''}${this.recurrenceField(n)}${this.taskHistory(n,false)}${this.taskImages(n,true)}
+ noteForm(id='',cardId='',followup=null,seed=''){const n=state.notes.find(n=>n.id===id)||{text:followup?I18n.format(followup.text,followup.params):seed,card_id:cardId,task:true,...(followup?{followup_key:followup.key}:{})};openDialog(`<h2>${ui(id?'Rediger opgave':'Ny opgave')}</h2><form data-work-form="note" data-id="${id}"><label>${ui('Tilknytning')}</label><select name="card_id"><option value="" data-ui="Generel · uden distriktskort">${esc(I18n.text('Generel · uden distriktskort'))}</option>${[...state.cards,...(state.archived_cards||[]).filter(c=>c.id===n.card_id)].map(c=>`<option value="${c.id}" ${n.card_id===c.id?'selected':''}>${esc(I18n.text('Kort'))} ${esc(c.number)} · ${esc(c.name)}</option>`).join('')}</select><label>${ui('Tekst')}</label><textarea name="text" maxlength="1000" required>${esc(n.text)}</textarea>${this.taskDestinationField(n)}${this.taskOwnerField(n)}${!n.id&&!n.followup_key&&state.profile&&ProfilesUI.has('notes.edit','notes.assign')?`<label class="check"><input type="checkbox" name="private_task"> ${ui('Privat opgave · kun dig og den ansvarshavende')}</label>`:''}${n.followup_key?`<input type="hidden" name="followup_key" value="${esc(n.followup_key)}"><p class="hint">${ui('Tilknyttet en opfølgning. Opgaven markeres udført særskilt; kort og genprint ændres ikke.')}</p>`:''}${this.recurrenceField(n)}${this.taskHistory(n,false)}${this.taskImages(n,true)}
  <label for="taskImages">${ui('Vedhæft billeder')}</label>
  <input id="taskImages" name="taskImages" type="file" accept="image/png,image/jpeg,.png,.jpg,.jpeg" multiple>
  <p class="hint">${ui('Op til 5 billeder pr. opgave. Vælg PNG eller JPEG. Billederne gemmes sammen med opgaven.')}</p>
@@ -1300,7 +1340,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   const activeExtra=tabs.find(([key])=>key!=='all'&&key===this.followupFilter);
   return `<div class="followupFilterLayout"><div class="tabs followupTabs">${tabButton(tabs[0])}<button type="button" id="followupMoreButton" data-work="toggle-followup-filters" aria-expanded="${this.followupFiltersExpanded}" aria-controls="followupExtraFilters"><span>${ui('… Mere')}${activeExtra?' · '+ui(activeExtra[1]):''}</span><span aria-hidden="true" class="followupMoreChevron">⌄</span></button><div id="followupExtraFilters" class="followupExtraFilters${this.followupFiltersExpanded?' is-open':''}">${tabs.slice(1).map(tabButton).join('')}</div></div></div><div class="toolbar"><input data-work-input="followups" value="${esc(this.followupQuery||'')}" ${I18n.attribute('placeholder','Søg kort, adresse eller opfølgning')} ${I18n.attribute('aria','Søg opfølgninger')}>${this.followupFilter!=='all'||this.followupQuery?`<button type="button" data-work="reset-followup-filters">${ui('Nulstil filtre')}</button>`:''}</div><section class="panel"><p class="hint">${ui('Hvert punkt tæller for sig. Forside og bagside vises hver for sig; bekræft først print af en side, når den er kontrolleret og printet.')}</p>${['all','checks'].includes(this.followupFilter)&&items.some(r=>r.canIgnore)&&(typeof ProfilesUI==='undefined'||ProfilesUI.canAction('followup.ignore'))?`<div class="actions"><button data-work="followup-ignore-all" ${this.followupBusy?'disabled':''}>${ui('Se bort fra alle overlappende adresser')}</button><span class="hint">${ui('Kun kortoverlap ignoreres; dobbeltregistrerede adresser skal stadig kontrolleres.')}</span></div>`:''}${this.followupFilter==='reprint'?`<div class="actions"><button data-action="print-revisions" data-side="front" ${!items.some(r=>r.side==='front')?'disabled':''}>${ui('Print ændrede forsider')}</button><button data-action="print-revisions" data-side="back" ${!items.some(r=>r.side==='back')?'disabled':''}>${ui('Print ændrede bagsider')}</button></div>`:''}${this.followupFilter==='addresses'?'<div class="actions"><button data-work="reject-outside-preview" '+(!GeoUI.data.main_boundary||!items.some(r=>r.category==='addresses')||(typeof ProfilesUI!=='undefined'&&!ProfilesUI.canAction('address.change.outside.preview'))?'disabled':'')+'>'+ui('Afvis alle adresser uden for distriktsgrænsen')+'</button></div>'+(!GeoUI.data.main_boundary?'<p class="hint">'+ui('Gem den samlede distriktsgrænse før du afviser adresseændringer.')+'</p>':''):''}<p data-followup-count>${ui('Til opfølgning: {count}',{count:visible.length})}</p>${visible.slice(0,this.followupLimit).map(r=>this.followupRow(r)).join('')||empty(ui('Ingen punkter i denne visning.'))}${visible.length>this.followupLimit?`<button data-work="more-followups">${ui('Vis flere')}</button>`:''}</section>${!state.profile||typeof ProfilesUI==='undefined'||ProfilesUI.has('geo.view')?`<p class="hint">${ui('Kortkontrol ændrer ikke dine kort. Adresseændringer kræver særskilt godkendelse og skal derefter indarbejdes på relevante kort.')}</p><button data-work="missing">${ui('Vis adresser uden kort')}</button>`:''}`;
  },
- async openFollowups(filter='all'){
+ async openFollowups(filter='all',key=''){
   const allowed=()=>typeof ProfilesUI==='undefined'||ProfilesUI.pageAllowed('Opfølgninger');
   const geoAllowed=()=>!state.profile||typeof ProfilesUI==='undefined'||ProfilesUI.has('geo.view');
   if(!allowed()||!SettingsViewDrafts.canLeave())return;
@@ -1328,7 +1368,21 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
    if(!stillMounted||!geoAllowed())return;
   }
   if(!current())return;
-  this.remember();this.followupFilter=filter;this.followupQuery='';this.followupLimit=100;GeoUI.dirty=false;page='Opfølgninger';this.menu(false);render();
+  this.remember();this.followupFilter=filter;this.followupQuery='';this.followupLimit=100;GeoUI.dirty=false;page='Opfølgninger';this.menu(false);
+  if(key){
+   const index=this.followupItems().filter(item=>item.category===filter).findIndex(item=>item.key===key);
+   if(index>=0)this.followupLimit=Math.max(100,index+1);
+  }
+  render();
+  if(key){
+   const row=[...(el('app')?.querySelectorAll('[data-followup]')||[])].find(el=>el.dataset.followup===key);
+   if(!row){toast('Den tilknyttede opfølgning er ikke længere åben.');return;}
+   window.requestAnimationFrame(()=>{
+    if(!row.isConnected)return;
+    row.querySelector('button:not(:disabled)')?.focus({preventScroll:true});
+    row.scrollIntoView({block:'center'});
+   });
+  }
  },
  followupsSummary(){const loaded=(typeof GeoUI!=='undefined'&&GeoUI.loaded)||!!state?.ib_reviews?.length||!!(state?.profile&&typeof ProfilesUI!=='undefined'&&!ProfilesUI.has('geo.view')),items=loaded?this.followupItems():[];return `<section class="panel dashboardAttention"><span class="eyebrow">${ui('NÆSTE SKRIDT')}</span><h3>${ui('Opfølgninger')}</h3><p class="hint">${ui('Kortkontrol, genprint og adresseændringer samlet ét sted. For gamle udleveringer findes under Forkyndere.')}</p>${loaded?`<p><b>${ui('Til opfølgning: {count}',{count:items.length})}</b></p>${items.slice(0,3).map(r=>`<button class="attentionCard" data-work="followups" data-value="${r.category}"><span>${r.card?`${ui('Kort')} ${esc(r.card.number)}`:esc(r.change.after.label||'')}<small>${ui(r.text,r.params)}</small></span><span aria-hidden="true">→</span></button>`).join('')}`:''}<button class="attentionLink" data-work="followups">${ui('Åbn opfølgninger →')}</button></section>`;},
  settingsTabs(){
@@ -1481,6 +1535,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   case 'reload-app':if(PendingSaves.count||PendingSaves.protectedDraft()){toast('Kladden er bevaret. Vent på igangværende gemninger, og afslut redigeringen, eller notér kladden et sikkert, privat sted, før du lukker den. Opdater data før et nyt gemmeforsøg. Genindlæs ikke browseren med åbne kladder.');break;}window.location.reload();break;
    case 'refresh':{const waitPage=page,waitGeneration=openDialog.generation,waitStamp=GeoUI.draftStamp?.(false),formStamp=PendingSaves.pageStamp(),sequence=PendingSaves.sequence;await saveQueue;if(page!==waitPage||openDialog.generation!==waitGeneration||GeoUI.draftStamp?.(false)!==waitStamp||PendingSaves.pageStamp()!==formStamp||PendingSaves.count||PendingSaves.sequence!==sequence)break;if(PendingSaves.protectedDraft()){toast('Kladden er bevaret. Vent på igangværende gemninger, og afslut redigeringen, eller notér kladden et sikkert, privat sted, før du lukker den. Opdater data før et nyt gemmeforsøg. Genindlæs ikke browseren med åbne kladder.');break;}const review=SaveStatus.kind==='error'||SaveStatus.kind==='review'||WriteGuard.uncertain||WriteGuard.needsReview,origin=page,generation=openDialog.generation,stamp=GeoUI.draftStamp?.();const current=()=>page===origin&&openDialog.generation===generation&&!PendingSaves.protectedDraft()&&GeoUI.draftStamp?.()===stamp&&!PendingSaves.count&&PendingSaves.sequence===sequence&&PendingSaves.pageStamp()===formStamp;if(GeoUI.loaded)await GeoUI.load();const updated=await refresh({guard:current,preserveDrafts:true});if(updated===false){toast('En nyere redigering er åbnet. Opdater igen, når du er færdig.');break;}WriteGuard.reviewed();if(typeof IssueQueue!=='undefined')IssueQueue.reconcile();this.connectionIssue=false;this.connectionState='connected';this.paintConnection();if(review)SaveStatus.set('review','Data opdateret · kontrollér tidligere ændring');else saved();toast('Data opdateret fra hovedsystemet');break;}
   case 'connections':if(!SettingsViewDrafts.canLeave())break;if(page==='Kortopsætning'&&!GeoUI.canLeave())break;await closeRequested();if(el('dialog').open)break;this.remember();GeoUI.dirty=false;page='Indstillinger';Navigation.settingsSection='connections';render();break;
+  case 'task-destination':await this.openTaskDestination(d.id);break;
   case 'backup-settings':
    if(!this.settingsTabs().some(([key])=>key==='data')||!SettingsViewDrafts.canLeave())break;
    await closeRequested();
@@ -1489,7 +1544,10 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
    page='Indstillinger';
    Navigation.settingsSection='data';
    render();
-   el('settings-data')?.scrollIntoView?.({block:'start'});
+   const heading=el('settings-data');
+   heading?.setAttribute?.('tabindex','-1');
+   heading?.focus?.({preventScroll:true});
+   heading?.scrollIntoView?.({block:'start'});
    break;
   case 'settings-tab':{
    const target=d.value==='advanced'?'import':d.value;
@@ -1587,7 +1645,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
    const imageChanges=Workspace.taskImageChanges(form);
    const images=imageChanges instanceof Promise?await imageChanges:imageChanges;
    if(openDialog.generation!==generation||form.isConnected===false)break;
-   await mutate('note.save',{id:form.dataset.id||undefined,card_id:data.card_id||null,text:data.text,task:true,...(data.private_task==='on'?{private_task:true}:{}),...(data.assignee_id===undefined||data.assignee_id===data.assignee_before?{}:{assignee_id:data.assignee_id||null,assignee_before:data.assignee_before||null}),...(data.followup_key===undefined?{}:{followup_key:data.followup_key}),...(data.repeat_frequency===undefined?{}:{recurrence:data.repeat_frequency?{frequency:data.repeat_frequency,...(data.repeat_frequency==='weekly'?{weekday:Number(data.repeat_weekday)}:data.repeat_frequency==='monthly'?{day:Number(data.repeat_day)}:data.repeat_frequency==='dates'?{dates:data.repeat_dates.split(/\s+/).filter(Boolean)}:{})}:null}),...images});break;
+   await mutate('note.save',{id:form.dataset.id||undefined,card_id:data.card_id||null,text:data.text,task:true,...(data.private_task==='on'?{private_task:true}:{}),...(data.assignee_id===undefined||data.assignee_id===data.assignee_before?{}:{assignee_id:data.assignee_id||null,assignee_before:data.assignee_before||null}),...(data.followup_key===undefined?{}:{followup_key:data.followup_key}),...(data.task_target===undefined?{}:{task_target:data.task_target}),...(data.repeat_frequency===undefined?{}:{recurrence:data.repeat_frequency?{frequency:data.repeat_frequency,...(data.repeat_frequency==='weekly'?{weekday:Number(data.repeat_weekday)}:data.repeat_frequency==='monthly'?{day:Number(data.repeat_day)}:data.repeat_frequency==='dates'?{dates:data.repeat_dates.split(/\s+/).filter(Boolean)}:{})}:null}),...images});break;
   }
   case 'save-view':await mutate('filter.save',{name:data.name,view:{page,query,area,status,addressTab,addressPostcode,...(page==='Kortoversigt'?{filters:OverviewMap.filters}:{})}});break;
   case 'redistribute':{if(!['latest','interim','finalize'].includes(data.policy))throw Error('Vælg et forløb');const payload={mode:data.policy==='latest'?'transfer':data.policy,ids:fd.getAll('ids'),address_ids:fd.getAll('address_ids'),number:data.policy==='interim'?data.interim_number:data.target_number,name:data.policy==='interim'?data.interim_name:''};await this.previewRestructure(form,payload);break;}

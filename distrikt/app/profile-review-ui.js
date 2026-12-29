@@ -2,7 +2,7 @@
 // Format the server-authorized evidence as ordinary fields. Never emit JSON,
 // fetch an external image, or interpret a stored value as HTML.
 const ProfileReview={
- labels:{road:'Vejnavn',number:'Husnummer',numbers:'Numre / interval',count:'Besøg',type:'Adressetype',name:'Navn',group:'Tjenestegruppe',group_role:'Gruppefunktion',pioneer:'Pioner',date:'Dato',postcode:'Postnummer',floor:'Etage',door:'Dør',frequency:'Gentagelse',weekday:'Ugedag',resolved:'Udført',text:'Tekst',card_id:'Kort',area_id:'Område',address_id:'Adresse-id',id:'Id',lng:'Længdegrad',lat:'Breddegrad'},
+ labels:{road:'Vejnavn',number:'Husnummer',numbers:'Numre / interval',count:'Besøg',type:'Adressetype',name:'Navn',group:'Tjenestegruppe',group_role:'Gruppefunktion',pioneer:'Pioner',date:'Dato',postcode:'Postnummer',floor:'Etage',door:'Dør',frequency:'Gentagelse',weekday:'Ugedag',resolved:'Udført',task_target:'Genvej fra opgaven',text:'Tekst',card_id:'Kort',area_id:'Område',address_id:'Adresse-id',id:'Id',lng:'Længdegrad',lat:'Breddegrad'},
  label(field){return this.labels[field]||String(field).replaceAll('_',' ');},
  shown(envelope,field){return !envelope?.present||envelope.value===null?`<p>${ui('Ikke udfyldt')}</p>`:this.value(envelope.value,field);},
  value(value,field='',depth=0){
@@ -25,6 +25,7 @@ const ProfileReview={
   if(field==='roles')label=ProfilesUI.admin?.roles?.find(r=>r.id===value)?.name||value;
   if(field==='area_id')label=state.areas.find(a=>a.id===value)?.name||value;
   if(field==='card_id')label=card(value)?.number||value;
+  if(field==='task_target')return `<span>${ui(({backup:'Åbn indstillinger for sikkerhedskopi','address-check':'Indstil automatisk adressekontrol'})[value]||'Ingen genvej')}</span>`;
   if(field==='frequency')label=({daily:'Dagligt',weekly:'Ugentligt',monthly:'Månedligt'})[value]||value;
   if(['date','assigned','returned','last_completed'].includes(field)&&/^\d{4}-\d{2}-\d{2}$/.test(value))label=fmt(value);
   return `<span class="profileReviewText">${['group_role','permissions','frequency','type','kind'].includes(field)?ui(String(label)):esc(String(label))}</span>`;

@@ -10,6 +10,6 @@ Use temporary test directories and fictional cards, addresses and accounts. Pres
 - JavaScript: run `distrikt/tests/test_*.cjs` with `TZ=Europe/Copenhagen`.
 - Interface: check the affected workflow on narrow and wide screens. See the browser checks in [GitHub Actions](https://github.com/Bib007/LTM-Local-Territory-Manager/actions/workflows/check.yml).
 - Packages: `python scripts/test_build_release.py` and `python scripts/check_release_smoke.py`.
-- Versions: update the [Danish changelog](CHANGELOG.md) and [English changelog](CHANGELOG.en.md), copy both into `distrikt/` and run `python scripts/check_changelog.py`.
+- Versions: update the [Danish changelog](CHANGELOG.md) and [English changelog](CHANGELOG.en.md), then run `python scripts/check_changelog.py --sync-home-assistant`.
 
 See [Beta](BETA.md) and [release tracks](RELEASE-TRACKS.md) for publishing.

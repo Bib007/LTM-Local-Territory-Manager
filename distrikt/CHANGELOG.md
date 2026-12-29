@@ -1,848 +1,852 @@
-# Ændringslog
+# Changelog (English and original historical notes)
+
+[Dansk / Danish changelog](CHANGELOG.da.md)
 
 ## 1.16.1-beta.1 · 2026-12-27
 
-- **Home Assistant:** Forbered et selvstændigt 1.x-betaspor med egen app, egne data og eget login ved siden af 2.0-betaen.
-- **Sikkerhed:** Opdatér den indbyggede PDF-læser.
+- **Home Assistant:** Prepare an independent 1.x beta channel with its own app, data and sign-in alongside the 2.0 beta.
+- **Security:** Update the bundled PDF reader.
 
 ## 1.16.0 · 2026-12-18
 
-- **Daglig brug:** Find en bestemt forkynders kort, sortér efter kortnummer eller ældste udlevering, og udlevér flere kort til samme forkynder. Kort ude åbner den filtrerede distriktsliste. Hurtige handlinger, opfølgninger, lånekø og kortfiltre er lettere at bruge på små skærme.
-- **Kort og navigation:** Aktive filtre er tydelige; søgning og placering i oversigten bevares. Se og justér opdelingsforslag med forhåndsvisning, og flyt skillelinjer uden at ødelægge gyldige grænser. Midlertidige Overture-fejl forsøges igen inden for en fast grænse.
-- **Sket siden sidst og ændringshistorik:** Åbn listen i et popupvindue med detaljer pr. hændelse og en læsestatus pr. konto. Historikken har direkte links til det, rollen må se. Fortryd handling findes under Indstillinger.
-- **Brugsstatistik og login:** Vis antal online brugere uden at tælle flere faner, og se de seneste 200 registrerede login, udlogninger, afgange og tilbagevendinger. Et kendt browsernavn kan vises på loginsiden; en frisk anonym browser viser kun LTM. Den syv dage lange huskede loginmulighed er fjernet.
-- **Forside og rapporter:** Stil selv grænser for ældste ledige kort og gennemsnitlig udlånstid. Lad månedsgrafen følge tjenesteår eller kalenderår. KTM-markeringer skelner planlagt fra gennemført; rapporten har en ny printforside med LTM-logo.
-- **Indstillinger og rettigheder:** Mere overskuelig adgang til forbindelser, eksport og backup; bedre afgrænsning af blandt andet opgaver, import, IB, print og områder. Gendannelse af historiske udlån og advarsler om ugemte ændringer beskytter eksisterende data.
+- **Daily use:** Find a specific publisher’s territories, sort by territory number or oldest assignment, and assign multiple territories to one publisher. Assigned territories opens the filtered list. Quick actions, follow-ups, the loan queue and filters are easier to use on small screens.
+- **Territories and navigation:** Active filters are visible, and search and list position are preserved. Preview and adjust suggested splits and move shared dividers without changing valid boundaries. Temporary Overture source failures are retried within a fixed budget.
+- **Since your last visit and change history:** Open the recap as a dialog with expandable event details and per-account read status. Change history links only to records the role can access. Undo is in Settings.
+- **Usage statistics and sign-in:** Count online users without double-counting tabs and view the latest 200 recorded sign-ins, sign-outs, departures and returns. Sign-in can display the congregation name in a previously authorized browser; a fresh anonymous browser shows only LTM. The seven-day remembered sign-in option is removed.
+- **Home and reports:** Set advisory limits for the oldest available territory and average time on loan. Use the service year or calendar year for the monthly chart. CO visits distinguish planned and completed visits; the printed report has a branded cover.
+- **Settings and access:** Find connections, exports and backups more easily, with more granular permissions for tasks, imports, do-not-call records, printing and areas. Restoring old loans and warnings for unsaved changes preserve existing work.
 
 ## 1.16.0-beta.10 · 2026-12-17
 
-- **Login og indlæsning:** LTM-logoet er lidt større på brede skærme. Mobilvisning og privat håndtering af menighedsnavnet er uændret.
-- **Nyheder:** Popupoverskriften er nu »Nyt i version 1.16« uden gentaget versionsmærke.
+- **Sign-in and loading:** The LTM logo is slightly larger on wide screens. Mobile layout and congregation-name privacy are unchanged.
+- **Highlights:** The pop-up now says “New in version 1.16” without a duplicate version badge.
 
 ## 1.16.0-beta.9 · 2026-12-17
 
-- **Aktivitet:** En tilbagevenden efter »Forlod LTM« vises og meddeles uden at blive forvekslet med et nyt login. »Forlod LTM« har også 10 sekunders nedtælling. Brugsstatistik viser de seneste 200 hændelser med mere luft i listen.
-- **Daglig brug:** »Kort ude« åbner de udleverede distriktskort. I forkynderopslaget kan du sortere efter ældste udlevering eller kortnummer.
-- **Forsiden:** Månedsgrafen kan følge tjenesteåret eller kalenderåret. De to grænsekort har tydeligere titler.
-- **1.16-nyheder:** Se eksempler på forkynderopslaget og de to forsidegrænser øverst i popupvinduet.
-- **Navigation og opstart:** Tydeligere tandhjul og et centreret ikon i den foldede menu. Logo og menighedsnavn har bedre plads, hvor skærmen er bred nok.
+- **Activity:** Reopening after leaving LTM is recorded and announced without being confused with a new sign-in. Leaving LTM notices also show a ten-second countdown. Usage statistics show the latest 200 events with more space between entries.
+- **Daily use:** Assigned territories opens the territory list filtered to assigned cards. The publisher lookup can sort by oldest assignment or territory number.
+- **Home:** The monthly completion chart can use the service year or calendar year. Both limit cards have clearer headings.
+- **1.16 highlights:** See examples of publisher lookup and the two dashboard limits at the top of the pop-up.
+- **Navigation and startup:** A clearer Settings cog and a centered collapsed sidebar toggle. The logo and congregation name have more room on wide screens.
 
 ## 1.16.0-beta.8 · 2026-12-17
 
-- **Brugsstatistik:** Åbn historikken fra en knap i Indstillinger. Listen skelner mellem login, udlogning og »Forlod LTM«, også når man logger ind igen kort efter. Login- og udlogningsbeskeder viser en nedtælling, og forbindelsesstatus viser antallet af online brugere.
-- **Sket siden sidst:** Hver hændelse har en kort beskrivelse, med flere detaljer når man åbner den.
-- **Login, indlæsning og navigation:** Mere plads til logo og menighedsnavn. Sidemenuknappen er rykket op ved navnet. Menighedsnavnet vises fortsat kun, når det allerede er kendt eller den aktuelle indlæsning er godkendt.
-- **Forside og rapport:** Grænsekortene matcher Årets fremdrift bedre, og rapportens printforside har LTM-logo og slogan.
+- **Usage statistics:** Open activity history from Settings. The list distinguishes signing in, signing out and leaving LTM, even if you sign in again shortly afterwards. Sign-in and sign-out notices show a countdown, and connection status shows the number of online users.
+- **Since your last visit:** Each event has a short summary, with more details on opening it.
+- **Sign-in, loading and navigation:** More room for the logo and congregation name. The sidebar toggle now sits beside the name. The congregation name is still shown only when already known or when the current load is authenticated.
+- **Home and reports:** Limit cards now better match the service-year progress card, and the printed report cover includes the LTM logo and tagline.
 
 ## 1.16.0-beta.7 · 2026-12-17
 
-- **Online og aktivitet:** LTM følger hver fane. Et modtaget lukkesignal har en kort frist til genindlæsning. Ellers registreres fravær efter cirka 15 sekunder uden kontakt. »Forlod LTM« er ikke det samme som »Loggede af«. Én tilbageværende fane holder brugeren online eller i baggrunden.
-- **Sket siden sidst:** Genåbning kan vise ændringer også uden nyt login. Oversigten bevarer ulæste hændelser og fjerner knappen fra nyheden om forkynderopslag.
-- **Login og indlæsning:** Den godkendte indlæsningsside viser menighedens navn før resten af data. En kendt browser husker navnet på loginsiden; en ny, anonym browser viser kun LTM. Logo og navn står side om side.
-- **Ændringshistorik og fortryd:** Ikoner og blå aktør er tilbage, og detaljer og links findes bag pilen. Fortryd handling er flyttet til Indstillinger med de eksisterende adgangskrav.
-- **Kort og samlet udlevering:** Synlige filtre, samlet valg i filterrækken, tæller ved Opdelingsforslag og mere fleksible skillelinjer. Valgte udleveringskort holder sig fri af forslag, så Fjern kan bruges. Sidepanelknappen er et kompakt ikon.
-- **Forsiden:** Udlåns- og gennemgangsgrænser viser dage til eller over grænsen. Flere statistikker og Popularitet er flyttet ned under Opfølgninger.
+- **Online and activity:** LTM tracks each tab. A received close signal leaves a short grace period for a reload. Otherwise, a tab is considered gone after about 15 seconds without contact. Leaving LTM is not signing out. One remaining tab keeps the account online or in the background.
+- **Since your last visit:** Returning can show changes even without a new sign-in. Unread activity is preserved, and publisher lookup news has no action button.
+- **Sign-in and loading:** The authenticated loading screen shows the congregation name before bulk data loads. A known browser remembers it on the sign-in screen; a new anonymous browser shows only LTM. The logo and name sit side by side.
+- **Change history and undo:** Icons and the blue actor label are back, with details and links under the disclosure arrow. Undo is now in Settings with existing permission checks.
+- **Territories and batch assignments:** Visible filters, selection in the filter row, a split suggestion count, and more flexible dividers. Selected cards stay clear of suggestions, so Remove remains usable. The sidebar toggle is a compact icon.
+- **Home:** Loan and completion limits show days remaining or overdue. More statistics and Popularity sit below Follow-ups.
 
 ## 1.16.0-beta.6 · 2026-12-17
 
-- **Login og Sket siden sidst:** Oversigten åbner kun som popup. Se ændringer siden sidste bekræftede session med præcise tidspunkter. Udgivelsesnyheder vises højst én gang pr. konto og version; en læst nyhed vender ikke tilbage.
-- **Historik og aktivitet:** Ændringshistorikken har korte rækker med åbnebare detaljer og præcise links. Brugsstatistik viser, hvor mange unikke brugere der er logget ind, og de seneste registrerede login og udlogninger. Notifikationer er nemmere at læse.
-- **Rapporter og mål:** KTM-rapporten starter med de seneste 12 måneder. Besøg placeres efter dato. Forsiden viser de to mål med større overskrifter og færre detaljer; opgaver om målene oprettes i redigeringen.
-- **Daglig brug:** Mere luft og retning i knapperne. Se aktive og for gamle kort hver for sig, åbn lånekøen ved siden af Print liste, og rul i den uden at flytte siden bagved. Oftest valgte forkyndere er nemmere at få øje på.
-- **Kortopdeling:** Se en opdeling i 3–20 kort inden navngivning. Håndtag forbliver læsbare ved zoom, og en ydre skillelinje kan tilsluttes en fælles skillelinje i en gyldig opdeling.
-- **Login og indlæsning:** Vis LTM-logo og den sidst autoriserede menighed på den samme browser og installation. Skift sprog fra globussen ved login. Login kan ikke længere gemmes i syv dage.
-- **Samlet udlevering:** Vælg flere kort til samme forkynder i et overskueligt panel. Med mappefunktionen slået til foreslås kun andre egnede kort i mappen.
+- **Sign-in and Since your last sign-in:** The recap now opens only as a dialog. Changes refer to the last verified session with precise timestamps. Release news appears at most once per account and version; read news never returns.
+- **History and activity:** Change history uses compact rows with expandable details and specific links. Usage statistics show the distinct signed-in count and recent recorded sign-ins and sign-outs. Notifications are easier to read.
+- **Reports and targets:** The CO report starts with the last 12 months. Visits are placed according to their date. The two home-page targets have larger headings and less clutter; create follow-up tasks while editing the targets.
+- **Daily use:** More space and alignment for controls. See active and overdue territory counts separately, open the loan queue beside Print list, and scroll it without moving the page behind it. Frequently selected publishers are easier to spot.
+- **Splitting territories:** Preview a split into 3–20 territories before naming them. Handles stay readable while zooming, and an outer dividing line can join a shared divider in a valid split.
+- **Sign-in and loading:** Show the LTM logo and the last authorized congregation on the same browser and installation. Change language from the globe on the sign-in screen. The seven-day sign-in option has been removed.
+- **Batch assignments:** Choose multiple territories for one publisher in a clearer panel. With the folder enabled, suggestions only include other eligible territories in the folder.
 
 ## 1.16.0-beta.5 · 2026-12-17
 
-- **Forløb efter login:** Vis kun relevant aktivitet eller nye funktioner. Opsummeringen har separate tællere, detaljer åbner ved valg, og ældre huskede login får vejledning, hvis deres interval ikke blev gemt.
-- **Historik:** Se resultat på nye registreringer, hvor det er kendt. Afsluttede udlån viser, om de er gennemgået, og kan rettes med de eksisterende rettigheder og gendannelsesmuligheder.
-- **KTM og rapporter:** Registrér et kommende besøg som planlagt uden at tælle det som gennemført. Se flere tidligere besøg i rapporter og på forsiden.
-- **Mål på forsiden:** Vælg separate vejledende mål for ældste ledige kort og gennemsnitlig udlånstid, og opret opgaver om at følge op. Målene ændrer ikke udlånsreglerne.
-- **Daglig brug:** Bedre plads til knapper på mobil, synlig indlæsning af opfølgninger og lokale data, og en liste over op til 25 kort tættere på fristen. Afgrænsningshåndtag kan flyttes rundt om hjørnerne.
-- **Aktivitet:** Nyligt aktive findes under Brugsstatistik. Korte beskeder skelner mellem login, udlogning og inaktivitet uden gentagelser ved almindelige statusopdateringer.
-- **Overture:** Brug den konfigurerede HTTPS-proxy til kortdata. Midlertidige kildefejl forsøges igen inden for en fast grænse og vises tydeligere, hvis de fortsætter.
+- **After signing in:** Show only relevant activity or product news. The recap has separate counters, details open on request, and older remembered sessions get guidance if their login interval was not saved.
+- **History:** Show the recorded result for new entries when known. Returned assignments show whether the territory was completed and can be corrected with existing permissions and recovery options.
+- **CO visits and reports:** Record a future visit as scheduled without counting it as completed. See more past visits in reports and on the home page.
+- **Dashboard targets:** Set separate guidance targets for the oldest available territory and average time on loan, and create tasks to review them. Targets do not change lending rules.
+- **Daily use:** More room for buttons on phones, visible loading for follow-ups and local data, and a list of up to 25 territories nearing the threshold. Split handles can move around corners.
+- **Activity:** View recently active accounts under Usage statistics. Dismissible notices distinguish sign-in, sign-out and inactivity without repeating routine status updates.
+- **Overture:** Use the configured HTTPS proxy for map data. Temporary source failures are retried within a fixed budget and reported more clearly if they persist.
 
 ## 1.16.0-beta.4 · 2026-12-17
 
-- **Indstillinger:** Find forbindelser, eksport og backup lettere. Oprydningen ændrer ikke dine gemte indstillinger.
-- **Daglig brug:** De vigtigste kort- og opfølgningshandlinger er tydeligere. Filtre, tastaturfokus og trykflader fungerer bedre på små skærme.
-- **Kort og navigation:** Søgning, filtre, valgt kort og listeposition bevares, når du går tilbage fra kortvisningen.
-- **Sket siden sidst:** Relevante ændringer åbner i en oversigt, der kan markeres som læst. Læsestatus gemmes pr. konto, og nyheden om forkyndersøgningen har et eksempelbillede med fiktive data.
-- **Historik og kladder:** Forkynderhistorik sorteres efter indleveringsdato. Gendannelse af gamle udlån bevarer kortets korrekte status, og appen advarer før ugemt forsidetekst og opgavesvar kasseres.
+- **Settings:** Connections, exports and backups are easier to find. Saved settings are unchanged.
+- **Daily use:** Card and follow-up actions are clearer. Filters, keyboard focus and touch targets work better on small screens.
+- **Maps and navigation:** Search, filters, the selected card and the list position are preserved when returning from the map.
+- **Since your last login:** Relevant changes open in a recap you can mark as read. Read status is saved per account, and the publisher lookup news includes a screenshot with fictional data.
+- **History and drafts:** Publisher history is sorted by return date. Restoring old loans preserves the card’s correct status, and the app warns before discarding unsaved front text and task replies.
 
 ## 1.16.0-beta.3 · 2026-12-16
 
-- **Ændringshistorik:** Se læsbare hændelser med tidspunkt, relevante detaljer og links til de poster, du har adgang til.
-- **Sket siden sidst:** Oversigten viser ændringer siden dit forrige login. Den bliver stående på forsiden og følger dine rettigheder.
-- **Forkynderopslag:** Knappen hedder nu Se specifik forkynders kort. Nyheden vises på forsiden for brugere med adgang.
+- **Change history:** Read events with timestamps, relevant details and links to records you have permission to view.
+- **Since your last login:** The home page shows changes since your previous login, with details limited to your permissions.
+- **Publisher lookup:** The button is now called View a specific publisher’s cards. The home page shows the news to users with access.
 
 ## 1.16.0-beta.2 · 2026-12-11
 
-- **Daglig brug:** Knappen Se forkynderens kort er flyttet hen ved siden af Udlever og Aflever og matcher deres design. Hvert kort vises i sin egen boks med udleveringsdato og tid siden udlevering.
+- **Daily use:** The publisher card lookup now sits alongside Issue and Return and matches their styling. Each card has its own panel showing the issue date and time since issue.
 
 ## 1.16.0-beta.1 · 2026-12-11
 
-- **Daglig brug:** Find en forkynder med autofuldførelse. Se udleverede kort med navn og vejnavne, eller vis dem på vejkortet med forkynderfilteret slået til.
-- **Sket siden sidst:** Oversigten kan nulstilles pr. bruger og virker også for administratorer. Den viser nye opgaver, afventende IB- og adresseopfølgninger og udlån, der er blevet for gamle.
-- **Brugere og roller:** Find rettigheder med søgning og undergrupper. Styr blandt andet opgavetildeling, telefonnumre, import, IB, print og områder hver for sig.
+- **Daily use:** Find a publisher with autocomplete. Review their assigned cards by name and street, or open the map filtered to the publisher.
+- **Since your last login:** Reset the recap per user, including administrators. It now includes new tasks, pending DNC and address follow-ups, and newly overdue assignments.
+- **Users and roles:** Search grouped permissions and control task assignment, phone access, imports, DNC, printing, and areas separately.
 
 ## 1.15.3-beta.2 · 2026-12-05
 
-- **Sket siden sidst:** Separate tællebokse og et kort for hver hændelse.
-- **Udlevering:** Udelad enkelte forkyndere fra de oftest valgte, og vælg, hvor mange forslag der vises (0–15).
+- **Since your last login:** Separate count tiles and a card for each event.
+- **Issuing cards:** Exclude individual publishers from quick suggestions and choose how many to show (0–15).
 
 ## 1.15.3-beta.1 · 2026-12-05
 
-- **Sket siden sidst:** Se antal udleverede og indleverede kort siden din forrige login. Åbn detaljer med kort og tidspunkt samt de navne, din profil har adgang til.
-- **Private opgaver:** Vælg privat ved oprettelse. Opgaven vises kun til opretteren og den ansvarshavende.
-- **Indstillinger:** Redigér beskedskabeloner samlet under Indstillinger. IB-matchgrænsen er flyttet til IB-fanen under Kort og adresser.
-- **Google Drive:** Nye kort-PDF’er indeholder digitalt kort og printforside. Opdatér en tidligere upload for at erstatte PDF’en på samme link.
+- **Since your last login:** See counts of issued and returned cards, with card numbers, timestamps and the names your profile can access.
+- **Private tasks:** Mark a task private when creating it. Only its creator and assignee can see it.
+- **Settings:** Edit message templates together in Settings. The IB match threshold is now on the IB tab under Cards and addresses.
+- **Google Drive:** New card PDFs contain the digital map and printable front. Update a previous upload to replace the PDF at the same link.
 
 ## 1.15.2 · 2026-12-05
 
-- **For gamle distrikter:** Søg på forkynder, kortnummer, kortnavn, område og vej. Se kortoplysninger direkte i oversigten og på print, sortér efter dato eller forkynder, og få hver forkynder i sin egen printboks.
-- **Påmindelser:** Redigér navngivne beskedskabeloner med automatiske felter, generér beskeder for ét eller alle for gamle kort, kopiér til SMS eller åbn WhatsApp. Tilføj telefonnummer i beskeddialogen uden at miste kladden. Registrér manuelt sendte påmindelser pr. gennemgangscyklus i den nye tællerboks.
-- **Distriktsbord og opgaver:** Valgfri vagtplan med foreslåede mødedatoer, afløseropslag og overtagelse fra forsiden. Gentag planlagte opgaver ugentligt, månedligt eller på faste datoer, og sortér efter næste frist.
-- **Kort og statistik:** Se kortpopularitet for hele historikken, få et diskret tip om vandret telefonvisning, og gennemgå Google Drive-kort med individuelle valg af husnumre og streger før samlet udgivelse.
-- **Sikkerhed og backup:** Privat, atomisk sikkerhedskopi før import/nulstilling; gendannelse validerer datoer, aktive udlån, referencer og dubletter, stopper ved mulig offentlig Drive-deling og ruller forbindelsesændringer tilbage ved fejl.
-- **Historik, rapporter og adresser:** Bedre søgning og sidevalg i historik, fælles datokontrol, korrekt S-13-håndtering af gennemgange og åbne udlån, bevaret kortudsnit efter print, godkendelse af DAR-ændringer og beskyttelse af manuelle adresser og besøgstal.
-- **Arbejdsgang og overdragelse:** Advarsler om ugemte ændringer, bevarede filtre, tydeligt importresultat og illustreret guide til manuel overdragelse med PDF, CSV og KML.
-- **Installation:** Windows-appens udgivelsesspor indeholder en versioneret Setup.exe og SHA-256-kontrolsum.
+- **Overdue territories:** Search by publisher, territory number, name, area or street. See territory details in the list and printout, sort by date or publisher, and print a separate box for each publisher.
+- **Reminders:** Edit named message templates with automatic fields, generate messages for one or all overdue territories, copy to SMS or open WhatsApp. Add a phone number without losing the draft. Manually record sent reminders per coverage cycle using the new counter badge.
+- **Territory desk and tasks:** Optional duty schedule with suggested meeting dates, cover requests and claiming shifts from the home page. Repeat planned tasks weekly, monthly or on fixed dates, and sort by next due date.
+- **Maps and statistics:** View territory popularity across all time, see a subtle landscape rotation tip, and review Google Drive maps individually with house number and leader line options before batch publication.
+- **Security and backups:** Private, atomic safety backups before import/reset; restore validates dates, active assignments, references and duplicates, stops for potentially public Drive sharing, and rolls back connection changes on errors.
+- **History, reports and addresses:** Improved history search and pagination, shared date validation, correct S-13 handling of completions and open assignments, restored map viewport after print preparation, explicit DAR change approval, and preservation of manual addresses and visit counts.
+- **Workflow and handover:** Unsaved-change warnings, remembered filters, clear import results, and an illustrated manual handover guide with PDF, CSV and KML.
+- **Installation:** The Windows app release track includes a versioned Setup.exe and SHA-256 checksum.
 
 ## 1.15.2-beta.7 · 2026-12-05
 
-- Vis antallet af sendte påmindelser i en afrundet boks og WhatsApp-handlingen som en grøn knap med telefon-/chatikon.
-- Tilføj og gem et manglende telefonnummer direkte i beskeddialogen uden at miste beskedkladden eller kortvalget. Eksisterende telefonnumre og andre forkynderoplysninger overskrives ikke.
+- Show the reminder count in a rounded badge and the WhatsApp action as a green button with a phone/chat icon.
+- Add and save a missing phone number directly in the message dialog without losing the draft or territory selection. Existing phone numbers and other publisher details are not overwritten.
 
 ## 1.15.2-beta.6 · 2026-12-05
 
-- Rediger standardbeskeden og flere navngivne beskedskabeloner direkte fra for gamle distriktsudleveringer. Indsæt felter for navn, brugernavn, kortnummer, kortnavn, område, vejlinjer, udleveringsdato og alder. Kortlinjen gentages automatisk for alle relevante kort.
-- Gem et valgfrit telefonnummer med landekode på forkynderen. Åbn en færdigudfyldt WhatsApp-samtale ved et aktivt valg; beskeder sendes aldrig automatisk. Telefonnumre beskyttes af adgangsrettigheder og backupvalidering.
-- Registrér manuelt sendte påmindelser med +1 pr. kort og aktuel gennemgangscyklus. Vælg en besked om ét kort eller alle for gamle kort hos forkynderen. Generering eller åbning af WhatsApp tæller ikke som afsendelse.
+- Edit the default and multiple named reminder templates directly from overdue assignments. Insert publisher and username fields, territory number, name, area, street lines, assignment date and age. The territory template repeats automatically for each relevant card.
+- Save an optional international publisher phone number and explicitly open a prefilled WhatsApp conversation. Messages are never sent automatically. Phone numbers are protected by access checks and backup validation.
+- Record sent reminders manually with +1 for each territory and current coverage cycle. Generate a message about one territory or all overdue territories held by the publisher. Generating a message or opening WhatsApp does not count as sending it.
 
-- Vis kortnavn, område og vejlinjer direkte under kortnummeret på listen og i begge printsorteringer for gamle udleveringer. Søg også efter område og vejnavn.
+- Show territory name, area and street lines directly below the territory number in the overdue list and both print sort modes. Search by area and street name as well.
 
 ## 1.15.2-beta.5 · 2026-12-05
 
-- Ved print efter forkynder vises hver forkynder i sin egen boks med navn, antal kort og udleveringer. Sortering efter dato bevarer den samlede liste.
+- Printing by publisher gives each publisher a separate box with their name, territory count and assignments. Date sorting retains the combined list.
 
 ## 1.15.2-beta.4 · 2026-12-05
 
-- Listen over distrikter udleveret for længe har en tydelig printknap med valg af sortering efter udleveringsdato eller forkynderens navn. Udskriften følger den aktuelle søgning og kan gemmes som PDF.
+- The overdue territory list has a prominent print button with sorting by assignment date or publisher name. Printing respects the current search and supports saving as PDF.
 
 ## 1.15.2-beta.3 · 2026-12-05
 
-- LTM advarer om ugemte ændringer i flere dialoger, husker distriktsfiltre og viser de registreringer, som importen faktisk gennemførte.
-- Historikken finder interne kortnumre, skifter side efter en søgning og skelner mellem tom historik og gemte gennemgange. Planlagte opgaver sorteres efter næste frist.
-- Forsiden og rapporten bruger samme datokontrol. S-13 holder gennemgange på det rigtige kort og bevarer åbne udleveringer fra ældre historik.
-- DAR-forslag kræver godkendelse af den viste ændring. Manuelle adresser bevares ved hentning, og ugyldige besøgstal afvises.
-- Når en rapport er gjort klar til print, vender kortet tilbage til det udsnit, du så før. Backup kontrollerer dubletter, referencer og gennemgangsdatoer før gendannelse.
+- LTM warns about unsaved changes in more dialogs, remembers territory filters and shows what each import actually saved.
+- History finds internal territory numbers, restores pagination after a search and distinguishes empty history from recorded completions. Planned tasks are sorted by next due date.
+- The dashboard and reports use the same date validation. S-13 keeps completions with the correct territory and retains open assignments from older history.
+- DAR proposals require approval of the displayed change. Downloads preserve manual addresses and reject invalid visit counts.
+- Preparing a report restores the map viewport. Backup preview checks duplicate records, references and completion dates before restore.
 
 ## 1.15.2-beta.2 · 2026-12-04
 
-- Telefonhintet på digitale kort vises nederst til højre.
-- Vagtplanen vises som tabel med opsætning under Indstillinger i fanen. Åbne afløseropslag markeres med gult og kan overtages fra forsiden af alle indloggede brugere.
-- Læsearkivet indeholder en illustreret guide til at overdrage distrikterne og fortsætte manuelt med PDF, CSV og KML.
+- The phone rotation tip is shown at the bottom right of digital cards.
+- The desk schedule uses a table with a settings dialog in the tab. Open cover requests are highlighted in yellow and any signed-in user can claim one from the home page.
+- The readable archive includes an illustrated Danish handover guide for continuing manually with PDFs, CSV and KML.
 
 ## 1.15.2-beta.1 · 2026-12-03
 
-- Hvis en forbindelsesbackup ikke kan gendannes helt, rulles allerede opdaterede forbindelser tilbage ved en skrive- eller databasefejl.
-- Gendannelse af en data-backup stopper, hvis et kort stadig kan være offentligt delt via Google Drive.
-- Forhåndsvisning af en backup afviser flere aktive udlån af samme kort og aktive udlån på inaktive kort.
-- Den automatiske sikkerhedskopi før dataimport eller Beta-nulstilling gemmes privat og først, når filen er skrevet færdig.
-- Backupkontrollen afviser nu udlån med ugyldige datoer eller datoer i forkert rækkefølge samt aktive udlån til slettede forkyndere.
-- Kortpopularitet kan vises for hele historikken med perioden Altid.
-- Planlagte opgaver kan gentages ugentligt, på en bestemt dag i måneden, først eller sidst på måneden eller på faste datoer.
-- Digitale kort viser et tip om at vende telefonen vandret.
-- Google Drive-upload kan gennemgås kort for kort og godkendes samlet. Husnumre og streger kan vælges for hvert kort.
-- Distriktsbordets vagtplan kan slås til i indstillinger. Den foreslår mødedatoer og giver brugere mulighed for at bede om eller overtage en vagt.
+- If a connection backup cannot be fully restored, existing connections are restored after a file write or database error.
+- Data restore stops if a card might still be publicly shared through Google Drive.
+- Backup preview rejects multiple active assignments of the same card and active assignments of inactive cards.
+- The automatic safety backup before data import or Beta reset is private and is saved only after the file has been fully written.
+- Backup validation now rejects assignments with invalid or out-of-order dates, and active assignments to deleted publishers.
+- Select All time to include the full history in territory card popularity.
+- Schedule tasks weekly, on a specific day of the month, on the first or last day of the month, or on fixed dates.
+- Digital cards show a tip to rotate the phone to landscape.
+- Review maps individually and publish approved maps to Google Drive in one batch. Choose house numbers and leader lines per card.
+- Enable the territory desk schedule in Settings. It suggests meeting dates and lets users request or volunteer to cover a shift.
 
 ## 1.15.1 · 2026-12-03
 
-- Udlevering viser et præcist kortnummer øverst, når du søger.
-- IB-bagsiden på blankt papir har en smallere og tættere liste med vejnavn, husnummer og dato på samme linje.
+- Issuance lists an exact card number first when you search.
+- The do-not-call list on blank card stock is narrower and more compact, with the street, house number and date on one line.
 
 ## 1.15.1-beta.1 · 2026-12-03
 
-- Udlevering viser et præcist kortnummer øverst, når du søger.
-- IB-bagsiden på blankt papir har en smallere og tættere liste med vejnavn, husnummer og dato på samme linje.
+- Issuance lists an exact card number first when you search.
+- The do-not-call list on blank card stock is narrower and more compact, with the street, house number and date on one line.
 
 ## 1.15.0 · 2026-11-30
 
-- **Territory Helper:** Importér kort, KML-grænser, lokationer, IB og tildelinger fra opsætningsguiden. Godkend kort samlet, håndtér afvigelser under Opfølgninger, og eksportér i to trin med KML-grænser først.
-- **Kort og adresser:** Foreslå ydergrænser, koordinatmatch og vejlinjer; vælg adresser inden for kortgrænser samlet. Markér flere adresser med Se bort fra og én fælles note.
-- **International adressehentning:** Overture med 69 gennemgåede kilder i 20 lande og delvis regional dækning; Danmark bruger fortsat DAR. Kildeangivelser og licensbestemte print- og delingsbegrænsninger bevares.
-- **Offlinekort og privatliv:** Hent en lokal Protomaps-kortpakke, og slå ekstern datahentning fra uden at fjerne eksisterende adresser og grænser. Google Drive-deling styres separat.
-- **Opdeling af kort:** Opret 2–8 kort i én korteditor med redigerbare fælles grænser, alternative forslag, adressevalg og besøgstal. IB følger entydigt matchede adresser, og nye kort arver gennemgangsdatoerne uden at kopiere udleveringer, noter eller historiske besøgstal. Opdelingen kan fortrydes inden for to minutter, hvis data ikke er ændret.
-- **IB, rapporter og læsearkiv:** Juster matchgrænsen for IB (80–99 %, standard 95 %), vis områdenavne på rapportkort, og brug redigerbare S-12-, IB- og S-13-læsekopier. Forbedret revisionskontrol og sideopdeling.
-- **Øvrigt:** Kortindstillinger og Google Drive-gennemsigtighed samlet, forbedret international kortvisning og interne rettelser. Automatisk anonymisering af historik er ikke aktiveret. Den særskilte optimering af IB-gemning i PR #213 er ikke medtaget.
+- **Territory Helper:** Import cards, KML boundaries, locations, do-not-call records and assignments from setup. Approve cards together, resolve exceptions in Follow-ups, and export in two steps with KML boundaries first.
+- **Maps and addresses:** Suggest outer boundaries, coordinate matches and street lines; select addresses inside saved card boundaries in bulk. Ignore multiple addresses with one shared note.
+- **International address downloads:** Overture with 69 reviewed sources in 20 countries and partial regional coverage; Denmark continues to use DAR. Attribution and source-specific print and sharing restrictions are retained.
+- **Offline maps and privacy:** Download a local Protomaps map package and disable external data retrieval without removing saved addresses and boundaries. Google Drive sharing is controlled separately.
+- **Splitting territories:** Create 2–8 cards in one map editor with editable shared boundaries, alternative suggestions, address selection and visit counts. Unambiguously matched do-not-call records follow their addresses, and new cards inherit completion dates without copying assignments, notes or historic visit counts. Undo is available for two minutes if data has not changed.
+- **Do-not-call, reports and readable archives:** Adjust the do-not-call match threshold (80–99%, default 95%), show area names on report maps, and use editable S-12, do-not-call and S-13 reading copies. Improved revision checks and pagination.
+- **Other changes:** Consolidated card settings and Google Drive opacity, improved international map display and internal fixes. Automatic history anonymisation remains disabled. The separate do-not-call saving optimisation in PR #213 is not included.
 
 ## 1.15.0-beta.14 · 2026-11-30
 
-- Territory Helper-import og -eksport samt forhåndsvisning af Overture Maps er tilgængelige i både Stable og Beta med de gældende adgangsrettigheder.
+- Territory Helper import and export and Overture Maps preview are available in both Stable and Beta with the existing access permissions.
 
 ## 1.15.0-beta.13 · 2026-11-30
 
-- Ved opdeling af et distriktskort arver alle nye kort de registrerede gennemgangsdatoer. De kopierede gennemgange markeres i historikken; tidligere udleveringer, noter og besøgstal kopieres ikke.
+- When splitting a territory, all new cards inherit the recorded completion dates. Copied completions are marked in the history; previous assignments, notes and visit counts are not copied.
 
 ## 1.15.0-beta.12 · 2026-11-30
 
-- Opdeling i 3–8 kort fastholder det valgte antal som et konkret mål. Hvis den almindelige geografiske beregning ikke rammer antallet, afprøves alternative fælles skillelinjer. Alle adresser skal stadig ligge på præcis ét kort, og husstande holdes samlet.
-- IB uden teknisk adressekobling kan følge det korrekte kort, når vejnavn, husnummer og eventuelt postnummer passer til kortets lokale adresser. Lejligheder kan følge en entydigt placeret bygning. IB-tekst, dato og printoplysninger ændres ikke. Kun reelt uafklarede IB-placeringer blokerer opdelingen.
+- Splitting into 3–8 cards now treats the requested count as a fixed goal. If ordinary geographic planning misses the count, alternative shared dividing lines are tried. Every address must still belong to exactly one card, and households stay together.
+- Do-not-call records without technical address links can follow the correct card when their road, house number and supplied postcode match local card addresses. Apartments may follow an unambiguously located building. The original do-not-call text, date and print information remain unchanged. Only unresolved destinations block splitting.
 
 ## 1.15.0-beta.11 · 2026-11-30
 
-- Korteditoren åbner med en redigerbar alternativ skillelinje, hvis det første opdelingsforslag ikke kan bruges. Den gamle adresseformular åbnes ikke længere automatisk.
-- Eksisterende kortproblemer, eksempelvis IB uden adressekobling eller overlappende nabokort, vises som advarsler i editoren. De skal stadig afklares før opdelingen kan gennemføres.
-- Hvis korteditoren ikke kan åbnes, vises årsagen og mulighed for at prøve igen. Ingen kort eller adresser ændres før endelig godkendelse.
+- The map editor opens with an editable alternative dividing line if the initial split proposal cannot be used. The old address form no longer opens automatically.
+- Existing card issues, such as unlinked do-not-call records or overlapping neighbouring territories, appear as warnings in the editor. They must still be resolved before splitting.
+- If the map editor cannot open, the reason and a retry option are shown. No cards or addresses change before final approval.
 
 ## 1.15.0-beta.10 · 2026-11-30
 
-- Opdelingsforslag og almindelig opdeling åbner korteditoren direkte, også ved to kort. Angiv kortnummer og øvrige kortindstillinger i editoren, før den endelige kontrol og godkendelse.
-- Hentet Protomaps-kort vælges automatisk. Uden en lokal kortpakke anvendes lokale kortdata som standard; onlinekort er fortsat valgfrit, når ekstern datahentning er tilladt.
-- Større kort med faste besøgstal og en tydelig værktøjslinje til flytning, tilføjelse og fjernelse af punkter, panorering, adressevalg og fortrydelse. Tilpasset mindre skærme.
-- Vælg huse i samme editor, og beregn en ny fælles grænse uden at ændre databasen. Overflødige punkter på ydergrænsen kan fjernes, når dens form bevares. Ugyldige eller overlappende grænser afvises fortsat.
+- Split suggestions and ordinary splits open the map editor directly, including two-card splits. Enter the card number and other card settings in the editor before final review and approval.
+- Downloaded Protomaps basemaps are selected automatically. Without a local map package, local map data remains the default; online maps remain optional when external retrieval is allowed.
+- A larger map with persistent visit counts and a clear toolbar for moving, adding and removing points, panning, address selection and undo. Adapted for smaller screens.
+- Select houses within the same editor and calculate a new shared boundary without changing the database. Redundant exterior vertices can be removed when the original shape is preserved. Invalid or overlapping boundaries are still rejected.
 
 ## 1.15.0-beta.9 · 2026-11-30
 
-- Opdel distriktskort geografisk med fælles grænser, alternative forslag og prioritering af gennemgående veje, vandløb og jernbaner. Overlappende eller ugyldige grænser afvises.
-- Se alle foreslåede kort, adresser og besøgstal før godkendelse. Opret 2–8 kort i én handling med individuelle kortindstillinger.
-- Vælg huse direkte på kortet, flyt skillelinjen, tilføj eller fjern knækpunkter, og flyt endepunkter langs deres yderkant. Zoom og panorér med lokale kortdata, OpenStreetMap eller en hentet Protomaps-kortpakke.
-- Vælg hvilket geografisk område der beholder det oprindelige kortnummer, noter og gennemgangshistorik. Adresseknyttet IB følger adressen; hele opdelingen kan fortrydes inden for to minutter, hvis data ikke er ændret.
-- Google Drive-kortets gennemsigtighed findes nu sammen med de øvrige indstillinger under Deling og QR. Den gemte værdi bevares.
-- Intern kodeoprydning og mindre forbedringer. Automatisk anonymisering af historik er fortsat ikke aktiveret.
+- Split territories geographically using shared boundaries and alternative proposals, prioritizing continuous roads, waterways and railways. Overlapping or invalid boundaries are rejected.
+- Preview all proposed territories, addresses and visit counts before confirmation. Create 2–8 cards in a single operation with individual card settings.
+- Select houses directly on the map, move the dividing line, add or remove vertices, and slide endpoints along their outer edge. Zoom and pan using local map data, OpenStreetMap or a downloaded Protomaps basemap.
+- Choose which geographical region retains the original territory number, notes and completion history. Address-linked do-not-call entries follow their address; undo the entire split within two minutes if data has not changed.
+- Google Drive map transparency is now grouped with the other Sharing and QR settings. The saved value is preserved.
+- Internal code cleanup and minor improvements. Automatic history anonymization is still not enabled.
 
 ## 1.15.0-beta.8 · 2026-11-29
 
-- Automatisk adressehentning med Overture udvidet til 69 gennemgåede datakilder i 20 lande, herunder delvis regional dækning. Danmark bruger fortsat DAR. Kildeangivelser og kildebestemte print- og delingsbegrænsninger bevares.
-- Vælg IB-matchgrænse mellem 80 og 99 % under Indstillinger (standard 95 %). Usikre match kræver manuel kontrol.
-- Rapportkort kan vise områdenavne i stedet for distriktsnumre. Overflødige forklaringstekster er fjernet.
-- Territory Helper-eksportens første trin indeholder kun KML-grænser; øvrige oplysninger eksporteres i andet trin.
-- Deaktivér ekstern datahentning permanent i Indstillinger; Google Drive-deling styres separat. Eksisterende lokale adresser og grænser bevares.
-- Markér flere adresser på kortet og gem Se bort fra med én fælles note i én handling.
-- Hent hele distriktsgrænsens vejkort som en lokal Protomaps-kortpakke. Vis det gemte kortgrundlag uden internet, og vælg efter hentning, om ekstern datahentning skal slås fra. Adresser hentes separat. Dækning kan være delvis.
-- Automatisk anonymisering af historik er ikke aktiveret i denne beta.
+- Automatic Overture address retrieval expanded to 69 reviewed sources in 20 countries, including partial regional coverage. Denmark continues to use DAR. Attribution and source-specific print and sharing restrictions remain in place.
+- Choose a do-not-call matching threshold between 80 and 99% in Settings (default 95%). Uncertain matches require manual review.
+- Report maps can display area names instead of territory numbers. Redundant explanatory text has been removed.
+- Territory Helper export step one contains KML boundaries only; other data is exported in step two.
+- Persistently disable external data retrieval in Settings; Google Drive sharing is controlled separately. Existing local addresses and boundaries are preserved.
+- Select multiple addresses on the map and save Ignore with one shared note in a single action.
+- Download a local Protomaps basemap package for the entire congregation boundary. View the stored basemap offline and choose whether to disable external data retrieval after downloading. Addresses are downloaded separately. Coverage may be partial.
+- Automatic history anonymization is not enabled in this beta.
 
 ## 1.15.0-beta.7 · 2026-11-29
 
-- Manuelle S-12-vejlinjer gemmes med korrekt revisionskontrol og separate felter.
-- OpenStreetMap-baggrundskortet forbliver synligt ved international zoom.
-- IB-forslag normaliserer store/små bogstaver, mellemrum, tegnsætning og aa/å. Entydige match over 95 % kan godkendes samlet; øvrige forslag fra 80 % kræver individuel godkendelse. Husnummer, lejlighed og angivet postnummer skal passe.
-- Læsearkivet tåler baggrundsopdateringer med uændret revision. Reelle samtidige dataændringer afbryder fortsat eksporten.
-- Redigerbare S-12-, IB- og S-13-læsekopier, inklusive tomme felter og fortsættelsessider. Lange vejlister pagineres. Fysisk print og licensbegrænsninger er uændrede.
+- Manual S-12 street lines save with the correct revision check and separate fields.
+- OpenStreetMap backgrounds remain visible at international zoom levels.
+- Do-not-call suggestions normalize case, spacing, punctuation and aa/å. Unique matches above 95% can be approved in bulk; other suggestions from 80% require individual approval. House number, unit and supplied postcode must match.
+- Reading archive exports tolerate background refreshes with unchanged revisions. Actual concurrent changes still stop the export.
+- Editable S-12, do-not-call and S-13 reading copies, including blank fields and continuation pages. Long street lists paginate. Physical printing and license restrictions are unchanged.
 
 ## 1.15.0-beta.6 · 2026-11-28
 
-- Start Territory Helper-importen på opsætningsguidens første trin, godkend alle kort, og fortsæt guiden bagefter. Kontrollér importadvarsler under Opfølgninger.
-- Saml importerede lokationer i vejlisten med de enkelte adresser bevaret. Første import opretter ingen genprintopgaver.
-- Foreslå en redigerbar ydergrænse ud fra distriktskortene, hent DAR-adresser inden for grænsen, og find vejlinjer i kortnotater med hentede DAR-data.
-- Godkend kort med ugyldige rækker, ret de oprindelige værdier i Opfølgninger, og fortsæt guiden under en delvis import. Foreslå DAR-adresser fra importerede koordinater og se, om en distriktsgrænse er gemt.
-- Se hvilken CSV-række eller KML-grænse der kræver kontrol, og hvad LTM fandt i eksporten. Match KML efter kort-id, kortnavn og distriktstype i mappen eller en entydig eksisterende grænse.
-- Vælg automatisk adresser inden for alle gemte kortgrænser med én handling. Bevar eksisterende adressevalg, og spring nye adresser i flere kortgrænser over. Ignorér alle kendte kortoverlap samlet under Opfølgninger.
-- Foreslå DAR-adresser fra importerede koordinater på alle kort samlet. Gem kun entydige, komplette match, bevar gemte valg og grænser, og gennemgå usikre kort enkeltvis.
-- International Overture-adressehentning (beta): verificerede kilder i udvalgte områder i 12 lande, med kildeangivelse og kildebestemt printkontrol. Dækning kan være delvis. Koordinatmatch, Auto huse inden for grænsen, adressekontrol uden automatisk nedlæggelse, internationale IB og vejlinjeforslag fra lokale noter.
-- Fysiske S-12-forsider med kildepligtige adresser kan printes med uafhængigt indtastede vejlinjer og uændret layout. Kildepligtige IB kan printes med særskilt uafhængigt registreret vejnavn og husnummer; blandede eksportformater følger fortsat deres eksisterende licensblokering. Komplet vej- og postnummerdækning er endnu ikke verificeret.
+- Start the Territory Helper import from the first step of setup, approve all territories, and continue the guide. Review import warnings under Follow-ups.
+- Group imported locations in the road list and keep individual addresses. The first import creates no reprint tasks.
+- Suggest an editable outer boundary from territory cards, download DAR addresses within it, and find road lines in territory notes using downloaded DAR data.
+- Approve cards with invalid rows, correct the original values in Follow-ups, and resume setup during a partial import. Suggest DAR addresses from imported coordinates and see whether a territory boundary is saved.
+- See which CSV row or KML boundary needs review and what LTM found in the export. Match KML using territory ID, territory name and folder type, or one matching known boundary.
+- Automatically select addresses within all saved territory boundaries in one action. Preserve existing address selections and skip new addresses within multiple boundaries. Dismiss all known boundary overlaps together under Follow-ups.
+- Suggest DAR addresses from imported coordinates across all territories. Save only unambiguous, complete matches, preserve saved selections and boundaries, and review uncertain territories individually.
+- International Overture address retrieval (beta): verified sources in selected areas of 12 countries, with attribution and source-specific print restrictions. Coverage may be partial. Coordinate matching, automatic house selection within boundaries, address review without automatic retirement, international do-not-call entries and street-line suggestions from local notes.
+- Physical S-12 fronts with attribution-required addresses can be printed using independently entered street lines without changing the layout. Attribution-required do-not-call entries can be printed using separate independently entered street names and house numbers; mixed-format exports retain their existing licensing gates. Complete street and postcode coverage is not yet verified.
 
 ## 1.15.0-beta.5 · 2026-11-28
 
-- Territory Helper-importen kan læse op til 500 distriktsgrænser fra samme KML-fil.
+- The Territory Helper import supports up to 500 territory boundaries in one KML file.
 
 ## 1.15.0-beta.4 · 2026-11-28
 
-- Importér Territory Helper-eksporter i opsætningsguiden. Kontrollér og gem hvert kort med grænse, lokationer, IB og tildelinger.
+- Import Territory Helper exports in the setup guide. Review and save each territory with its boundary, locations, do-not-call entries and assignments.
 
 ## 1.15.0-beta.3 · 2026-11-27
 
-- Opret distriktskort under opbygning, også med kun en tegnet grænse. Fjern markeringen, når kortet er klar til udlevering.
-- Markér adresser som Under opbygning eller Andet, og redigér markeringen under Adresser → Mere → Markerede adresser.
-- Brug Se bort fra i adressepanelet på kortet, også fra visningen af den samlede distriktsgrænse.
+- Create territories under construction, even with just a drawn boundary. Clear the mark when they are ready for assignment.
+- Mark addresses as Under construction or Other and manage them under Addresses → More → Marked addresses.
+- Use Ignore in the map address panel, including on the congregation boundary map.
 
 
 ## 1.14.4 · 2026-11-27
 
-- Distriktskort under opbygning udelades fra rapporttal, rapportkort og S-13.
+- Territories under construction are excluded from report totals, report maps, and S-13.
 
 ## 1.14.3 · 2026-11-27
 
-- Opret distriktskort under opbygning, også med kun en tegnet grænse. Fjern markeringen, når kortet er klar til udlevering.
-- Markér adresser som Under opbygning eller Andet, og redigér markeringen under Adresser → Mere → Markerede adresser.
-- Brug Se bort fra i adressepanelet på kortet, også fra visningen af den samlede distriktsgrænse.
+- Create territories under construction, even with just a drawn boundary. Clear the mark when they are ready for assignment.
+- Mark addresses as Under construction or Other and manage them under Addresses → More → Marked addresses.
+- Use Ignore in the map address panel, including on the congregation boundary map.
 
 
 ## 1.14.3-beta.1 · 2026-11-27
 
-- Opret distriktskort under opbygning, også med kun en tegnet grænse. Fjern markeringen, når kortet er klar til udlevering.
-- Markér adresser som Under opbygning eller Andet, og redigér markeringen under Adresser → Mere → Markerede adresser.
-- Brug Se bort fra i adressepanelet på kortet, også fra visningen af den samlede distriktsgrænse.
+- Create territories under construction, even with just a drawn boundary. Clear the mark when they are ready for assignment.
+- Mark addresses as Under construction or Other and manage them under Addresses → More → Marked addresses.
+- Use Ignore in the map address panel, including on the congregation boundary map.
 
 ## 1.14.2 · 2026-11-27
 
-- **Forside:** Ældste kort i rækken vises først og har en forklaring på, hvad tallet fortæller om distriktets gennemgang. Det andet felt hedder nu »Hvor længe en forkynder gennemsnitligt har kortet«.
+- **Home:** The oldest territory appears first, with a note explaining what the figure tells you about coverage. The second card now reads “How long a publisher keeps a territory on average”.
 
 ## 1.14.2-beta.1 · 2026-11-27
 
-- **Forside:** Ældste kort i rækken vises først og har en forklaring på, hvad tallet fortæller om distriktets gennemgang. Det andet felt hedder nu »Hvor længe en forkynder gennemsnitligt har kortet«.
+- **Home:** The oldest territory appears first, with a note explaining what the figure tells you about coverage. The second card now reads “How long a publisher keeps a territory on average”.
 
 ## 1.14.1 · 2026-11-27
 
-- **Rapportkort:** Distriktsnumre og deres stregmarkeringer er slået fra som standard i forhåndsvisning og PDF. De kan slås til med »Vis distriktsnumre på rapportkortet«.
-- **Flere statistikker:** Se kort, besøg, IB og distriktsdækning med tydeligere overskrifter, små målere og nøgletal for tiden fra udlevering til aflevering.
-- **Popularitet:** Se udleveringer og gennemgange pr. kort, også for kort uden aktivitet. Vælg periode, se månedsgennemsnit, og sortér i begge retninger.
+- **Report maps:** Territory numbers and their callout lines are off by default in previews and PDFs. Enable them with “Show territory numbers on the report map”.
+- **More statistics:** See territory, visit, do-not-call and coverage figures, with clearer headings, small progress bars and assignment-to-return metrics.
+- **Popularity:** See assignments and completions per territory, including inactive territories. Choose a period, see monthly averages, and sort in either direction.
 
 ## 1.15.0-beta.2 · 2026-11-26
 
-- **Forside:** Popularitet viser udleveringer og gennemgange pr. kort, med valg af periode og sortering i begge retninger. Flere statistikker har tydeligere overskrifter, små målere, en forklaring på besøgstal og nye nøgletal for udlevering og aflevering.
+- **Home:** Territory popularity shows assignments and completions per card, with period selection and sorting in either direction. More statistics has clearer headings, small progress bars, clearer visit-count labels and additional assignment and return metrics.
 
 ## 1.15.0-beta.1 · 2026-11-26
 
-- **Forside:** Åbn Flere statistikker for at se kort, besøgspunkter, IB og distriktsdækning. Dialogen viser gennemsnit, små cirkeldiagrammer og tal for tjenesteåret, de seneste 12 måneder og kalenderåret.
+- **Home:** Open More statistics for territory, visit-point, do-not-call and coverage totals. The dialog includes averages, small ring charts and figures for the service year, the last 12 months and the calendar year.
 
 ## 1.14.0 · 2026-11-26
 
-- **Daglig brug:** Udlever op til fem kort samlet med samme dato og forkynder. Søg efter ekstra kort i kortvælgeren, brug hurtigvalg til hyppige modtagere, og markér flere kort ved aflevering pr. forkynder. Kort til mappen kan åbnes direkte fra listen.
-- **Forside og navigation:** En enklere forside, tydelig gul målmarkering og en kompakt, sammenklappelig venstremenu. Beskeden om Fortryd kan lukkes og vises også uden for forsiden.
-- **Kort og filtre:** Større kortoversigt, tydelig kortaktivering og genvej til at vise hele distriktet. Kort og adresser har mere ensartede filtre og menuer. Mindre brugte valg samles under »Mere« på smalle skærme. IB-redigering vender tilbage til den oprindelige kortvisning.
-- **Forkyndere og historik:** Filtrér gruppelisten til forkyndere med aktuelle udleveringer. Ved manuel registrering af historik er gennemgang valgt som standard og kan fravælges. Uden en indleveringsdato gemmes udleveringen som aktiv.
-- **Rapporter og iPad:** A4-kortet beskæres tættere om distriktet, S-13 og rapportsider har forbedret sideopdeling, og rapporten viser faktiske gennemgangsdatoer og aktuelle udleveringer. Rapporten kan fortsætte uden kort ved kortfejl. Hjemmeskærmsikon, dialogfokus og tilbageknap i selvstændig printvisning er forbedret.
-- **Opfølgninger, indstillinger og gemning:** Opfølgninger samles hurtigere, indstillinger er opdelt tydeligere, og status ved gemning og forbindelsesfejl er mere præcis. Udlevering og aflevering undgår unødig genberegning af distriktsgrænsens adressetal. Forbindelsesprøver gentager aldrig en skrivning.
-- **Omfang:** Samler 1.14.0-beta.1 til beta.5. Yderligere optimering af IB-sletning i PR #213 afventer sin egen beta.
+- **Daily work:** Issue up to five territories in one operation with the same date and publisher. Search for additional cards, use frequent-publisher shortcuts, and select multiple returns by publisher. Open cards directly from the folder suggestion list.
+- **Dashboard and navigation:** A simpler home page, a clearer yellow target marker, and a compact collapsible sidebar. The undo notice can be dismissed and appears away from Home.
+- **Maps and filters:** A larger map overview, clearer map activation, and a shortcut to show the whole district. Cards and addresses use consistent filters and menus, with less common options grouped under More on narrow screens. Do-not-call edits return to the original card view.
+- **Publishers and history:** Filter the group list to publishers with current assignments. New manual history entries select completion by default and allow clearing it. An entry without a return date remains active.
+- **Reports and iPad:** The A4 map is cropped closer to the district, S-13 and report pagination are improved, and reports show actual completion dates and current assignments. Reports can continue after a map failure. Home-screen icon, dialog focus and the Back control in standalone print previews are improved.
+- **Follow-ups, settings and saves:** Faster follow-up collection, clearer settings sections and more specific save and connectivity feedback. Issue and return avoid redundant boundary address counts. Connectivity probes never replay a write.
+- **Scope:** Combines 1.14.0-beta.1 through beta.5. Further optimization of do-not-call deletion in PR #213 awaits its own beta.
 
 ## 1.14.0-beta.5 · 2026-11-26
 
-- Ved tilføjelse af historik for et kort er »Kortet blev gennemgået« valgt på forhånd. Valget kan slås fra. En registrering uden indleveringsdato gemmes som aktiv udlevering uden gennemgang.
+- When adding a historical assignment, the completion checkbox is selected by default and can be cleared. An entry without a return date remains an active assignment without a completion.
 
 ## 1.14.0-beta.4 · 2026-11-26
 
-- Den sammenklappede venstremenu fylder mindre, og knappen til at folde den ud har fortsat en trykflade på 44 px.
-- I gruppelisten står tjekboksen tæt på »Vis kun forkyndere med udleverede kort«, og hele etiketten kan trykkes.
-- Filtre og menuer i Distriktskort og Kort og adresser følger udtrykket fra Opfølgninger. På smalle skærme samler »Mere« de mindre brugte adressefiltre.
-- Rapportens kortside zoomer ind på distriktsgrænsen og bruger mere af A4-siden, så kortfelter og numre er lettere at læse.
+- The collapsed sidebar is narrower and its expand button keeps a 44 px touch target.
+- In the group list, the current assignments checkbox sits next to its label, and the whole label is clickable.
+- Territory cards and Cards and addresses use filter and menu styling from Follow-ups. On narrow screens, More groups less frequently used address filters.
+- The printed report map frames the territory boundary more closely and uses more of the A4 page to improve readability.
 
 ## 1.14.0-beta.3 · 2026-11-25
 
-- **Gemning og forbindelser**. Oversigten efter en gemning frasorterer logposter tidligere. Forbindelsesstatus giver mere præcis vejledning og kan lukkes efter genoprettelse. Gemmehastigheden på installationen skal stadig måles.
-- **Daglig brug**. Søg direkte efter ekstra kort ved samlet udlevering, markér flere kort i aflevering pr. forkynder, og åbn kort fra listen over kort til mappen. Fremhævet overskrift til hyppigt valgte forkyndere. Gruppelistens midlertidige filter viser forkyndere med aktuelle udleveringer.
-- **Kort og navigation**. Sammenklappelig venstremenu, tydelig kortaktivering og nulstilling af fremhævning ved Vis hele distriktet. IB-redigering vender tilbage til den oprindelige kortvisning. Fortrydelsesbeskeden kan lukkes og vises uden for forsiden.
-- **iPad og rapporter**. Lokalt hjemmeskærmsikon, rettet fokus ved dialogåbning og tilbageknap i selvstændig printvisning. A4-kort og S-13 får justeret sideopdeling. Klare tekster for bekræftelse af printet kortforside og -bagside. Rapporten viser faktiske gennemgangsdatoer og aktuel udleveringsstatus. Fysisk iPad og udskrift skal afprøves.
-- **Opfølgninger og indstillinger**. Hurtigere indsamling af opfølgninger, filtre der tilpasser sig bredden, og tydeligere opdeling i indstillingsfanerne.
+- **Saves and connectivity**. The post-save overview filters out audit records earlier. Connectivity messages give clearer guidance and can be dismissed after recovery. Save latency still needs measurement on the installed system.
+- **Daily work**. Search directly for extra cards in batch issue, select multiple cards in the returns-by-publisher view, and open cards from the folder suggestion list. More prominent frequent-publisher heading. Temporary filter in the publisher list for current assignments.
+- **Maps and navigation**. Collapsible sidebar, clearer map-gesture activation, and selection highlighting cleared by Show whole territory. IB editing returns to the original card view. The undo notice can be dismissed and appears away from Home.
+- **iPad and reports**. Local home-screen icon, corrected dialog focus, and a Back control in standalone print preview. Revised A4 map and S-13 pagination, clearer print confirmations for both card sides, and actual completion dates and current assignment status in reports. Physical iPad and print testing are still required.
+- **Follow-ups and settings**. Faster follow-up collection, filters that adapt to available width, and clearer sections in settings tabs.
 
-> Ændringerne vises som standard på dansk, også i Home Assistant. [English changelog](CHANGELOG.en.md) indeholder den oprindelige fulde versionshistorik. Nye udgaver skal beskrives på begge sprog.
+This preserves the complete changelog as it stood before the Danish-default migration. Older historical entries were originally written in Danish and have been preserved verbatim. New releases must be documented in both this file and the Danish changelog. The Home Assistant add-on reads the Danish `CHANGELOG.md`.
 
 ## 1.14.0-beta.2 · 2026-11-25
 
-- **Gemning:** Undgår unødvendig genberegning af distriktsgrænsens adressetal ved udlevering og aflevering. Tidligere prøve med 16.000 fiktive adresser: klik til bekræftelse 669 → 164 ms ved udlevering og 668 → 166 ms ved aflevering med gennemgang. Video fra den virkelige installation før rettelsen viste ca. 3,3 og 3,5 sekunder; forbedringen på den installation er endnu ikke verificeret.
-- **Synkronisering:** Særskilte forklaringer ved forbindelsesfejl, udløbet login, ubekræftet gemning og bekræftet gemning med forældet oversigt. Forbindelsesprøver gentager ikke skrivninger. Manuel opdatering/genåbning afviser at overskrive åbne kladder.
-- **Daglig brug:** Genbrug kortvælgeren ved samlet udlevering af højst fem kort, med synlige valg og fjernelse. Større centreret gemmeindikator, venstrestillede knapper med kant og op til fem hyppigt valgte forkyndere.
-- **Kort, filtre og mobil:** Større Kortoversigt med samlet betjening og direkte adgang til hele distriktet. Aktive filtre og nulstilling, sjældne valg under … Mere og et sammenklappeligt filterpanel med resultatantal på smalle skærme. Ombrydning af betjening og dialoger.
-- **Forside:** Ens tekststørrelse for gennemgangstallene og tydelig gul målmarkering med matchende forklaring.
-- **Rapportprint:** Undgår unødvendige netfliser ved direkte offlineprint, når rapportkortet ikke er åbnet. Fysisk iPad fra hjemmeskærmen og reel installationshastighed er fortsat uverificeret.
+- **Save latency:** Avoid unnecessary district boundary address-count recalculation when issuing and returning territories. Earlier test with 16,000 fictional addresses: click to confirmation 669 → 164 ms for issue and 668 → 166 ms for return with completion. A video from the real installation before the fix showed about 3.3 and 3.5 seconds; improvement on that installation remains unverified.
+- **Synchronization:** Distinct guidance for connection failures, expired sessions, unconfirmed saves and confirmed saves with a stale overview. Connectivity checks do not replay writes. Manual refresh/reopening refuses to overwrite open drafts.
+- **Daily work:** Reuse the card picker for batch issue of up to five cards, with visible selections and removal. Larger centered save indicator, left-aligned bordered actions and up to five frequently selected publishers.
+- **Maps, filters and mobile:** Larger overview map with consolidated controls and direct access to the entire district. Active filters and reset, rare choices under More, and a collapsible filter panel with result count on narrow screens. Wrapping controls and dialogs.
+- **Dashboard:** Consistent completion metric typography and a prominent yellow target marker with a matching legend.
+- **Report printing:** Avoid unnecessary online tiles for direct offline printing when the report map has not been opened. Physical iPad home-screen use and real installation latency remain unverified.
 
 ## 1.14.0-beta.1 · 2026-11-25
 
-- **Daglig brug:** Tydeligere valg mellem udlevering og aflevering. Vælg visning pr. forkynder eller i kortrækkefølge. Udlever op til fem ledige kort i én handling med samme dato og modtager, og få hurtigvalg til hyppige modtagere.
-- **Kort og forside:** Kortfiltre viser antal og aktive valg. Ekstra kortværktøjer er samlet, og Kortoversigt kan zoome tilbage til hele distriktet. Forsiden har færre forklaringer og intet søgefelt.
-- **Rapporter og indstillinger:** Samlet indstillingsnavigation med ændringshistorik under Brugsstatistik. Tre rapportfaner og mulighed for rapport uden grafisk kort ved fejl i kortvisningen.
-- **Gemning og påmindelser:** Synlig gemmestatus i dialogen, hurtigere opslag ved udlevering og initialer på beskeder om gamle udleveringer for navngivne profiler.
+- **Daily work:** Clear issue and return actions, with return ordering by publisher or card. Issue up to five available cards in one transaction with the same date and recipient, and use shortcuts for frequently selected recipients.
+- **Cards and home:** Card filters show counts and active selections. Additional card tools are grouped, and the overview map can zoom out to the entire district. The home page has less explanatory text and no search box.
+- **Reports and settings:** A unified settings selector with change history in usage statistics. Three report tabs and an option to continue without a map if it fails to render.
+- **Saves and reminders:** Visible dialog save status, faster issue lookup, and initials in overdue assignment reminders for named accounts.
 
 ## 1.13.0 · 2026-11-24
 
-- **Forside:** Tjenesteårets mål og dækning, besøgsestimat for de unikke gennemgåede kort, gennemsnitlig gennemgangstid for 12 måneder og ældste ledige kort med særskilt visning af ukendte datoer.
-- **Daglig brug:** Sammenklappelig navigation, kompakte korttabeller, færre sekundære knapper og beskyttelse af kladder ved faneskift. Ved aflevering til kassen eller pr. forkynder kan man markere kort og gå videre efter individuel bekræftelse. Fortryd knyttes til den viste datarevision.
-- **Rapporter og brugsstatistik:** KTM viser besøgspunkter på aktuelle kort, ét IB-tal og en periodisk liste over manglende gennemgange med de gældende adgangsgrænser. Brugsstatistik har egen fane og estimerer aktiv redigeringstid ud fra historiske gemninger.
-- **Opgaver, kort og historik:** Enklere opgavefiltre, ulæste svar, påmindelser om gamle udleveringer, områdefarver med eksplicit massevalg, justerbare månedintervaller og valgfri historikperiode. Rapportkortet husker visningen af distriktnumre.
-- **Deling og vejledning:** Godkendte Google Drive-PDF’er får søgbare adresselister med fortsat filtrering af private IB-oplysninger. Hjemmesideguiden erstatter den personlige guide. En afgrænset offlinekonverter kan læse enkelte NW Scheduler-/TH-grænsefiler.
-- **Drift og gemning:** Genbrug af komplette DAR-veje, bedre konfliktvisning og forbindelsesprøver med stigende interval. Gemning genbruger indstillinger og undgår ekstra aktivitetslæsning ved tom gendannelsesliste. Ubekræftede skrivninger gentages ikke automatisk.
-- **Omfang:** Samlet promovering af 1.13.0-beta.1–beta.5 med rettelserne fra Stable 1.12.40. Ufærdige flytteforslag, fuld NW Scheduler-/TH-migrering og arbejde uden for beta.5 indgår ikke.
+- **Dashboard:** Service-year target and coverage, estimated visits across unique completed territories, a 12-month completion-time average and the oldest available territory, with unknown dates shown separately.
+- **Daily work:** Collapsible navigation, compact tables, fewer secondary buttons and draft protection when switching settings tabs. Select multiple returns to the box or by publisher and continue to the next territory after individual confirmation. Undo is tied to the displayed data revision.
+- **Reports and usage statistics:** KTM reports show visit points on current territories, one do-not-call total and the period’s missing territories within existing access limits. A dedicated settings tab estimates active editing time from historical saves.
+- **Tasks, maps and history:** Simpler task filters, unread replies, overdue assignment reminders, explicit bulk area colors, adjustable monthly intervals and optional history limits. The report map remembers territory-number visibility.
+- **Sharing and guidance:** Approved Google Drive PDFs gain searchable address lists with private do-not-call details filtered. The website guide replaces the personal guide. A limited offline converter handles individual NW Scheduler/TH boundary files.
+- **Reliability and saves:** Reuse complete DAR streets and loaded settings, show conflicts more clearly, probe connectivity with bounded backoff and skip redundant activity reads for empty recovery lists. Unconfirmed writes are never replayed automatically.
+- **Scope:** Consolidates 1.13.0-beta.1–beta.5 and preserves Stable 1.12.40 fixes. Unfinished move suggestions, full NW Scheduler/TH migration and changes outside beta.5 are excluded.
 
 ## 1.13.0-beta.5 · 2026-11-24
 
-- **Forside:** Målmarkering viser den forløbne andel af tjenesteåret og afstanden til målet. Gennemsnitlig gennemgangstid bruger afsluttede gennemgange fra seneste 12 måneder; ældste ledige kort viser kendt gennemgangsalder på tværs af mappe og kasse, med ukendte datoer særskilt.
-- **Design:** Sammenklappelige navigationsgrupper, ensartede ikoner, færre sekundære knapper, kompakte korttabeller med faste overskrifter, én indstillingsnavigation med separat brugsstatistik og avancerede valg. Faneskift beskytter reelle ugemte ændringer.
-- **Daglig brug:** Vælg næste synlige kort efter bekræftet aflevering; fortrydelsesknappen er tydeligere og bundet til den viste datarevision.
-- **Drift:** Hurtigere automatiske forbindelsesprøver med gradvist stigende interval. Ingen automatisk gentagelse af ubekræftede skrivninger eller tab af kladder. Fjern redundant aktivitetslæsning, når gendannelseslisten er tom, og genbrug indlæste indstillinger. Den faktiske gemmehastighed afhænger fortsat af installation og datamængde.
+- **Dashboard:** A linear service-year target marker and pace difference. Average completed assignment duration uses the last 12 months; the oldest available territory shows its known completion age across folder and box, with undated territories listed separately.
+- **Design:** Collapsible navigation groups, consistent icons, compact secondary actions and card tables with sticky headings, one settings navigation with a dedicated usage tab and advanced settings. Tab changes protect actual unsaved edits.
+- **Desk:** Select the next visible territory after confirmed return; clearer undo action bound to the displayed data revision.
+- **Reliability:** Faster automatic read-only connectivity probes with bounded backoff; never replay uncertain writes or reload drafts automatically. Skip redundant activity scans for empty recovery lists and reuse loaded settings. Actual save latency still depends on deployment and data size.
 
 ## 1.13.0-beta.4 · 2026-11-23
 
-- **To gennemgangsmål på forsiden:** Gennemsnitlig gennemgangstid viser dagene fra udlevering til aflevering med registreret gennemgang, kun for afsluttede forløb. Ældste kort i gennemgangskøen viser hvor længe næste ledige kort har ventet siden den seneste relevante dato. Begge har korte forklaringer, og ukendte datoer vises særskilt.
-- **Kortere forside:** Fjern de dobbelte titel-/tjenesteårsoverskrifter og den overflødige særskilte gennemgangstæller. Forsidens dækningsboks viser nu både fremdrift i procent og anslåede besøg på de unikke aktuelle kort, der er gennemgået i tjenesteåret. Gentagne gennemgange af samme kort giver ikke ekstra besøg i denne dækningsvisning; rapporternes særskilte historiske optællinger ændres ikke.
-- **Brugsstatistik i egen fane:** Indstillinger har nu et selvstændigt valg til Brugsstatistik, som ikke længere optager plads mellem øvrige indstillinger. Rettigheder og læseadgang bevares.
-- **Aflever til kassen:** Samme valgte kort og højrepanel med kortdetaljer som ved Aflever pr. forkynder. Vælg og markér kort enkeltvis eller alle viste, og åbn næste markerede udlevering. Hver aflevering kræver fortsat sin egen formular med gennemgangs-, dato- og IB-kontrol; ingen blind masseaflevering.
+- **Two separate dashboard metrics:** Average completion time measures issue-to-return days for finished assignments with a recorded completion. The oldest territory in the completion queue shows the age of the next available card based on its relevant planning/completion date. Both include short explanations and handle unknown dates explicitly.
+- **Compact dashboard:** Remove duplicate page and service-year headings and the redundant completion tile. The service-year coverage card now shows both progress and estimated visits for distinct current territories completed this year. Repeated completions never inflate this coverage metric; separate historical report totals retain their existing definition.
+- **Dedicated usage statistics tab:** Settings now offers a separate Usage Statistics view instead of embedding the panel among unrelated settings, respecting existing permissions.
+- **Returns to home:** The Return to Box view now offers selected-card highlighting, the matching card-details sidebar, checkboxes and a select-visible action. Open each marked return individually with its own completion, date and DNC review choices; no unchecked bulk mutation.
 
 ## 1.13.0-beta.3 · 2026-11-23
 
-- **Daglig brug og opgaver:** Enklere opgavefiltre, adressekontrol nederst, ulæste opgavesvar og kopierbare påmindelser om for gamle udleveringer under Forkyndere. Udleveringsdialogen er ryddet op, IB-revision er en tydelig fravalgt checkbox, og valgte kort fremhæves ved aflevering pr. forkynder.
-- **Kort, historik og indstillinger:** Områdefarver med eksplicit masseoverskrivning og individuelle kortvalg; justerbare månedintervaller; valgfrit antal års historik; husket visning af distriktnumre i rapportkortet; mere læsbar historik på mobil og desktop.
-- **Hurtigere og sikrere arbejde:** Genbrug af komplette DAR-veje, tydeligere hentetal og konfliktadresser; geografiske forhåndsvisninger og forbindelsestjek venter ikke bag lange writes. Snapshots bruger mindre arbejde, mens redigeringskonflikter og kvoter bevares. Særskilte rollerettigheder til daglige handlinger og oprydning.
-- **Deling og vejledning:** Godkendte Google Drive-PDF'er får en søgbar, grupperet adresseliste fra side 3. Private IB-oplysninger filtreres fortsat. Den personlige guide/nyhedsvisning erstattes af hjemmesideguiden; kun logoets klikflade fører til forsiden. Ufærdige flytteforslag er skjult.
-- **Vedligeholdelse og afgrænset import:** Gamle arbejdsnoter ryddes op. Offlineværktøjet til enkelte NW Scheduler-/TH-grænsefiler følger med som forsøgsvis filkonverter; udenlandsk adressehentning eller fuld migrering er ikke tilføjet. Ekstra GitHub-grene arkiveres som tags og fjernes først efter verificeret betaudgivelse.
-- **Redesignet forside:** Det store tjenesteårs-banner og de to høje ringe er erstattet af en kompakt oversigt med tydelig fremdriftsbjælke for andelen af aktuelle kort gennemgået i tjenesteåret, stort gennemsnit mellem gennemgange, besøgsskøn og korte genveje. Diagrammer og opfølgning står under hovedtallene; øvrige påmindelser følger længere nede. Responsivt i lyst/mørkt tema og fortsat adgangsbegrænset for oversigtsroller.
-- **Forsidens anslåede besøg:** Hver gennemgang tæller nu kortets aktuelt kendte besøgstal minus de tilknyttede IB. Historiske gennemgange med tidligere ukendt antal kan derfor tælle, når kortet nu har et kendt besøgstal. Et kort med 35 besøg og 2 IB bidrager med 33 ved hver gennemgang.
-- **Hele sidste tjenesteår i månedsdiagrammet:** Foregående års gennemgange vises i alle 12 måneder, selv når de tilsvarende måneder i dette tjenesteår endnu ikke er begyndt. Indeværende måned sammenlignes fortsat med samme dato sidste år.
-- **Tidligere Stable-rettelser bevaret:** Historikimport understøtter begge datoordener og redigerbar bekræftelse. S-13 benytter originalformularen i kalenderår, tjenesteår og rullende periode, med periodeangivelse for de tilpassede udtræk.
-- Beregningen er et nutidigt skøn, ikke registrerede husbesøg. Ingen kort, IB eller historikposter ændres. Rettelserne fra Stable 1.12.40 er indarbejdet uden at fjerne Beta-funktionerne fra beta.1 og beta.2.
+- **Daily use and tasks:** Simplified task filters, address checks below the task list, unread task replies and copyable overdue-card reminders under Publishers. Assignment dialogs are cleaner, DNC review is an explicit unchecked checkbox, and the selected card is highlighted in publisher returns.
+- **Cards, history and settings:** Area colours with confirmed bulk replacement and individual card choices; adjustable month bands; configurable history retention; remembered territory numbers on report maps; clearer responsive history.
+- **Performance and safeguards:** Reuse complete DAR streets, explain download counts and show blocking addresses. Geographic previews and liveness checks no longer wait behind long writes. Reduce snapshot work while retaining conflict checks and quotas. Separate role permissions for daily operations and cleanup.
+- **Sharing and guidance:** Approved Google Drive PDFs gain a searchable, grouped address list from page 3. Private DNC information remains filtered. The website guide replaces personal guides/news; only the logo links home. Unfinished transfer suggestions are hidden.
+- **Maintenance and limited import:** Retire old working notes. Include the experimental offline single-boundary NW Scheduler/TH converter; international address retrieval and full migration are not added. Archive extra GitHub branch heads as tags and remove branches only after a verified beta publication.
+- **Redesigned dashboard:** Replace the tall service-year hero and two large rings with a compact first-screen view: explicit progress towards completing current territories this service year, a much larger average interval, estimated visits and concise shortcuts. Charts and follow-ups come next, with reminders below. Responsive in light/dark modes and still permission-safe for summary-only users.
+- **Dashboard estimated visits:** Each completion now counts the territory's current known visit total minus its linked do-not-call entries. Historically unknown completions can be estimated when the territory now has a known count. A card with 35 visits and 2 do-not-call entries contributes 33 per completion.
+- **Full previous service year in the monthly chart:** All twelve previous-year months display saved completions even when the corresponding current-year months have not started. The current month still uses the same calendar-date cut-off last year.
+- **Previous Stable fixes retained:** History imports accept either date order and keep confirmation input editable; S-13 uses the original form in calendar, service and rolling periods, with a clear period caption on adapted extracts.
+- This remains a present-day estimate, not recorded house visits. No card, do-not-call or completion records are modified. Stable 1.12.40 fixes are included without removing the functionality introduced in beta.1 and beta.2.
 
 ## 1.13.0-beta.2 · 2026-11-21
 
-- **KTM-rapportens besøgspunkter:** Rapportens øverste tal summerer nu kun kendte besøgspunkter på aktuelle distriktskort, inklusive manuelle vejlinjer. DAR-adresser uden et distriktskort tæller ikke. Kort uden fuldt kendte besøgstal oplyses særskilt, så subtotalen ikke fremstilles som fuldstændig.
-- **Ét korrekt IB-tal:** Rapporten viser én total med alle aktive IB-registreringer, også manuelle IB uden DAR-tilknytning. Den geografiske IB-deloptælling er fjernet fra KTM-rapporten, men de eksisterende geografiske data ændres ikke.
-- **Dækning og manglende distrikter:** Ét tydeligt dækningsdiagram erstatter hjemme-/udleveret-opdelingen i rapportens hovedtal. Hvert aktuelt kort uden registreret gennemgang i det valgte kalenderår, tjenesteår eller de seneste 12 måneder vises med nummer, navn, område og senest kendte gennemgangsdato – også i periodens PDF.
-- **Afgrænsning og adgang:** Gentagne gennemgange og arkiveret kort-historik tæller som hændelser, men kun aktuelle kort indgår i dækningsprocent og mangelliste. Roller med kun rapportoverblik ser samlede tal, aldrig kortlisten; samlet IB er stadig beskyttet af IB-læserettigheden. Original S-13 ændres ikke.
-- Kun rapportvisning og summer er ændret, ikke indholdet i registreringer eller databaseformat.
+- **KTM visit points:** The report header now sums known visit points on current territory cards, including manually maintained street rows. Unassigned DAR addresses do not count. Cards with unknown counts are reported separately so a partial total is not presented as complete.
+- **One accurate do-not-call total:** Only one figure includes all active do-not-call records, including manually entered ones without a DAR match. The geographic subset is removed from the KTM presentation, without changing geographic data.
+- **Coverage and missing territory cards:** A single coverage donut replaces current home/issued splits in report metrics. For the selected calendar year, service year or rolling 12 months, every current card without a completion is listed by number, name, area and last known completion date, including in PDF print.
+- **Scope and access:** Repeated completions and archived-card history remain counted as events; only current cards affect coverage and the missing-card list. Summary-only roles receive counts, never individual card details, and the IB total still requires do-not-call viewing permission. Original S-13 output is unchanged.
+- No stored card or completion records are modified, and no database migration is required.
 
 ## 1.13.0-beta.1 · 2026-11-21
 
-- **Brugsstatistik (Beta):** Nyt, læsebaseret overblik under Indstillinger viser estimeret aktiv redigeringstid på tværs af LTM, pr. bruger og pr. måned samt antal gemte ændringer og dage med aktivitet.
-- **Historik bagud:** Beregningen genbruger eksisterende aktivitetsposter. Kun intervaller mellem to gemte ændringer inden for 15 minutter tælles. Længere pauser og enkeltstående ændringer giver ingen tidsestimat; læsning, ikke-gemte rettelser og aktivitet før loggen kan ikke rekonstrueres.
-- **Adgang og privatliv:** Kun brugere med både Administrere indstillinger og Se aktivitet kan hente statistikken. Fælles login og historik uden pålidelig brugeridentitet holdes adskilt fra navngivne brugere. Kun summer og tidsperioder returneres, ikke rå registreringer, kort eller personoplysninger. Ingen databasemigration.
+- **Usage statistics (Beta):** A new read-only Settings overview provides estimated editing time for LTM overall, per user and month, plus saved edit counts and days with activity.
+- **Historical estimates:** Existing audit events support retrospective estimates. Only intervals between two saved edits within 15 minutes count; longer gaps and isolated events add no time. Reading, unsaved work and activity before logging began cannot be reconstructed.
+- **Access and privacy:** Only accounts with both Manage settings and View activity permissions can read statistics. Shared login and events without reliable user identity remain separate from named users. Responses contain aggregates and time ranges, never raw events, territory data or personal notes. No database migration.
 
 ## 1.12.36-beta.1 · 2026-11-21
 
-- Beta og Stable har nu ét fælles versionsgrundlag: næste fejlrettelses-Beta hedder 1.12.36-beta.1, og dens Stable-udgave hedder 1.12.36. Nye bagudkompatible funktioner starter en minor-version, og uforenelige ændringer starter en major-version.
-- Udgivelsesworkflows validerer nu versionsrækkefølge, entydige Git-tags, seneste Stable som grundlag for Beta og samme programkode fra seneste Beta til Stable. En eksisterende Beta-genudgivelse springes over med en tydelig besked i stedet for at ændre et tidligere tag.
-- Denne overgangs-Beta indeholder de samme brugerfunktioner som Stable 1.12.35. Ingen ændringer i brugerdata, rettigheder eller driftskanal.
+- Beta and Stable now share one version base. The next patch Beta is 1.12.36-beta.1 and promotes to Stable 1.12.36; compatible features advance MINOR and incompatible changes advance MAJOR.
+- Release workflows validate the version sequence, immutable Git tags, latest Stable ancestry for Beta and source parity between the latest Beta and its Stable promotion. An ordinary develop push with an already released Beta version now skips publishing with an explicit notice rather than reusing a tag.
+- This migration Beta contains the same user-facing features as Stable 1.12.35 and does not change stored data, permissions or channel isolation.
 
 ## 1.12.35 · 2026-11-21
 
-- **Rapporter og IB:** Rapporten tæller nu alle aktive IB-registreringer, også manuelt oprettede uden tilknyttet DAR-adresse. Antallet af kortlagte IB inden for distriktsgrænsen vises særskilt, og begge tal respekterer IB-rettighederne.
-- **Sikker samlet IB-adressegodkendelse:** Forhåndsvis og godkend i én handling de entydige DAR-adressematch for manuelle IB på alle distriktskort. Tvivlsomme match udelades; ændret grundlag afvises, og handlingen kan fortrydes samlet.
-- **Menighedstilpasning:** Vælg egne betegnelser for hjemme/kasse, mappe og udleveret, tilpas den vejledende kortfordeling, og fravælg mappen, hvis menigheden kun bruger hjemme/ude. De eksisterende placeringer og historik bevares.
-- **Interne distriktskortnavne:** Tilføj et valgfrit internt navn pr. kort, søg efter det i administrationen, og bevar det gennem import, læsbar eksport og backup. Officielle distriktsnavne og -numre, S-12/S-13 og offentlig deling ændres ikke.
-- **Tidligere Stable-rettelser bevares:** Sikker gemmedialog, fokus/scroll under autosave, oprydning i forældede DAR-fejl og det korrekt opmålte IB-læsearkiv følger fortsat med.
-- DAR-preview-isolering i åben PR #134 og øvrige uafsluttede PR'er er ikke inkluderet. macOS-server kræver stadig sin særskilte fysiske godkendelse.
+- **Reports and do-not-call totals:** Count all active do-not-call entries, including manual entries with no linked DAR address. Display the geographically mapped subset inside the territory boundary separately; both numbers respect viewing permissions.
+- **Safe bulk do-not-call address approval:** Preview and approve unambiguous DAR address matches for manual do-not-call entries across all cards in one atomic action. Ambiguous matches are excluded, stale requests are rejected and changes can be undone together.
+- **Congregation customization:** Configure local labels for home/box, folder and issued cards, adjust card guidance, and disable the carry folder for home/issued-only workflows. Existing placement records and history are preserved.
+- **Internal territory names:** Store an optional internal name per card, search for it administratively and preserve it through imports, readable exports and backups. Official names/numbers, S-12/S-13 and public sharing are unchanged.
+- **Existing Stable fixes retained:** Safe save dialogs, focus/scroll preservation during autosave, clearing stale DAR feedback and the measured do-not-call readable archive remain included.
+- Pending DAR preview isolation PR #134 and other unfinished pull requests are excluded. The macOS-server track retains its separate physical validation gate.
 
 ## 1.12.19-beta.37 · 2026-11-21
 
-- **Menighedstilpasning:** Vælg jeres egne visningsnavne for hjemme/kasse, mappe og udleveret. En menighed kan fravælge mappen og bruge hjemme/ude uden at miste gemte placeringer eller historik. Statuskoder og officielle formularer ændres ikke.
-- **Samlet IB-adressegodkendelse:** Gennemgå sikre, entydige DAR-match for manuelle IB på alle distriktskort i én forhåndsvist og bekræftet handling. Tvivlsomme match springes over; rettigheder og samlet Fortryd bevares.
-- **Interne distriktskortnavne:** Hvert kort kan få et valgfrit internt navn, som vises og kan søges i administrationen, uden at erstatte det officielle navn. Lange navne ombrydes på mobil og computer.
-- **Data og privatliv:** Interne navne følger redigering, rettigheder, import, læsbar eksport og sikkerhedskopier. Eksisterende kort, udleveringer, IB og historik bevares. S-12/S-13 og offentligt delte kort viser fortsat kun de officielle oplysninger.
-- **Stable-rettelser med i Beta:** Rettelserne til gemmedialog, autosave, fokus/scroll, forældede DAR-beskeder og IB-læsearkiv med korrekt printlayout og knap ved sikkerhedskopi er også med i Beta-koden. Stable er ikke ændret af denne udgivelse.
+- **Congregation customization:** Configure local display labels for home/box, folder and issued. Congregations can disable the carry-folder workflow without losing stored placements or history. Internal status keys and official forms are unchanged.
+- **Bulk safe do-not-call address matching:** Preview and explicitly approve unambiguous DAR matches for manual do-not-call entries across all territory cards. Ambiguous matches are skipped; authorization, atomic saving and one-step undo are preserved.
+- **Internal territory names:** Each territory card can have an optional private name for administrative display and search without replacing its official name. Long names wrap on mobile and desktop.
+- **Data and privacy:** Private names are supported by editing, permissions, imports, readable exports and backups. Existing cards, assignments, do-not-call entries and history remain intact. S-12/S-13 and publicly shared maps keep their official labels only.
+- **Stable fixes included in Beta:** The fixes for save dialogs, autosave, focus/scroll, stale DAR messages and the measured do-not-call readable-archive layout and backup-adjacent action are also included in the Beta code. This release does not modify Stable.
 
 ## 1.12.19-beta.36 · 2026-11-21
 
-- **Rapportens IB-antal:** Vis alle aktive IB-registreringer, også manuelle IB-linjer uden DAR-adressetilknytning. Vis særskilt hvor mange der kan knyttes til kortlagte adresser inden for den gemte distriktsgrænse.
-- **Adgangsbeskyttelse:** Begge IB-tal følger fortsat rettigheden til at se IB, og eksisterende data ændres ikke.
+- **Report do-not-call totals:** Show every active do-not-call entry, including manual lines without a linked DAR address. Separately show how many match mapped addresses within the saved territory boundary.
+- **Access protection:** Both do-not-call totals remain protected by the IB viewing permission; existing records are unchanged.
 
 ## 1.12.34 · 2026-11-20
 
-- Læsearkiv: PDF'en med IB-bagsider bruger nu samme opmålte layout som almindeligt IB-print, inklusive vejgrupper, kolonner, datoer og fortsættelsessider. Manglende sider stopper eksporten uden en ufuldstændig pakke.
-- Indstillinger → Data: Knappen **Eksportér læsearkiv** står direkte ved siden af **Sikkerhedskopi**.
+- Readable archive: The IB-backs PDF now uses the same measured layout as the ordinary IB print, including street groups, columns, dates and continuation pages. Missing pages fail without a partial archive.
+- Settings → Data: **Export readable archive** now sits immediately beside **Backup**.
 
 ## 1.12.33 · 2026-11-20
 
-- Gemning og autosave: Scrollpositionen i både siden og en lang redigeringsdialog bevares under baggrundsgemning; fokus og tekstmarkør bliver i det felt, der redigeres.
+- Saving and autosave: Preserve both page scroll and long editor scroll positions when releasing a modal for a background write, without moving the active input or text caret.
 
 ## 1.12.32 · 2026-11-20
 
-- Gem kort og vejliste: Bekræftelsesboksen lukkes, når den kontrollerede gemning er sat i gang; den kommer ikke tilbage under baggrundsgemningen.
-- Korteditor: Gamle status- og fejlbeskeder ryddes ved skift af kort, tegneværktøj eller adressevalg. Forsinkede fejl fra et tidligere valg bliver ikke vist igen.
-- Manuel vejliste: Automatisk gemning bevarer fokus og tekstmarkør i det felt, der redigeres, i stedet for at flytte indtastningen til distriktnummeret.
+- Save card and street list: The confirmation dialog closes once the validated write has been queued and does not reopen during background saving.
+- Geographic editor: Old status and error messages clear on card changes, drawing-tool switches and address edits. Late failures from an earlier context do not reappear.
+- Manual street list: Autosave preserves focus and the text caret in the field being edited instead of moving typing to the territory number.
 
 ## 1.12.31 · 2026-11-20
 
-- Historikimport opretter ukendte forkyndere i gruppen "Ikke i en tjenestegruppe".
-- To forkyndere kan sammenlægges under et valgfrit navn fra forkynderens side. Udleveringer og historik bevares, og tidligere navne genkendes ved senere import.
-- Tjenestegruppe, gruppefunktion og pionerstatus bevares fra den forkynder, sammenlægningen åbnes fra. Sammenlægningen kan fortrydes som seneste handling.
-- Navigation kan fortsætte under indlevering og andre almindelige gemninger samt kortgemning efter de nødvendige kontroller. Gemmekøen beskytter nyere kladder og profilkonflikter; status er først færdig, når gemning og opdatering er bekræftet.
-- Redigeringsværktøjerne står lige under både kortets grænse og den samlede grænse med tekst, ikoner og trykvenlige knapper.
-- Intervalvisning udelader (lige)/(ulige), når samme vej på kortet har begge slags husnumre. Rene lige eller ulige veje beholder mærket.
-- Home Assistant kan registrere vedvarende svarproblemer uafhængigt af statusafleveringen. Korte interne statuslæsninger udløser ikke fejlalarm. Genimportér det opdaterede driftsblueprint for den nye beskedtype; eksisterende automationer ændres ikke automatisk.
+- History import creates unknown publishers in the group "Ikke i en tjenestegruppe" (Not in a service group).
+- Merge two publishers under a chosen name from a publisher profile. Assignments and history are preserved, and previous names are recognised in later imports.
+- The service group, group role and pioneer status are retained from the publisher whose profile opens the merge. The latest merge can be undone.
+- Navigation can continue during returns and ordinary saves, and during geographic saves after the required checks. The ordered queue protects newer drafts and profile conflicts; completion is shown only after the write and synchronization are confirmed.
+- Editing tools sit directly below both card and whole-territory boundary maps, with text, icons and touch-friendly buttons.
+- Range display omits odd/even labels when the same street on a card contains both parities. Pure odd or even streets retain their label.
+- Home Assistant can detect persistent response problems independently of status delivery. Short internal status reads do not cause a false alarm. Reimport the updated runtime blueprint for the new notification type; existing automations are not changed automatically.
 
 ## 1.12.19-beta.35 · 2026-11-20
 
-- Historikimport opretter ukendte forkyndere i gruppen "Ikke i en tjenestegruppe".
-- To forkyndere kan sammenlægges under et valgfrit navn fra forkynderens side. Udleveringer og historik bevares, og tidligere navne genkendes ved senere import.
-- Tjenestegruppe, gruppefunktion og pionerstatus bevares fra den forkynder, sammenlægningen åbnes fra. Sammenlægningen kan fortrydes som seneste handling.
-- Navigation kan fortsætte under indlevering og andre almindelige gemninger samt kortgemning efter de nødvendige kontroller. Gemmekøen beskytter nyere kladder og profilkonflikter; status er først færdig, når gemning og opdatering er bekræftet.
-- Redigeringsværktøjerne står lige under både kortets grænse og den samlede grænse med tekst, ikoner og trykvenlige knapper.
-- Intervalvisning udelader (lige)/(ulige), når samme vej på kortet har begge slags husnumre. Rene lige eller ulige veje beholder mærket.
-- Home Assistant kan registrere vedvarende svarproblemer uafhængigt af statusafleveringen. Korte interne statuslæsninger udløser ikke fejlalarm. Genimportér det opdaterede driftsblueprint for den nye beskedtype; eksisterende automationer ændres ikke automatisk.
+- History import creates unknown publishers in the group "Ikke i en tjenestegruppe" (Not in a service group).
+- Merge two publishers under a chosen name from a publisher profile. Assignments and history are preserved, and previous names are recognised in later imports.
+- The service group, group role and pioneer status are retained from the publisher whose profile opens the merge. The latest merge can be undone.
+- Navigation can continue during returns and ordinary saves, and during geographic saves after the required checks. The ordered queue protects newer drafts and profile conflicts; completion is shown only after the write and synchronization are confirmed.
+- Editing tools sit directly below both card and whole-territory boundary maps, with text, icons and touch-friendly buttons.
+- Range display omits odd/even labels when the same street on a card contains both parities. Pure odd or even streets retain their label.
+- Home Assistant can detect persistent response problems independently of status delivery. Short internal status reads do not cause a false alarm. Reimport the updated runtime blueprint for the new notification type; existing automations are not changed automatically.
 
 ## 1.12.30 · 2026-11-19
 
-- DAR-grænseforslag undersøger nu, om blokeringen kan løses med nye grænser på nabokort. Forslagene vises på kortet og kræver særskilt godkendelse før samlet gemning. Nabokortenes adresser, IB, udlån og historik bevares.
-- Mislykkede grænseforslag vises med en forklaring. Et DAR-valg uden grænse præsenteres ikke længere som et færdigt forslag. Ukendte adressekoordinater og sammenfaldende indgange forklares særskilt.
+- DAR outline suggestions now check whether new neighbouring boundaries can resolve a blockage. Proposed boundaries appear on the map and require explicit approval before an atomic save. Neighbouring addresses, DNC, assignments and history are preserved.
+- Failed outline proposals show an explanation. A DAR selection without a boundary is no longer presented as a completed proposal. Unknown address coordinates and coincident entrances receive specific explanations.
 
 ## 1.12.19-beta.34 · 2026-11-19
 
-- DAR-grænseforslag undersøger nu, om blokeringen kan løses med nye grænser på nabokort. Forslagene vises på kortet og kræver særskilt godkendelse før samlet gemning. Nabokortenes adresser, IB, udlån og historik bevares.
-- Mislykkede grænseforslag vises med en forklaring. Et DAR-valg uden grænse præsenteres ikke længere som et færdigt forslag. Ukendte adressekoordinater og sammenfaldende indgange forklares særskilt.
+- DAR outline suggestions now check whether new neighbouring boundaries can resolve a blockage. Proposed boundaries appear on the map and require explicit approval before an atomic save. Neighbouring addresses, DNC, assignments and history are preserved.
+- Failed outline proposals show an explanation. A DAR selection without a boundary is no longer presented as a completed proposal. Unknown address coordinates and coincident entrances receive specific explanations.
 
 ## 1.12.29 · 2026-11-18
 
-- Historikskabelonen åbner normalt i Microsoft Excel. Nyeste periode står til venstre, og tidligere udfyldte skabeloner kan fortsat importeres.
-- Fjern prikker i editoren ved at trykke på de hjørner, der skal fjernes fra et korts grænse eller den samlede grænse. Gem derefter grænsen.
-- Små kortændringer og indleveringer genbruger de indlæste geodata, når de geografiske oplysninger er uændrede. Det reducerer unødvendig genindlæsning efter gemning.
+- The history template opens normally in Microsoft Excel. The newest period is on the left, and previously completed templates can still be imported.
+- Remove corners in the editor by tapping corners in a card boundary or the whole territory boundary. Save the boundary afterward.
+- Small card edits and returns reuse loaded geographic data when geographic properties are unchanged. This reduces unnecessary loading after saves.
 
 ## 1.12.19-beta.33 · 2026-11-18
 
-- Historikskabelonen viser den nyeste periode længst til venstre og de ældre perioder mod højre.
-- Importen læser både den nye skabelon og tidligere udfyldte skabeloner med ældste periode først.
+- The history template places the newest period on the left and older periods toward the right.
+- Import supports both the new template and previously completed templates with the oldest period first.
 
 ## 1.12.19-beta.32 · 2026-11-18
 
-- Historikskabelonen åbner normalt i Microsoft Excel efter rettelse af filstrukturen.
-- Vælg Fjern prikker, og tryk på de hjørner, du vil fjerne fra et korts grænse eller den samlede distriktsgrænse. Gem derefter grænsen.
-- Små kortændringer og indleveringer genbruger de indlæste geodata, når kortets geografiske oplysninger er uændrede. Det reducerer unødvendig genindlæsning efter gemning.
+- The history template opens normally in Microsoft Excel after correcting the workbook structure.
+- Choose Remove corners and tap corners to remove them from a card boundary or the whole territory boundary. Save the boundary afterward.
+- Small card edits and returns reuse loaded geographic data when geographic card properties are unchanged. This reduces unnecessary loading after saves.
 
 ## 1.12.28 · 2026-11-17
 
-- **Excel-historik:** Download skabelonen med de normale importrettigheder. Den har fem ud- og indleveringsperioder pr. kort og særskilt markering af gennemgang.
-- **Daglig brug:** Læg flere kort i mappen, se forsidens summer med ind- og udleveringsrollen, og opret IB-opfølgning ved indlevering.
-- **Rapport og DAR:** Vis eller skjul distriktsnumre på rapportkort og udskrift. DAR kan øge afstanden til fravalgte huse omkring korte kanter.
-- **Ydelse:** Hurtigere første korttegning, genbrug af gemmesvaret og færre geodataaflæsninger.
-- **Login og opdateringer:** Vælg at forblive logget på i op til syv dage, og få besked om nye versioner i den samme kanal.
+- **Excel history:** Download the template with the existing import permissions. It includes five assignment and return periods per card and explicit completion marking.
+- **Daily desk:** Move several cards to the carry folder, view aggregate home statistics with the restricted desk role, and create a do-not-call follow-up on return.
+- **Reports and DAR:** Show or hide territory numbers in report maps and printouts. DAR can improve clearance from excluded houses around short edges.
+- **Performance:** Faster initial map rendering, reuse of confirmed save responses and fewer geographic data reads.
+- **Sign-in and updates:** Opt to stay signed in for up to seven days and see when a newer version is available in the same channel.
 
 ## 1.12.19-beta.31 · 2026-11-17
 
-- **Historik:** Excel-skabelon med fem ud- og indleveringsperioder pr. kort og særskilt markering af gennemgang.
-- **Daglig brug:** Vælg flere kort til mappen, og se forsidens summer med ind- og udleveringsrollen.
-- **Rapport og DAR:** Vis eller skjul distriktsnumre i rapportkort og print. DAR kan øge afstanden til fravalgte huse omkring korte kanter.
-- **Ydelse:** Genbrug samme geodataaflæsning, når serveren opbygger et koldt kortsvar.
-- **Login og opdateringer:** Vælg at forblive logget på i op til syv dage, og få en besked om en nyere version i den samme kanal.
+- **History:** An Excel template supports five assignment and return periods per card, with explicit completion marking.
+- **Daily desk:** Move several cards to the carry folder and view aggregate home statistics with the restricted desk role.
+- **Reports and DAR:** Show or hide territory numbers in report maps and printouts. DAR can improve clearance from excluded houses around short edges.
+- **Performance:** Reuse a single geographic data read when building a cold map response.
+- **Sign-in and updates:** Opt to stay signed in for up to seven days and see when a newer version is available in the same channel.
 
 ## 1.12.19-beta.30 · 2026-11-17
 
-- **Korteditor:** Tegner først adressepunkter, når kortudsnittet er tilpasset. Øvrige adresser vises fortsat ved panorering og zoom.
-- **Gemning:** Browseren genbruger det allerede læste JSON-svar efter en bekræftet gemning.
+- **Map editor:** Draws address markers after fitting the initial viewport. Other addresses remain visible when panning and zooming.
+- **Saving:** The browser reuses the JSON response it already read after a confirmed save.
 
 ## 1.12.19-beta.29 · 2026-11-17
 
-- **Korteditor:** Genbruger adressegrupper og opslag af, hvilket distriktskort en adresse tilhører. Det reducerer arbejdet ved åbning og genoptegning af store kort. Alle adresser kan stadig ses ved panorering og zoom.
+- **Map editor:** Reuses address groups and card ownership lookups. This reduces work when opening and redrawing large maps. All addresses are still available when panning and zooming.
 
 ## 1.12.26 · 2026-11-16
 
-- **DAR-forslag:** Grænsen omslutter valgte adresser og kan skære hele klynger af fravalgte adresseprikker fra. Forslaget søger afstand til nabogrænser og fravalgte prikker. Ved tæt bebyggelse kan grænsen stadig ligge tæt på en adresse.
-- **Korteditor:** Forslaget kontrolleres ved gemning. Hvis en valgt adresse kræver overlap med et nabodistrikt, viser editoren en advarsel. Eksisterende grænser erstattes, når brugeren gemmer et nyt forslag.
-- **S-12:** Forkortede husnummerintervaller bevarer markeringen lige eller ulige.
+- **DAR suggestions:** The boundary encloses selected addresses and can cut out whole clusters of unselected address markers. Suggestions seek clearance from neighboring boundaries and unselected markers. In dense streets, the boundary can still run close to an address.
+- **Map editor:** Suggestions are checked on save. The editor warns if a selected address requires overlap with a neighboring territory. Existing boundaries are replaced when the user saves a new suggestion.
+- **S-12:** Short house number ranges retain the even or odd label.
 
 ## 1.12.27 · 2026-11-16
 
-- **Fast sprog:** En rolle kan låse appens sprog til dansk eller engelsk.
-- **Udleveringsrolle:** Begræns brugeren til Forside, Ind/udlevering og Forkyndere. Rollen kan udlevere og aflevere eksisterende kort.
-- **Opfølgninger:** Brugere med adgang til kortdata kan se kort uden geografisk grænse, også når systemet blev sat op til daglig udlevering.
+- **Fixed language:** A role can set the app language to Danish or English.
+- **Checkout role:** Restrict the user to Home, check-in and check-out, and publishers. The role can issue and return existing cards.
+- **Follow-ups:** Users with access to geographic card data can see cards without a geographic boundary even when the system was set up for daily lending.
 
 ## 1.12.19-beta.28 · 2026-11-16
 
-- **Roller:** Administratoren kan låse sproget til dansk eller engelsk og vælge en udleveringsrolle med adgang til Forside, Ind/udlevering og Forkyndere.
-- **Opfølgninger:** Brugere med adgang til kortdata kan se kort uden geografisk grænse, også når systemet blev sat op til daglig udlevering.
+- **Roles:** Administrators can set a fixed Danish or English language and restrict a role to Home, check-in and check-out, and publishers.
+- **Follow-ups:** Users with access to geographic card data can see cards without a geographic boundary even when the system was set up for daily lending.
 
 ## 1.12.19-beta.27 · 2026-11-16
 
-- **DAR-grænser:** Når det ikke er muligt at holde den ønskede afstand hele vejen rundt, forsøger Foreslå grænse at rykke enkelte kanter væk fra de fravalgte adresseprikker. Hvert snit kontrolleres mod valgte adresser og nabogrænser.
+- **DAR boundaries:** If the desired clearance cannot be applied around the whole outline, Suggest boundary tries moving individual edges away from unselected address markers. Every adjustment is checked against selected addresses and neighboring boundaries.
 
 ## 1.12.19-beta.26 · 2026-11-16
 
-- **DAR-grænser:** Foreslå grænse forsøger at holde omkring seks meters afstand til fravalgte adresseprikker, så husene kan få plads på et senere nabokort. Tætliggende huse kan kræve mindre afstand.
+- **DAR boundaries:** Suggest boundary aims to leave about six metres around unselected address markers so their houses have room on a future neighboring card. Closely spaced houses may need less clearance.
 
 ## 1.12.19-beta.25 · 2026-11-16
 
-- **DAR-grænser:** Foreslå grænse vurderer mellemrum mellem fravalgte adresseprikker samlet. Et samlet snit kan holde både klyngen og mellemrummene udenfor, mens de valgte adresser bevares indenfor.
+- **DAR boundaries:** Suggest boundary checks the spaces between nearby excluded addresses as a group. A single cut can leave both the cluster and the spaces outside while keeping the selected addresses inside.
 
 ## 1.12.19-beta.24 · 2026-11-16
 
-- **DAR-grænser:** Foreslå grænse kan skære et helt stykke med fravalgte adresser fra i ét snit. Den nye kant kontrolleres mod alle valgte husprikker, andre indlæste adresser og nabogrænser.
+- **DAR boundaries:** Suggest boundary can cut off a stretch of excluded addresses with one straight edge. The new edge is checked against all selected houses, other loaded addresses and neighboring territories.
 
 ## 1.12.19-beta.23 · 2026-11-16
 
-- **DAR-grænser:** Foreslå grænse former et sammenhængende areal omkring de valgte huse og skærer andre indlæste adresseprikker fra. Hvis der ikke findes et sikkert forslag, beholder korteditoren den aktuelle tegning. Forslag, der skal omslutte en valgt adresse i et nabodistrikt, viser en advarsel om overlap.
+- **DAR boundaries:** Suggest boundary shapes a connected area around the selected houses and cuts out other loaded address markers. If no safe suggestion can be found, the map editor keeps the current draft. A suggestion that must enclose a selected address inside a neighboring territory shows an overlap warning.
 
 ## 1.12.23 · 2026-11-15
 
-- **S-12-forsiden:** Vælg et kort første–sidste-interval for hver DAR-vejlinje. Se ændringen straks i forhåndsvisningen, og gem den til print og eksport. Lige og ulige sider kan vælges hver for sig.
+- **S-12 card front:** Show a shorter first–last range for each DAR street line. Preview the change immediately and save it for print and export. Odd and even sides can be set independently.
 
 ## 1.12.24 · 2026-11-15
 
-- **Adresseændringer:** Brug **Afvis alle adresser uden for distriktsgrænsen** til at gennemgå og afvise de afventende DAR-adresser, der ligger uden for den gemte grænse. Adresser på grænsen samt usikre flytninger gennemgås fortsat enkeltvis.
-- **Opgaver:** Brug **Marker udført eller svar** til at afslutte en opgave med en valgfri note eller et svar. Den, der fordelte opgaven, kan finde svaret under **Svar til mig**. Svaret kan slettes fra opgavehistorikken.
-- **DAR-forslag:** Fejl i vejlisten viser nu kortnummer, vejnavn, postnummer og det interval, der blev slået op.
-- **S-12:** Vælg visningen af lige og ulige husnumre hver for sig, og se ændringen straks. Det gemte interval bruges i print og eksport. Delte PDF’er kan opdateres fra kortet.
+- **Address changes:** Use **Reject all addresses outside the territory boundary** to review and reject pending DAR addresses outside the saved boundary. Addresses on the boundary and uncertain moves still get individual review.
+- **Tasks:** Use **Mark done or reply** to complete a task with an optional note or reply. The person who assigned it can find the reply under **Replies to me**. Replies can be deleted from task history.
+- **DAR suggestions:** Street-list errors now show the card number, street name, postcode and requested range.
+- **S-12:** Choose how to display odd and even house numbers separately and preview the result immediately. Saved ranges appear in print and exports. Update shared PDFs from the card.
 
 ## 1.12.25 · 2026-11-15
 
-- **DAR-forslag:** Den automatiske grænse holder andre kendte huse og lokalt gemte bygninger uden for kortet.
-- **Nabokort:** Forslaget søger en omvej med mindst tre meters afstand til nabogrænser. En smal krydsning vises med en besked, når kortudsnittet kræver den for at forbinde de valgte huse.
-- **Korteditor:** Brug **Foreslå grænse** til at beregne en ny grænse for adressevalget. Et forslag kontrolleres igen ved gemning. Hvis der ikke er en sikker grænse, kan den tegnes i hånden.
+- **DAR suggestions:** The automatic boundary keeps other known houses and locally saved buildings outside the territory.
+- **Neighboring territories:** The suggestion looks for a detour at least three meters from shared boundaries. It shows a warning if the selected houses require a narrow crossing within the local map area.
+- **Map editor:** Use **Suggest boundary** to recalculate the boundary for the selected addresses. The suggestion is checked again on save. If a safe suggestion is unavailable, draw the boundary by hand.
 
-- **Læsearkiv:** Dan kortene samlet ud fra lokale kortdata, og få kortgrænser og adressepunkter i KML. Store arkiver pakkes på disk.
-- **Sikkerhedskopi:** ZIP-navnet indeholder dato og klokkeslæt. Vælg Gem som i browsere med filvælger, eller brug browserens downloadindstillinger. Import understøtter ZIP-filer op til 512 MB.
-- **Distrikter:** Åbn markerer kortet på listen, så markeringen passer, når du lukker kortet.
-- **Samtidige rettelser:** Åbne redigeringer bevarer deres eget grundlag, mens brugerne arbejder på forskellige kort.
+- **Readable archive:** Generate cards together from local map data and export boundaries and address points as KML. Large archives are assembled on disk.
+- **Backup:** ZIP names include date and time. Use Save as in browsers with a file picker, or use browser download settings. Import supports ZIP files up to 512 MB.
+- **Territories:** Open selects the card in the list so the selection is visible when you close it.
+- **Concurrent edits:** Open editors retain their own starting point while users work on different cards.
 
 ## 1.12.19-beta.22 · 2026-11-15
 
-- **DAR – tilbage til det klassiske omrids:** Grænseforslaget tager igen udgangspunkt i den oprindelige brede polygon omkring de valgte adresser. Hvis en anden indlæst DAR-adresse eller en eksisterende distriktsgrænse ligger indenfor, prøver algoritmen nu at lave et lokalt indhak i stedet for at kassere hele formen og tegne en smal rute.
-- **Præcise begrænsninger:** Kun andre kendte, aktive indlæste adresseprikker og nabodistrikters polygoner fungerer som hindringer. Vejbelægning, baggrundskort og bygningskonturer uden selvstændig adressetilknytning indskrænker ikke forslaget. Uundgåelige krydsninger markeres fortsat til manuel kontrol. Tidligere gemte grænser ændres ikke automatisk.
+- **DAR – restored classic envelope:** Start with the original broad convex outline around the selected addresses. When another locally loaded DAR address or an existing neighboring territory intersects the area, carve a local notch instead of replacing the whole outline with a narrow connecting path.
+- **Precise restrictions:** Only other known active loaded address points and neighboring territory polygons constrain the result. Roads, map backgrounds and buildings without separate relevant address assignments do not automatically constrict the proposal. Unavoidable crossings still require explicit review; saved polygons are never silently redrawn.
 
 ## 1.12.19-beta.21 · 2026-11-15
 
-- **Ny DAR-grænsealgoritme:** Foreslå grænse tegner nu rummelige, enkle distrikter i stedet for tynde korridorer. I åbne områder forsøger den brede, lige linjeforløb; ved tæt bebyggelse tilpasses grænsen til de valgte adresser.
-- **Relevante hindringer:** Tomme bygninger, veje, græsarealer og andet kortgrundlag spærrer ikke længere automatisk for grænsen. Kendte adresser uden for valget og tilhørende bygninger holdes fortsat ude, og nabodistrikter får fortsat afstand eller synlig advarsel ved uundgåelig krydsning. Kontrollér altid forslaget før gemning.
+- **Rebuilt DAR outline suggestions:** Prefer spacious, simple polygons instead of thin paths. Rural proposals receive wider straight-edged envelopes; dense urban proposals adapt to selected entrances.
+- **Relevant obstacles only:** Buildings without known unselected entrances, roads, grass and other map background no longer automatically constrict the territory. Unselected addresses and linked footprints remain excluded; neighboring territories retain their clearance or an explicit unavoidable-crossing warning. Review proposals before saving.
 
 ## 1.12.19-beta.20 · 2026-11-15
 
-- **S-12 / husnumre:** Valget **Vis fra første til sidste** bevarer nu (lige) og (ulige) for den pågældende husnummerside. På blandede veje vises begge markeringer ved forkortede intervaller, så det tydeligt fremgår hvilke numre der hører til hver side. Forhåndsvisning, print, PDF, delte kort og læsearkiv anvender samme oplysning; de faktiske adresser og besøgstal ændres ikke.
+- **S-12 / house numbers:** **Show first–last range** now preserves the (odd) and (even) labels for each selected side. Combined road lines display both labels whenever a range is shortened. Preview, print, PDF, shared cards and readable exports retain the distinction; address membership and visit totals remain unchanged.
 
 ## 1.12.19-beta.19 · 2026-11-15
 
-- **DAR-grænser:** Forbindelser mellem de valgte huse søger mod den gemte vej, når der er plads. Grænseforslaget kan forbinde husene skråt og holder afstand til øvrige huse og nabogrænser.
+- **DAR boundaries:** Connections between selected houses favor the saved road when there is room. Suggestions can connect houses diagonally and keep clearance from other houses and neighboring boundaries.
 
 ## 1.12.19-beta.18 · 2026-11-15
 
-- **DAR-grænser:** Grænseforslaget erstatter små trappetrin med længere linjer, hvor der er plads. Det beholder knæk ved huse og nabogrænser, når det kræves for at respektere adressevalget og afstanden.
+- **DAR boundaries:** Suggestions replace small steps with longer lines where space allows. They keep corners where needed to preserve address selection and clearance from neighboring boundaries.
 
 ## 1.12.19-beta.17 · 2026-11-15
 
-- **DAR-forslag:** Den automatiske grænse holder andre kendte huse og lokalt gemte bygninger uden for kortet.
-- **Nabokort:** Forslaget søger en omvej med mindst tre meters afstand til nabogrænser. En smal krydsning vises med en besked, når kortudsnittet kræver den for at forbinde de valgte huse.
-- **Korteditor:** Brug **Foreslå grænse** til at beregne en ny grænse for adressevalget. Et forslag kontrolleres igen ved gemning. Hvis der ikke er en sikker grænse, kan den tegnes i hånden.
+- **DAR suggestions:** The automatic boundary keeps other known houses and locally saved buildings outside the territory.
+- **Neighboring territories:** The suggestion looks for a detour at least three meters from shared boundaries. It shows a warning if the selected houses require a narrow crossing within the local map area.
+- **Map editor:** Use **Suggest boundary** to recalculate the boundary for the selected addresses. The suggestion is checked again on save. If a safe suggestion is unavailable, draw the boundary by hand.
 
 ## 1.12.19-beta.16 · 2026-11-15
 
-- **Læsearkiv:** Dan kortene samlet ud fra lokale kortdata, og få kortgrænser og adressepunkter i KML. Store arkiver pakkes på disk.
-- **Sikkerhedskopi:** ZIP-navnet indeholder dato og klokkeslæt. Vælg Gem som i browsere med filvælger, eller brug browserens downloadindstillinger. Import understøtter ZIP-filer op til 512 MB.
-- **Distrikter:** Åbn markerer kortet på listen, så markeringen passer, når du lukker kortet.
-- **Samtidige rettelser:** Åbne redigeringer bevarer deres eget grundlag, mens brugerne arbejder på forskellige kort.
+- **Readable archive:** Generate cards together from local map data and export boundaries and address points as KML. Large archives are assembled on disk.
+- **Backup:** ZIP names include date and time. Use Save as in browsers with a file picker, or use browser download settings. Import supports ZIP files up to 512 MB.
+- **Territories:** Open selects the card in the list so the selection is visible when you close it.
+- **Concurrent edits:** Open editors retain their own starting point while users work on different cards.
 
 ## 1.12.19-beta.15 · 2026-11-15
 
-- **Distriktskort:** Se virkningen på selve forsiden, så snart du vælger et husnummerinterval. **Gem og fremvis kort** åbner den gemte forside, og tidligere delte PDF’er får en genvej til at blive opdateret.
+- **Territory cards:** See the card front change as soon as you select a house-number range. **Save and show card** opens the saved front, and previously shared PDFs get a shortcut to update them.
 
 ## 1.12.22 · 2026-11-14
 
-- **Opgaver:** Vedhæft op til fem PNG- eller JPEG-billeder. Se dem i opgavelisten og på det tilknyttede kort. Billederne gemmes lokalt og følger med i den almindelige sikkerhedskopi.
-- **IB:** Gennemgå DAR-forslag for hele kortet i en tabel. Alle entydige ændringer er valgt på forhånd, og hver adresse kan fravælges.
-- **Vejlinjer på kortets forside:** Saml lige og ulige numre for samme vej på én linje, og læg besøgsantallet sammen. Veje med kun lige eller ulige adresser beholder deres mærkning.
+- **Tasks:** Attach up to five PNG or JPEG images. View them in the task list and on the linked card. Images are stored locally and included in regular backups.
+- **Do-not-call:** Review the whole card's Danish Address Register (DAR) suggestions in one table. Unambiguous changes are selected by default, and each address can be deselected.
+- **Streets on the card front:** Show odd and even ranges and their total visits on one line per street. Streets with only one side keep the odd or even label.
 
 ## 1.12.19-beta.14 · 2026-11-14
 
-- **Forsidens vejlinjer:** Tilføj et valg pr. geografisk vejlinje mellem **Vis de valgte numre** (standard) og **Vis fra første til sidste**. Eksempel: de valgte adresser 3, 7, 9, 15, 25, 67 kan vises på S-12 som 3–67, uden at mellemliggende husnumre bliver tilføjet til distriktet.
-- Valget gemmes kun som visning, knyttet til vejlinjens DAR-adresse-ID'er. Besøgstal, udvalgte adresser, geografiske grænser, IB og historik er uændrede. Eksisterende manuelle tilføjelser til vejlinjer bevares, og en uafklaret DAR-opdeling overskriver ikke indstillingen.
-- Samme tekst anvendes i S-12, PDF/print, offentlige PNG-kort, backup og CSV-læsearkiv. Ændring kræver genprint. Danske/engelske regressionstests med fiktive vejnumre og uændret adresseudvalg. Stable er urørt.
+- **Front street lines:** Add a per-line **Show selected house numbers** (default) versus **Show first–last range** option. The selected addresses 3, 7, 9, 15, 25 and 67 can appear as 3–67 on S-12 without assigning any intervening house numbers to the territory.
+- Persist only a presentation setting linked to the underlying DAR address IDs. Preserve exact membership, visits, boundaries, do-not-call entries and histories; keep existing manual labels and treat ambiguous DAR splits as unresolved.
+- Apply the same label in S-12, PDF/print, published PNG cards, backup and readable CSV. Mark the front for reprint on changes. Add synthetic bilingual regression coverage. Stable is unchanged.
 
 ## 1.12.19-beta.13 · 2026-11-14
 
-- **Adresseændringer / Opfølgninger:** Tilføj knappen »Afvis alle adresser uden for distriktsgrænsen« med forhåndsvisning af konkrete afventende adresser, antal og manuel bekræftelse. Grænsen kontrolleres på serveren ud fra den gemte samlede distriktsgrænse, aldrig ud fra fælles vejnavn.
-- Behold adresser på selve grænsen. Flytninger fra adresser indenfor grænsen og poster med manglende/usikre koordinater skal fortsat gennemgås enkeltvis. Afvisningen fjerner kun afventende ændringer og bevarer kort, IB, historik, udleveringer og hentede DAR-adresser.
-- Afvisningen er atomisk og afviser forældede forhåndsvisninger, dobbelthandlinger og samtidige adressekontroller. Funktionen er rettighedsstyret og testet med fiktive adresser på samme vej, på/uden for grænsen og ved ændring af grænsen. Stable er ikke ændret.
+- **Address changes / Follow-ups:** Add “Reject all addresses outside the territory boundary” with a server-calculated preview, sample addresses, counts and explicit confirmation. Match each pending DAR change against the saved overall boundary polygon, not its road name.
+- Retain addresses on the boundary and require manual review of changes moved from inside the boundary or with uncertain coordinates. Only pending changes are dismissed; stored DAR addresses, cards, do-not-call records, assignments and history remain unchanged.
+- Atomic confirmation validates the current boundary and pending records, prevents stale previews and concurrent address checks, and follows profile permissions. Regression tests cover fictional inside/edge/outside addresses on the same road. Stable remains unchanged.
 
 ## 1.12.19-beta.12 · 2026-11-14
 
-- **DAR-adresseforslag:** Vis kortnummer, konkret vejnavn, bekræftet postnummer og de husnummerintervaller fra vejlisten, der var under behandling, når en vej ikke kan findes i DAR. Behold den oprindelige fejlårsag og gør tydeligt, at DAR ikke dermed har udpeget et bestemt fejlagtigt husnummer.
-- Behold fejlbeskeden på skærmen, indtil brugeren prøver igen eller forlader visningen. Vis tilsvarende præcis vej, postnummer og interval, hvis ingen aktive DAR-adresser matcher nummerintervallet, eller intervallet er ugyldigt.
-- Regressionstest med opdigtede vejnavne og husnumre, dansk/engelsk, sikker HTML-visning, mobil/desktop, ingen utilsigtet kortgemning. Ingen ændringer i Stable.
+- **DAR street suggestions:** Identify the exact card, street name, confirmed postcode and original street-list number range when a DAR road lookup fails. Retain the source error and explain that the range is not evidence DAR rejected any particular house number.
+- Keep the failure message visible for retry and report the street, postcode and range when an interval has no active DAR addresses or is invalid.
+- Add fictional-data regression coverage for Danish/English, safe HTML rendering, mobile/desktop and no unintended card saves. Stable is unchanged.
 
 ## 1.12.19-beta.11 · 2026-11-14
 
-- **Opgaver og svar:** Erstat den lille runde knap med en synlig knap med flueben og teksten »Marker udført eller svar«. Gør afslutning og valgfrit svar let at finde på computer, tablet og mobil.
-- Brug en særskilt »Genåbn«-knap for afsluttede opgaver, og vis »Ikke forfalden« for opgaver, der endnu ikke kan afsluttes. Knappen åbner stadig den eksisterende svar-/bekræftelsesdialog og ændrer ikke opgaven, før brugeren gemmer.
-- Bevar opgavehistorik, rettigheder, gentagelser og eksisterende kortdata. Udvid browsertesten med dansk mobilknap, engelske tilstande og svar-flow.
+- **Tasks and replies:** Replace the ambiguous round icon with a visible checkmark button labeled “Mark done or reply”, on desktop, tablet and mobile.
+- Show a distinct “Reopen” button for completed tasks and “Not due yet” for future recurring tasks. Clicking the new button continues to open the existing optional reply/confirmation dialog; the task is not completed until the user confirms.
+- Preserve task history, permissions, recurrence and card data. Extend browser tests for the Danish mobile button, English states and reply flow.
 
 ## 1.12.19-beta.10 · 2026-11-14
 
-- **DAR-adresser fra vejliste:** Fjern genbrugsoptimeringen fra beta.9 efter brugerfeedback om manglende hastighedsforbedring. Genindfør den oprindelige funktion, der henter alle bekræftede veje på ny fra DAR, før adresser foreslås.
-- Fjern afkrydsning for genhentning, lokal optællingsbesked og tilhørende cachekode. Bevar normal forhåndsvisning, konfliktkontrol og eksplicit godkendelse før kortgemning. Øvrige betaændringer og Stable påvirkes ikke.
+- **DAR street-list suggestions:** Revert beta.9's local-reuse optimization following feedback that it brought no noticeable speed improvement. Restore the original workflow that downloads every confirmed street from DAR before proposing address selection.
+- Remove the refresh checkbox, local reuse count and related cache logic. Keep preview, conflict checks and explicit approval before saving the card. Other beta features and Stable remain unchanged.
 
 ## 1.12.19-beta.9 · 2026-11-14
 
-- **DAR-adresser fra vejliste:** Genbrug komplette, lokalt hentede DAR-veje uden en ny forespørgsel. Hent automatisk kun manglende veje; en delvis adresseimport tæller ikke som en komplet vej.
-- Tilføj et tydeligt valg, hvis alle veje ønskes hentet på ny fra DAR. Vis hvor mange veje der blev genbrugt og hentet. Postnummer, aktive adresseintervaller og den normale godkendelse før kortgemning kontrolleres fortsat.
-- Udvid prøver med opdigtede veje, delvise downloads, blandede lokale/manglende veje og mobil-/desktop-browserforløb. Stable ændres ikke af betaudgivelsen.
+- **DAR street-list suggestions:** Reuse complete streets previously downloaded locally without another source request. Fetch only missing streets automatically; a partial address import does not qualify as a complete street.
+- Offer an explicit option to refresh all streets from DAR. Report how many streets were reused versus downloaded, while retaining postcode validation, active address-range selection and the review-before-save workflow.
+- Expand fictional-data tests to cover partial and mixed downloads and responsive browser flows. This beta does not change Stable.
 
 ## 1.12.19-beta.8 · 2026-11-14
 
-- **Opgaver:** Skriv et valgfrit svar ved afslutning. Den, der fordelte opgaven, kan finde det under Svar til mig. Slet svaret fra afslutningshistorikken, hvis det skal fjernes.
+- **Tasks:** Add an optional reply when completing a task. The person who assigned the task can find it under Replies to me. Delete the reply from the completion history when needed.
 
 ## 1.12.19-beta.7 · 2026-11-14
 
-- **Opgaver:** Vedhæft op til fem PNG- eller JPEG-billeder. Se dem i opgavelisten og på det tilknyttede kort. Billederne gemmes lokalt og følger med i den almindelige sikkerhedskopi.
-- **IB:** Gennemgå DAR-forslag for hele kortet i en tabel. Alle entydige ændringer er valgt på forhånd, og hver adresse kan fravælges.
-- **Vejlinjer på kortets forside:** Saml lige og ulige numre for samme vej på én linje, og læg besøgsantallet sammen. Veje med kun lige eller ulige adresser beholder deres mærkning.
+- **Tasks:** Attach up to five PNG or JPEG images. View them in the task list and on the linked card. Images are stored locally and included in regular backups.
+- **Do-not-call:** Review the whole card's Danish Address Register (DAR) suggestions in one table. Unambiguous changes are selected by default, and each address can be deselected.
+- **Streets on the card front:** Show odd and even ranges and their total visits on one line per street. Streets with only one side keep the odd or even label.
 
 ## 1.12.21 · 2026-11-12
 
-- **Samlet Stable efter Beta 1.12.19-beta.6:** Saml forbedringerne fra beta.5 og beta.6 i en ny Stable-udgave, med samme programkode som den kontrollerede beta samt særskilt Stable-version.
-- **Forkyndere og kort:** Gruppedelte lister og korrekte optællinger, bekræftet sletning, massehandling til mappen og separate offentlige/interne distriktsnumre med stabile kort-ID'er.
-- **Gennemgange og rapporter:** Bedre historikredigering, vejledning til KTM-besøg, eksplicit rapportperiode og genskabt tidslinje med »Sidste KTM besøg«.
-- **Kort, DAR og print:** S-13-forhåndsvisning på mobil, OSM-genprøvning eller rapport uden baggrundskort, valgfrie DAR-forsidetekster og begrænsede S-12-layoutjusteringer.
-- **Opgaver og deling:** Reversibelt »Se bort fra« på opfølgninger, tydelig uploadstatus og sikker genprøve i Google Drive samt kontrollerede forslag til distriktsopdeling.
-- Bevar Stable og Beta som separate installationer med egne data, login og porte. Mac-server-udgivelse kræver fortsat sin særskilte fysiske godkendelse.
+- **Stable promotion of Beta 1.12.19-beta.6:** Combine the beta.5 and beta.6 improvements into a new Stable version, retaining the verified beta application code with separate Stable version metadata.
+- **Publishers and territories:** Grouped lists and accurate totals, confirmed deletion, bulk folder actions and distinct public/internal territory numbers with persistent technical card IDs.
+- **Completions and reports:** Improved history editing, KTM visit guidance, explicit report-period choice and restored month timeline with the last KTM visit indicator.
+- **Maps, DAR and printing:** Mobile S-13 preview, OSM retry or background-free report generation, optional DAR front-line text and bounded S-12 layout adjustments.
+- **Tasks and sharing:** Reversible follow-up dismissals, accurate Google Drive upload progress and guarded retries, plus reviewed territory split suggestions.
+- Keep Stable and Beta installations, records, logins and ports separate. The macOS server track still requires independent physical validation.
 
 ## 1.12.19-beta.6 · 2026-11-12
 
-- **DAR på kortets forside:** Tilføj valgfri fritekst til vejnavn og husnumre. Forsiden viser DAR-vejlinjen efterfulgt af din tekst. Tidligere gemt fritekst bevares som et supplement.
+- **DAR on the card front:** Add optional free text for the street name and house numbers. The card front keeps the DAR line and appends your text. Previously saved text is retained as a supplement.
 
 ## 1.12.19-beta.5 · 2026-11-12
 
-- **Forkyndere:** Vis korrekte totaler og filtrerede optællinger, gruppér efter menighedsgruppe og kræv bekræftelse før sikker sletning. Bevar rettigheder og historiske udleveringer.
-- **Gennemgange og historik:** Giv en mere overskuelig historikvisning med kontrolleret redigering af kendte datoer og bevar oprindelige registreringer.
-- **KTM-besøg:** Vis tydeligt »Vælg tirsdagen i KTM-ugen«, uden at slette tidligere bemærkninger andre steder.
-- **Mobil og kortgrundlag:** Vis S-13 direkte på telefon/tablet og giv mulighed for at prøve OpenStreetMap igen eller generere rapporten uden baggrundskort ved fejl og timeout.
-- **Massehandling:** Læg flere specifikt udvalgte distriktskort i mappen med konfliktkontrol, rettigheder, bekræftelse og korrekt status.
-- **Distriktsnumre:** Adskil offentligt og internt distriktnummer, og bevar kortets tekniske ID, adresse- og udleveringsrelationer ved kontrolleret omnummerering.
-- **Rapportprint:** Vælg kalenderår, tjenesteår, seneste 12 måneder eller alle tre bevidst; bevar månedstidslinjen og markeringen »Sidste KTM besøg«.
-- **Opfølgninger:** Tilføj reversibelt »Se bort fra« med historik, genaktivering og adgangskontrol uden at skjule kritiske fejl.
-- **Google Drive:** Vis faktiske trin ved kortgenerering og upload, undgå dobbeltbehandling, og tillad sikker genprøve med fornyet forhåndsgodkendelse.
-- **DAR-forsidetekst:** Overstyr vej- og husnummeretiketter manuelt uden at ændre de originale DAR-adresser, og bevar ens udtryk på kort og eksport.
-- **S-12-layout:** Justér små, begrænsede tekst- og QR-positioner pr. skabelon med nulstilling; bevar læsbar QR og korrekt A4/IB-fortsættelse.
-- **Opdelingsforslag:** Indstil lokalt maksimum for besøg pr. kort, og ignorer eller genaktivér konkrete forslag uden automatisk omfordeling.
-- Kør syntetiske sikkerheds-, adgangs-, PDF-, print-, responsiv-, platform- og backup-regressionstests. Dette er **Beta**; Stable ændres ikke.
+- **Publishers:** Show accurate totals and filtered counts, group by service group and require confirmation for safe deletion while preserving permissions and assignment history.
+- **Completions and history:** Improve history overview and safely edit known dates without overwriting original records.
+- **KTM visits:** Clearly instruct users to choose Tuesday in the KTM week without removing historical notes elsewhere.
+- **Mobile and basemaps:** Preview S-13 directly on phones/tablets and retry OpenStreetMap or generate reports without a basemap on error or timeout.
+- **Bulk folder actions:** Place multiple explicitly selected territory cards into the folder with conflict checks, authorization, confirmation and consistent status.
+- **Territory identifiers:** Separate public and internal territory numbers while preserving stable technical card IDs and linked data through validated renumbering.
+- **Report printing:** Explicitly select calendar year, service year, rolling 12 months or all three, preserving the monthly timeline and last KTM visit highlight.
+- **Follow-ups:** Reversibly dismiss individual follow-ups with an audit history, reactivation and access control without hiding critical errors.
+- **Google Drive:** Show real card-generation and upload stages, prevent duplicate work and allow safe retries with renewed preview approval.
+- **DAR front labels:** Override road and house-number display labels without modifying authoritative DAR addresses, maintaining consistent print and export layouts.
+- **S-12 layout:** Make small bounded template-specific text and QR position adjustments with reset, preserving QR readability and A4/IB continuation pages.
+- **Split suggestions:** Configure a local maximum number of visits per card and dismiss or restore individual proposals without automatic redistribution.
+- Run synthetic security, access control, PDF, printing, responsive, desktop and backup regression tests. This is **Beta**; Stable is unchanged.
 
 ## 1.12.20 · 2026-11-09
 
-- Overfør de afprøvede forbedringer fra Beta 1.12.19-beta.4 til Stable: personlig påmindelse om åbne opgaver med adgangsstyret automatisk opdatering og genvej til brugerens egne opgaver.
-- Bevar og vis korrekt de vejledende kortantal for forkynderroller ved brugerkonti. Vejledningen begrænser ikke udlevering.
-- Vælg allerede eksisterende kort til den daglige mappe uden dubletter; sortér distriktskort efter længst tid siden gennemgang uden at miste filtrene.
-- Forbedr IB-bagsidens udskrivning i originalstørrelse med korrekt sideopdeling, og bevar historiske opgavelister og profilrettigheder.
-- Hold Stable og Home Assistant Beta adskilt med egne data og porte. Versionsnummer og afprøvede Stable-pakker opdateres særskilt.
+- Promote the tested 1.12.19-beta.4 code to Stable: personal open-task greeting with authorized automatic refresh and shortcut to the user's filtered task list.
+- Suggested card counts by publisher role now persist and display correctly with accounts, and never restrict issuance.
+- Select existing cards into the daily-use folder without duplicating cards; sort territory cards by longest time since completion while preserving filters.
+- Improve original-size IB-card back pagination and protect historic task listings and profile access.
+- Keep Stable and Home Assistant Beta separately installed, with separate data and ports. Update release version and tested stable artifacts.
 
 ## 1.12.19-beta.4 · 2026-11-09
 
-- Vis brugerens egne aktuelle, åbne opgaver ved den personlige velkomst, og giv en genvej til filtrene **Åbne** og **Mine opgaver**.
-- Hold optællingen privat og rettighedsstyret. Opdater automatisk via den eksisterende profilstatus, også når en anden bruger ændrer opgaver.
-- Bevar historiske opgaver, noter, opfølgninger, tidsfrister og menutællere; ret JavaScript-kontraktfejlen fra det nye personfilter.
-- Test med opdigtede administrator-/redaktørkonti, forskellige læserettigheder, opgavetællinger, ændret ansvar og mobil/desktop. Stable 1.12.19 påvirkes ikke.
+- Show the authenticated user's own currently actionable tasks next to the personal home welcome, with a shortcut opening the Open / Mine task filters.
+- Keep the count private, permission-gated and automatically refreshed via the existing profile heartbeat, including changes made by other logged-in users.
+- Preserve the original task listing and its historical notes, followups, due-date behavior and navigation counts; fix the JavaScript contract failure introduced by the new personal filter.
+- Test fictional administrator/editor profiles, read permissions, zero/one counts, task completion, role reassignment and phone/desktop navigation. Stable 1.12.19 remains unchanged.
 
 ## 1.12.19-beta.3 · 2026-11-09
 
-- Ret en fejl, hvor vejledende kortantal blev nulstillet til rollefordelingen efter gemning med brugerprofiler. Gemte tal bevares og vises korrekt efter opdatering.
-- Vis de vejledende antal til brugere med adgang til forkyndere, uden at give ekstra redigeringsrettigheder eller adgang til anden administration.
-- Tilføj HTTP- og browsertests af gemning, genindlæsning og mobilvisning med opdigtede konti. Anbefalingerne begrænser aldrig udlevering.
+- Fix profile-mode settings silently reverting publisher card guidance to the default role counts after saving. Persisted values now pass through the authenticated settings snapshot and refresh correctly.
+- Share the configured advisory counts with users allowed to view publishers, without granting permission to edit settings or exposing unrelated administration data.
+- Add real authenticated HTTP save/refresh and responsive browser save/reload regression tests with fictional accounts; recommendations never block issuing extra cards.
 
 ## 1.12.19-beta.2 · 2026-11-09
 
-- Udnyt bagsiden af det originale IB-kort på 94 × 146 mm bedre. Alle oplysninger bevares, og ekstra kortsider laves kun ved behov; A4 er fortsat kontrolark.
-- Erstat oprettelse af nye kortnumre under daglig brug med søgning og bekræftet placering af et eksisterende kort i mappen. Identitet, udlevering og historik bevares.
-- Flyt sorteringen **Længst siden gennemgang** til distriktskortoversigten, uafhængigt af øvrige filtre; kort uden kendt dato vises først.
-- Vis nuværende og vejledende antal aktive kort efter lokalt indstillede roller for forkyndere, pionerer, gruppeassistenter og tilsynsmænd. Ved flere roller bruges det højeste forslag uden spærring.
-- Test IB, kortsøgning, mappeflytning, sortering, roller, filtre og mobil/desktop med opdigtede data. Stable 1.12.19 ændres ikke.
+- Fill the original 94 × 146 mm IB-card back more efficiently, retaining every entry and creating extra card pages only when necessary. A4 remains proof paper, never an enlarged card.
+- Replace daily-use card-number creation with a search and explicit confirmation for placing an existing card in the carry folder. Preserve issue status, card identity and history; keep creation in Territory cards.
+- Move “Longest since completion” from Daily use to an independently resettable sort in Territory cards. Unknown dates sort first; area, status and text filters remain selected.
+- Show current / suggested active card counts for publishers based on locally adjustable publisher, pioneer, service-group assistant and overseer guidance. Combined roles use the highest suggestion; exceeding it never blocks an assignment.
+- Test fictional IB lists, A4/cut PDFs, card searches and folder moves, territory ordering and combined filters, publisher assignments/settings and desktop/mobile layouts. Stable 1.12.19 remains unchanged.
 
 ## 1.12.19-beta.1
 
-- Synkronisér Beta med den verificerede Stable 1.12.19. Bevar særskilte program- og datamapper, port 8788 i Home Assistant, logins og native installationsidentiteter. Nye funktioner prøves først i Beta.
+- Synchronize Beta with the verified Stable 1.12.19 feature set. Keep independent program/data directories, HA port 8788, logins and native installer identities. Future trials use Beta first.
 
 ## 1.12.19
 
-- Muliggør lokal sikkerhedskopi af forbindelser i Chrome via browserbaseret kryptering, også over privat HTTP. Eksisterende krypterede filer fungerer fortsat.
-- Brug den almindelige, opmålte printmotor til forsider fra læsearkivet, også med bogstavhusnumre og arkiverede kort.
-- Lad brugeren vælge husnumre og forbindelsesstreger på Drive-kort; alle røde besøgsprikker bevares, og ændrede billeder kræver ny godkendelse.
-- Vis den autentificerede bruger i aktivitetsoversigten og 48-timers gendannelse; opfind aldrig navne på ældre hændelser.
-- Brug **Gem som**, hvor browseren tillader det, og forklar ellers downloadindstillingerne. Fjern det gamle Tally-menulink.
-- Native macOS-installationer til Intel/Apple Silicon og Windows Setup bevarer datamappen. Ejeren bekræftede installation og opdatering 8. november 2026.
-- Home Assistant får sin egen Supervisor TCP-watchdog. Mac-serveren afventer fortsat særskilt fysisk LAN/VPN-test.
-- Stable er den verificerede basis; Beta får samme funktioner, men beholder særskilte data og login.
+- Local Chrome connection backups work with browser-side authenticated encryption, including private HTTP access; existing encrypted files remain compatible.
+- Readable-archive fronts use the same measured print renderer as ordinary cards, including lettered house numbers and archived cards.
+- Choose whether Drive maps show house numbers and leader lines; all red visit dots remain and changed images require fresh approval.
+- Activity and 48-hour recovery identify the authenticated user and show a clearer timeline. Historical names are never invented.
+- Backup uses Save as where supported and explains the browser download setting otherwise. Remove the old Tally menu link.
+- Native Mac Intel/Apple Silicon DMG and Windows Setup installers preserve the existing data directory. Owner confirmed first-install/update tests on both systems on 8 November 2026.
+- Home Assistant declares its independent Supervisor TCP watchdog. Mac-server remains pending its separate physical LAN/VPN test.
+- Stable is the verified baseline. Beta is refreshed from the same feature set, with separate data/login; future trials use Beta before Stable.
 
 ## 1.12.18 · 2026-11-07
 
-- Undgå deadlock mellem Home Assistants statusarbejder og en gemt oversigt, når printgodkendelse gemmes.
-- Indlæs printvalideringsdata én gang pr. oversigt eller batch i stedet for at hente alle gemte kortbilleder gentagne gange.
-- Deaktivér godkendelsesknapper under gemning, og ignorér hurtige gentagne klik.
-- Kontrollér sletning af udlevering mod historikken for netop det valgte kort; uvedkommende baggrundsgemninger må ikke tvinge genindlæsning, men reelle historikændringer skal stadig blokere forældet sletning.
-- Skjul afsluttede adressekontroller med nul fund fra forsiden, og fjern tomme gennemgangshandlinger; tidsplanen findes fortsat i indstillingerne.
-- Udgiv kort med alle røde prikker, selv når ikke alle husnumre kan placeres tydeligt på tætte kort.
-- Test 380 kort/760 sider, samtidige HTTP-godkendelser, printtokener, deadlock og dobbeltklik.
+- Prevent the Home Assistant status worker and a saved overview from deadlocking while a print approval is being saved.
+- Read print-validation data once per overview or batch instead of repeatedly loading all stored map images for every card.
+- Disable single and batch approval buttons while saving and ignore rapid repeat clicks.
+- Validate assignment deletion against the selected card's history, so unrelated background saves do not force repeated history reloads. Actual history changes still block stale deletion.
+- Hide completed zero-result address checks from the dashboard and remove empty review actions; keep the schedule visible in settings.
+- Publish crowded maps with all red dots even when some house numbers cannot be placed clearly.
+- Cover 380 cards / 760 sides, concurrent HTTP approvals and page reads, unchanged print tokens, the status-worker lock conflict and repeat-click browser flows.
 
 ## 1.12.17 · 2026-11-07
 
-- Dan Google Drive-PDF'ens forside med den normale printskabelon, browseropsætning og vejgruppering på dansk og engelsk i stedet for en særskilt tilnærmelse.
-- Godkend flere printede for- og bagsider samlet efter gennemgang og udtrykkelig bekræftelse. Ændret indhold afviser hele batchen; forhåndsvisning og print godkender aldrig automatisk.
-- Bevar de godkendte røde prikker, husnumre og PDF'ens struktur med to sider.
+- Render the Google Drive PDF front from the normal print template, browser layout and street grouping in Danish and English, replacing the separate approximation.
+- Approve multiple printed fronts and backs together, with explicit review and confirmation. Changed print content rejects the complete batch; opening a preview or printing never approves cards automatically.
+- Keep the accepted red dots, house numbers and two-page PDF structure.
 
 ## 1.12.16 · 2026-11-06
 
-- Del én Google Drive-PDF på to sider: først det digitale kort og derefter hele den printbare forside. Lange vejlinjer ombrydes.
-- Bevar forbindelsen mellem husnumre og deres røde prikker med hjælpelinjer i tætte områder.
-- Tilføj menighedsnavn på intern rapports forside samt ringdiagrammer for gennemgange og kortplacering.
+- Share one two-page Google Drive PDF with the digital map first and the full printable front second. Long road rows wrap in the printable front.
+- Keep house numbers tied to their rendered dots, with leader lines in crowded areas.
+- Give the internal report a congregation-name cover in print and rings for coverage and card placement.
 
 ## 1.12.15 · 2026-11-06
 
-- Vis alle gemte adresser som røde prikker med husnumre på det offentlige Drive-/QR-billede. IB-listen forbliver på det fysiske korts bagside.
-- Tilføj link til den tosprogede vejledning under Hjælp, og fjern dobbelte genveje til opsætning og brugeradministration.
-- Medtag kortlagte besøgssteder og IB-poster inden for distriktsgrænsen i rapporten med uændret adgangskontrol.
+- Show all saved addresses with identical red dots and house numbers on the public Drive/QR image. Keep the do-not-call list on the physical card back.
+- Add the bilingual guide link under Help and remove duplicate shortcuts to the setup guide and user administration.
+- Report mapped visit points and do-not-call records across the saved district boundary, with the existing access controls.
 
 ## 1.12.14 · 2026-11-06
 
-- Bevar alle almindelige røde adresse- og IB-besøgsmarkører på private distriktskort, samlede kort og lokale PNG-filer, også ved tætte eller sammenfaldende koordinater.
-- På udtrykkeligt godkendte offentlige Drive-/QR-billeder vises gemte IB-steder som neutrale adresseprikker med godkendte husnumre, uden privat IB-status eller noter. De tælles som gemte punkter, men ikke som resterende besøg.
-- Kontrollér daterede PNG-billeder i 2200 × 1560 og godkendelsen; eksisterende Drive-/QR-links ændres først ved ny, godkendt billedudgave. Præcisér privatlivsvejledning på begge sprog.
+- Preserve ordinary red address and IB visit markers in private district maps, combined views and local PNG exports, including dense or coincident coordinates.
+- On explicitly approved public Drive/QR map images, show saved IB locations as neutral address dots with approved house numbers, without private IB status or notes. Include these in saved-point totals but not in remaining visits.
+- Validate the actual dated 2200 × 1560 PNG and approval flow. Keep existing Drive/QR links unchanged until a fresh reviewed image is explicitly approved. Clarify Danish and English privacy guidance.
 
 ## 1.12.13 · 2026-11-05
 
-- Slet en enkelt fejlagtig udlevering fra Historik efter kontrol af kort, forkynder, datoer og status. Vælg fysisk placering ved sletning af en aktiv udlevering. Bevar gennemgange og noter; udleveringen kan gendannes i 48 timer, medmindre en nyere udlevering skaber konflikt.
+- Delete a single erroneous assignment from History after reviewing the card, publisher, dates and status. Choose the physical location when removing an active assignment. Existing completions and notes are kept, and the assignment is recoverable for 48 hours unless a newer assignment conflicts.
 
 ## 1.12.12 · 2026-11-05
 
-- Hold tætsiddende besøgsprikker adskilt i digitale distriktskort og PNG'er, også ved eksport efter zoom. Tidligere delte billeder kan gendannes og godkendes igen på samme Google Drive-fil og QR-link.
+- Keep close visit dots individually visible in digital district maps and their PNGs, including during export after a zoom. Previously shared images can be regenerated and approved on the same Google Drive file and QR link.
 
 ## 1.12.11 · 2026-11-05
 
-- Vis en besøgsmarkør ved hver gemt kortkoordinat, også i fokuseret kortvisning, så forskellige steder ikke smelter sammen til én rød prik.
-- Fortsæt lange IB-bagsider på tydeligt mærkede ekstra printsider. Søg på dato eller adresse, og print en samlet oversigt uden at opfinde dag eller måned for upræcise datoer.
-- Tilbyd et gennemgået lokalt adresseforslag til en manuel IB-linje. Intet tilknyttes automatisk; post-ID og registreret dato bevares, og linjen må forblive manuel.
-- Hold forbindelser adskilt fra data- og kontobackup. En forbindelsesadministrator kan lave browserkrypteret backup af Google Drive, Datafordeler og Adressevælger med egen adgangsfrase og gendanne den efter udtrykkelig godkendelse.
-- Forbered fem uafhængige udgivelsesspor fra samme kode/version: Home Assistant, macOS-app, macOS-server, Windows-app og Windows-server. Første desktoppakker er platformmærkede Python-ZIP'er, ikke DMG/EXE.
+- Keep visit markers at every saved map coordinate, including the focused map view, so distinct locations do not collapse into one red dot.
+- Continue very long do-not-call backs onto clearly labelled extra print pages, with a compact readable layout. Find do-not-call entries by date or address and print a combined overview without inventing an exact date from month/year or year-only wording.
+- Offer a reviewed local address suggestion for a manual do-not-call line. Nothing is linked automatically; the record ID and recorded date remain intact, and the line can stay manual.
+- Keep connections separate from data and account backups. A connections administrator can create a browser-encrypted Google Drive/Datafordeler/Adressevælger backup with a personal passphrase, then explicitly restore it and check the connections again.
+- Prepare five independently publishable tracks from one source/version: Home Assistant, macOS app, macOS server, Windows app and Windows server. The first desktop assets remain platform-labelled Python ZIPs, not DMG or EXE installers.
 
 ## 1.12.10 · 2026-11-04
 
-- Kræv gennemgang af præcis kort, dato og udlevering før sletning af en fejlagtig gennemgang. Aktiv udlevering bevares, seneste gennemgang genberegnes, og den slettede dato dukker ikke op igen via historikken.
-- Vis kun den valgte rapportperiode: kalenderår, tjenesteår eller seneste 12 måneder. Tal, diagrammer og kort følger valget.
+- Review the exact card, date and assignment before deleting an erroneous completion. An active assignment remains in place, the card's latest completion is recalculated, and later history no longer reintroduces the deleted date.
+- Show only the selected report period on screen for calendar year, service year or the last 12 months. Each period has matching totals, chart and map; calendar-year selection appears only for its own view.
 
 ## 1.12.9 · 2026-11-04
 
-- Udlever kort direkte fra kassen, flyt valgte kort mellem kassen og mappen i oversigten, og vis deres aktuelle placering.
-- Medtag originale engelske S-12- og S-13-PDF'er uændret. Formularsprog kan vælges separat for hver printside og huskes; rapportformularer følger brugerfladens sprog.
-- Brug særskilt engelsk S-13-feltkort/baggrund i browser og PDF. Dansk S-13-PDF forbliver byteidentisk med 1.12.8; datoer, navne, adresseudvalg og besøgstal bevares.
-- Tilbyd engelske originalfiler i app og på website; bevar danske formularer og adskilte Beta-/Stable-data.
+- Assign a card directly from the storage box, move selected cards between the box and folder beside the list, and see where each is kept.
+- Add the supplied original English S-12 and S-13 PDFs without modifying them. English/Danish form selection is available for card printing and remembered per print side; report originals follow the interface language.
+- Use a separate English S-13 field map/background for browser and PDF output. Danish S-13 PDF output remains byte-identical to 1.12.8 for the compatibility fixture. Dates, names, exact address membership and visit counts remain intact.
+- Include original English downloads in the app and website. Preserve Danish forms and separate stable/beta data.
 
 ## 1.12.8 · 2026-11-02
 
-- Vis sammenhængende husnummerintervaller på fysiske forsider uden at splitte ved interne bogstavvarianter. Manglende grundnumre giver brud; sidste bogstav (fx 3–9B) og separate lige/ulige rækker bevares.
-- Beregn vejoversigter fra gemt adressemedlemskab, også efter kold genindlæsning, uden ændringer af besøg, manuelle vejtekster, offentlig kortprivatliv eller originalformularer.
+- Show numeric street envelopes on physical fronts: internal letter variants no longer split a range. A missing numeric base creates a break, whether absent from the source or outside the card. Keep the final boundary suffix, e.g. 3–9B, and retain separate even/odd lines.
+- Compute display summaries from saved membership, including after a cold reload. Exact selected units, visits, manual street text, public-map privacy and original forms are unchanged.
 
 ## 1.12.7 · 2026-11-02
 
-- Gendan kompakte, præcise vejintervaller med `&` ved huller, separate lige/ulige linjer og intervaller for sammenhængende bogstavnumre. Kombinér adressetyper på forside uden at ændre besøg eller gemte adresser.
-- Beskyt formularens oprindelige sidefod mod overlappende vejtekster. Tilpas tætte forsider inden for det tilladte område, og blokér print med tydelig fejl, hvis indholdet ikke kan være der.
-- Tilføj browsertest af tætte forsider, mobil/desktop og print i original størrelse. S-12-/S-13-originaler ændres ikke.
-- Brug nyt versionsnummer, så installationer med 1.12.6 får en normal Home Assistant-opdatering.
+- Restore compact, exact street intervals with `&` at gaps and separate even/odd lines per road. Consecutive lettered houses also form intervals. Physical fronts combine address types without changing visits or stored address membership.
+- Prevent street text from overlapping the original form footer. Dense fronts are fitted in the bounded content area; an impossible layout is visibly flagged and print remains blocked.
+- Add a real-browser regression for dense fronts at desktop/mobile widths and original-size print. Original S-12/S-13 assets remain unchanged.
+- Use a new version so installations that already installed 1.12.6 receive a normal Home Assistant update.
 
 ## 1.12.6 · 2026-11-02
 
-- Ret vejlabels, der mistede oplysninger: hold lige og ulige numre adskilt, bevar huller og bogstavnumre, ombryd lange linjer, og kræv ny printgennemgang af reparerede geografiske etiketter.
-- Forstå hele veje, **kun lige/ulige** og intervaller som **23–25 & 24–26** i gennemgåede DAR-forslag. Bevar paritetskrav, og medtag alle lejligheder under valgte husnumre.
-- Lad IB-import starte med eksplicitte manuelle linjer uden DAR; indlæs forsider og bagsider fra separate Excel-/CSV-filer, bevar datoer, og print uden geografiske adresser.
-- Tilknyt senere én manuel IB-linje til én konkret adresse på samme kort. Ændret importpolitik kræver ny forhåndsvisning; eksisterende poster genkobles aldrig i stilhed.
-- Forklar kolonnemapping fra egne filer og DAR's valgfrie rolle i den engelske importvejledning.
+- Fix lossy street labels: separate number parity, preserve gaps/lettered houses, split long rows and repair saved geographic labels with print review.
+
+- Understand whole-street wording, “kun lige/ulige” qualifiers and street-side ranges such as “23-25 & 24-26” in reviewed DAR suggestions. Preserve parity restrictions and include every apartment in the selected house numbers.
+- Default the IB import screen to explicit manual lines without DAR. Import fronts and backs from separate Excel/CSV files, preserve dates and print both sides without geographic addresses.
+- Link an imported manual IB entry to one explicit address on the same card later. Changing the import linking policy requires a new preview; existing records are not rebound silently.
+- Clarify own-file column mapping and the optional role of DAR in the English import guide.
 
 ## 1.12.5 · 2026-11-02
 
-- Bevar kendt måned/år, kun årstal eller bogstavelig datoformulering ved import og manuel oprettelse af IB. Opfind aldrig dag/måned; oplysningerne bevares ved redigering, print, privat eksport og backup.
-- Foreslå DAR-adresser ud fra kortets eksisterende vejnavne og husnummerintervaller efter bekræftelse af postnummer. Hent hele veje, gennemgå alle enheder og grænseforslag, og gem først efter bekræftelse. Forældede data, reserverede enheder og uklare intervaller blokerer usikker anvendelse.
-- Markér ændret forside til print; bevar udleveringer, gennemgangshistorik og IB-poster.
-- Overfør aktuelle Drive-ønsker med deres oprindelige prioritet til planen. Internationale adresser og engelske originalformularer behandles senere.
+- Preserve a known month/year, a year alone or literal date wording when importing or manually creating a do-not-call entry. No day or month is invented; wording survives editing, card backs, private export and backup.
+- Suggest DAR addresses from a card's existing street names and number ranges after confirming each postcode. Download complete roads, review all units and the suggested boundary, then explicitly save. Stale street/address data, reserved units and unclear ranges block unsafe application.
+- Mark the changed front for printing and preserve existing loans, completion history and do-not-call records.
+- Carry the current Drive requests into the plan with original priorities; international address sources and English original forms remain subsequent work.
 
-## 1.12.4 · Opgaveansvar og manuel fordeling
+## 1.12.4 · Task responsibility and manual redistribution
 
-- Giv mulighed for ansvarlige brugere på opgaver, private egne etiketter, opgavefiltre og tilknyttede opfølgninger.
-- Tilføj manuelt forslag til opdeling/flytning med præcis forhåndsvisning af adresser og atomisk flytning af tilhørende IB-poster.
-- Bevar seneste datoreference til planlægning, eller brug midlertidige kort med udlevering, aflevering og afslutning; historik og genprintopgaver bevares.
-- Færdiggør erklærede engelske brugerfladetekster, opgave- og vedligeholdelsesfunktioner og læsbare konfliktfelter; originalformularer og brugerdata beholder sproget.
-- Bevar den gendannede forside, roller, guider, import og særskilte Beta-data.
+- Optional responsible accounts, private self labels, task filters and linked follow-up tasks.
+- Manual split/transfer suggestions, exact address-unit previews and atomic movement with coupled do-not-call records.
+- Explicit latest-date scheduling reference or an interim-card issue/return/finalize workflow, retained history and reprint tasks.
+- Complete declared English interface-label coverage, localized task/maintenance controls and readable conflict fields; original forms and stored user content retain their language.
+- Preserve the restored home dashboard, existing roles, guides, imports and separate beta data.
 
-## 1.12.3 · Gendan den velkendte forside
 
-- Gendan den velkendte forside for profilbrugere med relevante rettigheder, herunder ringdiagrammer, genveje, nøgletal, månedssammenligning og opfølgninger.
-- Giv brugere med kun opsummeringsadgang samme forside baseret på samlede tal uden adgang til private registreringer eller ændring af rapportrettigheder.
-- Bevar rapporten med tre perioder på siden Rapporter.
+## 1.12.3 · Restore the familiar home dashboard
 
-## 1.12.2 · Profiler, sikker gemning og fleksibel import
+- Restore the original home dashboard for profile users with the relevant record permissions, including its rings, shortcuts, metrics, monthly comparison and follow-ups.
+- Give summary-only users the familiar home layout using aggregate totals, without exposing private records or changing report permissions.
+- Keep the three-period report on the Reports page.
 
-- Tilføj personlige profiler, administratorstyrede roller, separate oversigtsrettigheder til forside og rapporter samt rettighedsfiltrerede personlige guider.
-- Understøt valg af ark, overskriftsrække og kolonner ved import af understøttede kort- og IB-regneark, med forhåndsvisning og godkendelse.
-- Vis pålidelige gemmekvitteringer, bevar editorens udgangspunkt og konfliktforslag, og afslut rundtur sikkert.
-- Forbedr rapporter og tillad godkendte manuelle vejlinjer på onlinekortets forside.
-- Tilføj engelsksproget README, førstegangsgrænseflade og dokumentation samt en demo med to fiktive rollevisninger. Originale printformularer ændres ikke; oversættelsen er fortsat delvis.
+## 1.12.2 · Profiles, dependable saving and flexible imports
+
+- Individual profiles and administrator-controlled roles; independent home/report summary permissions and permission-filtered personal guides.
+- Sheet/header/column selection for supported card and IB spreadsheet imports with explicit preview/confirmation.
+- Honest save acknowledgements, editor-owned bases, preserved conflict proposals and reliable tour completion.
+- Clearer reports and safe approved manual street rows on online card fronts.
+- English-first README, new-browser interface and documentation, plus a fictional demo with two role views. Original printed forms remain unchanged; translation is still partial.
 
 ## 1.12.2-beta.83 · Gemning, rundtur og manuelle onlinekort
 

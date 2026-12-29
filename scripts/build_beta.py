@@ -14,17 +14,26 @@ def changed(raw,old,new):
     if old not in text:raise ValueError('Beta preparation contract changed: '+old)
     return text.replace(old,new).encode()
 
+def replace_translation_port(files, old, new):
+    key = f'{old}/tcp:'
+    for name in files:
+        if name.startswith('distrikt/translations/') and key.encode() in files[name][0]:
+            raw, mode = files[name]
+            files[name] = (changed(raw, key, f'{new}/tcp:'), mode)
+
+
 def entries():
     version=release.version()
     if not re.fullmatch(r'\d+\.\d+\.\d+-beta\.\d+',version):raise ValueError('Beta publishing requires a numbered beta version.')
     prefix='Home-Assistant/'
     files={name[len(prefix):]:(raw,mode) for name,(raw,mode) in release.files().items() if name.startswith(prefix+'distrikt/')}
     config,mode=files['distrikt/config.yaml']
-    config=changed(config,'name: Distrikt\n','name: Distrikt Beta\n')
+    config=changed(config,'name: Local Territory Manager\n','name: Local Territory Manager Beta\n')
     config=changed(config,'slug: distrikt\n','slug: distrikt_beta\n')
     config=changed(config,'boot: auto','boot: manual')
     config=changed(config,'8787','8788')
     files['distrikt/config.yaml']=(config,mode)
+    replace_translation_port(files, '8787', '8788')
     run,mode=files['distrikt/run.sh']
     run=changed(run,'--port 8787','--port 8788')
     run=changed(run,'/data/distrikt','/data/distrikt-beta')

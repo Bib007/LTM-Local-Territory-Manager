@@ -70,6 +70,12 @@ tagged.push({dataset:{ui:'Kort',uiParams:'broken-json'},textContent:''});assert.
  assert.equal(payloads.en[0].action,'note.save');assert.equal(payloads.en[0].data.task,true);assert.equal(payloads.en[1].data.card_id,null);
  assert.equal(payloads.en[2].action,'publisher.save');assert.equal(payloads.en[2].data.name,'Forkynder <fictional>');
  assert.equal(run('JSON.stringify(state)'),original);
+ run("state.notes[0].task_target='backup';Workspace.noteForm('n')");
+ assert.match(get('dialog').innerHTML,/value="backup" selected/);
+ assert.match(run('Workspace.tasks()'),/data-work="task-destination" data-id="n"/);
+ await run('Workspace.submit')({dataset:{workForm:'note',id:'n'},fields:[['text','Fiktiv opgave'],['task_target','address-check']]});
+ assert.equal(calls.at(-1).data.task_target,'address-check');
+ run("delete state.notes[0].task_target");
  const weekly={};for(const language of ['da','en']){
   run(`I18n.set('${language}')`);await run('Workspace.submit')({dataset:{workForm:'note',id:'n'},fields:[['card_id','folder'],['text','Fiktiv ugentlig'],['repeat_frequency','weekly'],['repeat_weekday','4']]});weekly[language]=JSON.parse(JSON.stringify(calls.at(-1)));
  }

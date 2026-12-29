@@ -1,8 +1,8 @@
-name: Distrikt
+name: Local Territory Manager
 version: "1.16.1-beta.1"
 slug: distrikt
 init: false
-description: "Lokalt overblik over distriktskort, udleveringer, gennemgange og print"
+description: "Local territory cards, assignments, completions and printing"
 url: https://github.com/Bib007/LTM-Local-Territory-Manager
 arch:
   - amd64
@@ -19,7 +19,7 @@ homeassistant_api: true
 ports:
   8787/tcp: 8787
 ports_description:
-  8787/tcp: "Privat webside med eget login — kun LAN/VPN"
+  8787/tcp: "Private website with its own sign-in, LAN/VPN only"
 webui: "http://[HOST]:[PORT:8787]/"
 # Supervisor checks that the listening port accepts connections. This does not
 # establish that application requests or external services are healthy.

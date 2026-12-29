@@ -1393,6 +1393,23 @@ class ProfilesIntegrationTests(unittest.TestCase):
         self.assertEqual(personal_open_task_count(sample, now, owner), 2)
         self.assertEqual(personal_open_task_count(sample, now, admin_id), 1)
 
+    def test_task_destination_persists_and_rejects_external_values(self):
+        reader,_,_=self.reader(['notes.view','notes.edit'])
+        body={'text':'Fiktiv backupopgave','task_target':'backup'}
+        created=self.change(self.admin,self.state(self.admin),'note.save',body)['result']['id']
+        find=lambda session:next(n for n in self.state(session)['notes'] if n['id']==created)
+        self.assertEqual(find(reader)['task_target'],'backup')
+        self.change(reader,self.state(reader),'note.save',{'id':created,'text':'Fiktiv opdatering'})
+        self.assertEqual(find(reader)['task_target'],'backup')
+
+        with self.assertRaises(urllib.error.HTTPError) as rejected:
+            self.change(self.admin,self.state(self.admin),'note.save',
+                        {**body,'id':created,'task_target':'https://example.invalid/'})
+        self.assertEqual(rejected.exception.code,400)
+        self.assertEqual(find(self.admin)['task_target'],'backup')
+        self.change(self.admin,self.state(self.admin),'note.save',{**body,'id':created,'task_target':''})
+        self.assertEqual(find(self.admin)['task_target'],'')
+
     def test_task_ownership_directory_and_private_self_label(self):
         session,role,user=self.reader(['cards.view','notes.view','notes.edit'])
         self.assign_task(user)

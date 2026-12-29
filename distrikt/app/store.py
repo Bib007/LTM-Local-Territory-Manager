@@ -768,6 +768,11 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                 if any(n.get('followup_key')==key and n['id']!=item['id'] for n in self.all('notes')):
                     raise ValueError('Opfølgningen har allerede en opgave. Opdater oversigten.')
                 item['followup_key']=key
+            if 'task_target' in data:
+                target=data['task_target']
+                if target not in ('','backup','address-check'):
+                    raise ValueError('Vælg en gyldig genvej til opgaven.')
+                item['task_target']=target
             item['card_id']=c['id'] if c else None
             item['task']=True
             item['text']=clean_text(data.get('text'),1000,True)

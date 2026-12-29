@@ -11,7 +11,8 @@ import version_policy
 class IndependentBetaTests(unittest.TestCase):
     def test_build_keeps_channels_and_checksums_separate(self):
         fixtures = {
-            'distrikt/config.yaml': (b'name: Distrikt Beta\nslug: distrikt_beta\n8788/tcp: 8788\n', 0o644),
+            'distrikt/translations/en.yaml': (b'network:\n  8788/tcp: Private page\n', 0o644),
+            'distrikt/config.yaml': (b'name: Local Territory Manager Beta\nslug: distrikt_beta\n8788/tcp: 8788\n', 0o644),
             'distrikt/run.sh': (b'--port 8788 --data-dir /data/distrikt-beta\n', 0o755),
             'distrikt/app/access.py': (b"cookie='distrikt_beta_session'\n", 0o644),
             'repository.yaml': (b'name: Local Territory Manager - Beta\nurl: repo#beta\n', 0o644),
@@ -20,6 +21,9 @@ class IndependentBetaTests(unittest.TestCase):
              patch.object(build_beta, 'entries', return_value=fixtures.copy()):
             result = build_beta_1x.entries()
         config = result['distrikt/config.yaml'][0]
+        self.assertIn(b'name: Local Territory Manager 1.x Beta', config)
+        self.assertIn(b'8789/tcp: Private page', result['distrikt/translations/en.yaml'][0])
+        self.assertIn(b'(CHANGELOG.da.md)', result['distrikt/DOCS.md'][0])
         self.assertIn(b'slug: distrikt_beta_1x', config)
         self.assertIn(b'8789/tcp: 8789', config)
         self.assertIn(b'--port 8789 --data-dir /data/distrikt-beta-1x', result['distrikt/run.sh'][0])

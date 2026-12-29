@@ -20,7 +20,7 @@ run("I18n.set('da')");run(`state={cards:[],areas:[],publishers:[],loans:[],compl
  assert.match(html,/&lt;Fiktiv&gt;/);
  assert.doesNotMatch(html,/<Fiktiv>/);
  assert.match(html,/Afventer genprint/);
- assert.match(run('OverviewMap.page()'),/class="overviewNav"[\s\S]*data-overview="reset"[\s\S]*id="overviewActiveFilters"/);
+ assert.match(run('OverviewMap.page()'),/class="overviewNav\b[^"]*"[\s\S]*data-overview="reset"[\s\S]*id="overviewActiveFilters"/);
  run("I18n.set('en')");
  assert.match(run('addressFilterTabs()'),/More/);
  run("I18n.set('da');{const saved=JSON.parse(filterCleanupSnapshot);addressTab=saved.addressTab;OverviewMap.filters=saved.filters;state=saved.state;}");
