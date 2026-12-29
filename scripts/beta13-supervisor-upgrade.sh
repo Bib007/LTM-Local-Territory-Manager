@@ -83,6 +83,12 @@ for name in ('distrikt/Dockerfile','distrikt/config.yaml','distrikt/app/server.p
 for name in ('distrikt/Dockerfile','ltm_portal_fixture_preview/Dockerfile'):
     p=new/name
     p.write_text(p.read_text()+'\nENV LTM_CONGREGATION_CARD_REHEARSAL=1\n')
+# Test-only trace for the published predecessor, not shipped in either package.
+diagnostic=old/'distrikt/normal_private_beta.py'
+text=diagnostic.read_text()
+marker='    except (ValueError, TypeError, KeyError, OSError, RuntimeError):\n'
+assert text.count(marker)==1
+diagnostic.write_text(text.replace(marker,marker+'        import traceback; traceback.print_exc()\n'))
 candidate='cca068092e423dfb159569427cb2dff742f860e1'
 (new/'distrikt/source-commit.txt').write_text(candidate+'\n')
 for name in ('distrikt/Dockerfile','ltm_portal_fixture_preview/Dockerfile'):
