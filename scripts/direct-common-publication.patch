@@ -512,27 +512,38 @@ index 99ed36b..6ce4a69 100644
                      _write_guard(self.pending,{"status":"pending","next_commit_id":commit_id})
                      _write_guard(self.guard,{"status":"pending","previous":old,"next_commit_id":commit_id})
 diff --git a/distrikt/portal/haos_congregation_browser_read.py b/distrikt/portal/haos_congregation_browser_read.py
-index f64e92d..2030b0d 100644
+index f64e92d..61d63d6 100644
 --- a/distrikt/portal/haos_congregation_browser_read.py
 +++ b/distrikt/portal/haos_congregation_browser_read.py
-@@ -152,7 +152,7 @@ class _CongregationClaimInbox(_CongregationIntake):
-         require(type(session) is Session and session.kind == "authenticated"
+@@ -135,6 +135,7 @@ class _CongregationClaimInbox(_CongregationIntake):
+     def __init__(self, *, marker, **kwargs):
+         self._marker = marker
+         self._member = ContextVar("ltm_common_browser_member",default=None)
++        self._claim_evidence = ContextVar("ltm_common_claim_evidence",default=None)
+         super().__init__(marker=marker,trusted_recipient=lambda *_:None,**kwargs)
+ 
+     def receive(self,*args,**kwargs):
+@@ -153,6 +154,7 @@ class _CongregationClaimInbox(_CongregationIntake):
                  and (session.account_id,session.publisher_id,session.installation_id,session.epoch_id)
                      == (scope.account_id,scope.publisher_id,scope.installation_id,scope.epoch_id))
--        token = self._member.set((source,session,recheck,connection,operation))
-+        token = self._member.set((source,session,recheck,connection,operation,evidence))
+         token = self._member.set((source,session,recheck,connection,operation))
++        evidence_token = self._claim_evidence.set(evidence if operation=="claim" else None)
          try:
              recheck()
              with self._guarded_transaction(connection=connection,source=source,write=operation=="claim") as (db,checks):
-@@ -175,6 +175,30 @@ class _CongregationClaimInbox(_CongregationIntake):
+@@ -173,8 +175,34 @@ class _CongregationClaimInbox(_CongregationIntake):
+             recheck()
+             return action.published()
          finally:
++            self._claim_evidence.reset(evidence_token)
              self._member.reset(token)
  
 +    def _before_guarded_domain_write(self, db, source):
 +        """Reject a stale second borrower before opening a witnessed write."""
 +        from .paired_beta_local_action import PairedBetaLocalAction
 +
-+        scoped,session,recheck,_,operation,evidence = self._member.get()
++        scoped,session,recheck,_,operation = self._member.get()
++        evidence = self._claim_evidence.get()
 +        require(source is scoped and operation=="claim" and type(evidence) is PairedBetaLocalAction)
 +        fields = Reservations._claim_body(evidence.body)
 +        active = source.audience
@@ -555,24 +566,6 @@ index f64e92d..2030b0d 100644
      def _check_member(self,db,source,session):
          require(_member_revision(db,source.scope) == session.auth_revision)
          # Reuses the independently acknowledged offer proof, including after
-@@ -185,7 +209,7 @@ class _CongregationClaimInbox(_CongregationIntake):
-     def _domain_account_freshness(self, db, source, operation):
-         from .sync_directory import account_freshness
- 
--        scoped,session,recheck,_,intended = self._member.get()
-+        scoped,session,recheck,_,intended,_ = self._member.get()
-         require(source is scoped and intended == operation)
-         scope = source.scope
- 
-@@ -216,7 +240,7 @@ class _CongregationClaimInbox(_CongregationIntake):
-         return freshly_witnessed
- 
-     def _api(self,db,accounts,source,*,material=False):
--        scoped,session,_,_,_ = self._member.get()
-+        scoped,session,_,_,_,_ = self._member.get()
-         require(source is scoped)
- 
-         def grant_for(*key):
 diff --git a/tests/test_haos_publish_common_without_recipient.py b/tests/test_haos_publish_common_without_recipient.py
 new file mode 100644
 index 0000000..bfd3bd0

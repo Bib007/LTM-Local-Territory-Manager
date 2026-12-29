@@ -55,7 +55,7 @@ jobs:
           git apply "$drill"
           button="$GITHUB_WORKSPACE/scripts/direct-common-publication.patch"
           journey="$GITHUB_WORKSPACE/scripts/direct-common-publication-journey.patch"
-          test "$(sha256sum "$button" | cut -d' ' -f1)" = 809bd579573ff66dc26ed173af520e6353e550307a5f1b591890e8bb036f9ffb
+          test "$(sha256sum "$button" | cut -d' ' -f1)" = 3aa5d4f5da20f6cf2e531be00c96029b15645071849922f85baeed58d78cdfd1
           test "$(sha256sum "$journey" | cut -d' ' -f1)" = 6ec2834b776e498a0bf69603f8f93a6d3d9c248f01cf0f2a476f02ac34b6d2f6
           git apply "$button" "$journey"
           mkdir "$RUNNER_TEMP/fixtures"
