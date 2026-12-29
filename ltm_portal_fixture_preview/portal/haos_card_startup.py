@@ -718,17 +718,12 @@ class _CardCheck(socketserver.BaseRequestHandler):
                 allowed = ((0,1) if request == CONGREGATION_CAPABILITY else
                            (4,) if request == CONGREGATION_APPEND_CAPABILITY else
                            range(4,MAX_COMMON_SEQUENCE+1) if request in (_COMMON_MEMBER,_COMMON_CLAIM) else (1,4,7))
-                require(db.execute("PRAGMA user_version").fetchone()[0] >= 27
-                        and observed["state"]["watermark"] in allowed)
-                if request == CONGREGATION_APPEND_CAPABILITY:
-                    from .assignment_inbox import portal_outbox_high
-
-                    slot = observed["state"]
-                    require(portal_outbox_high(db,binding,slot["portal_stream"])==1)
-                    require(db.execute("""SELECT count(*) FROM c64_loans l JOIN c64_reservation_recipients r
-                         USING(card_id,generation) WHERE l.active=1 AND l.account_id=r.account_id
-                           AND l.publisher_id=r.publisher_id""").fetchone() == (1,))
-                _authorize_portal(db,link,**inputs)
+                _check_common_card_history(db,binding,observed["state"],allowed,
+                    appending=request == CONGREGATION_APPEND_CAPABILITY,
+                    allow_legacy=request in (CONGREGATION_CAPABILITY,
+                                             CONGREGATION_APPEND_CAPABILITY,CONGREGATION_CARD))
+                with observe_common_preflight("portal","LTM-CARD-331"):
+                    _authorize_portal(db,link,**inputs)
                 with observe_common_preflight("portal","LTM-CARD-327"):
                     require(readiness.participant("portal")("verify",None,observed) is True)
                 _authorize_portal(db,link,**inputs)
@@ -1033,6 +1028,25 @@ def _desktop_card_check(request):
                 authorize()
             relay.result(timeout=max(.1,deadline-monotonic()))
     return result
+
+
+def _check_common_card_history(db, binding, state, allowed, *, appending, allow_legacy=False):
+    """Distinguish existing-store failures without changing readiness rules."""
+    from .card_diagnostics import observe_common_preflight
+
+    with observe_common_preflight("portal","LTM-CARD-328"):
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        require(version >= 27 or (allow_legacy and version == 26))
+    with observe_common_preflight("portal","LTM-CARD-329"):
+        require(state["watermark"] in allowed)
+    if appending:
+        from .assignment_inbox import portal_outbox_high
+
+        with observe_common_preflight("portal","LTM-CARD-330"):
+            require(portal_outbox_high(db,binding,state["portal_stream"])==1)
+            require(db.execute("""SELECT count(*) FROM c64_loans l JOIN c64_reservation_recipients r
+                 USING(card_id,generation) WHERE l.active=1 AND l.account_id=r.account_id
+                   AND l.publisher_id=r.publisher_id""").fetchone() == (1,))
 
 
 CATALOG_BOOT_RECOVERY = b"LTM-CARD-RECOV----1"

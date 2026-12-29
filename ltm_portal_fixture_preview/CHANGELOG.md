@@ -1,5 +1,15 @@
 # Ændringslog for LTM 2.0 HAOS Beta / LTM 2.0 HAOS Beta changelog
 
+## 2.0.0-beta.16
+
+### Dansk
+- **Gør ledigt i Portal** understøtter ældre parrede kortlagre. Portal opgraderer formatet ved den første godkendte fælles kortudgivelse uden at nulstille parring eller kortlån.
+- Opdatér begge tilføjelser til Beta 16. Til betatest med fiktive data.
+
+### English
+- **Make available in Portal** supports older paired card journals. Portal upgrades the format during the first approved common publication without resetting pairing or card loans.
+- Update both add-ons to Beta 16. For beta testing with fictional data.
+
 ## 2.0.0-beta.15
 
 ### Dansk

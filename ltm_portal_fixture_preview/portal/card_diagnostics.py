@@ -30,6 +30,10 @@ _CODES = {
     "LTM-CARD-325": "portal-common-journal",
     "LTM-CARD-326": "portal-common-history",
     "LTM-CARD-327": "portal-common-witness",
+    "LTM-CARD-328": "portal-common-schema",
+    "LTM-CARD-329": "portal-common-watermark",
+    "LTM-CARD-330": "portal-common-previous-loan",
+    "LTM-CARD-331": "portal-common-peer-authorization",
 }
 _RESULTS = frozenset({
     "ok", "not-confirmed", "rejected", "journal-unconfirmed", "stage-failed",
