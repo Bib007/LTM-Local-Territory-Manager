@@ -45,7 +45,7 @@ jobs:
           test "$(sha256sum "$receipt" | cut -d' ' -f1)" = 46ffc788a9d756ef40608073b8118b561e4fe1efa310dd9b1b0bfea09ab92a3c
           git apply "$receipt"
           mkdir "$RUNNER_TEMP/fixtures"
-          git archive "$fixture" tests/integration distrikt/tests scripts/g41-fictional-marker |tar -xf - -C "$RUNNER_TEMP/fixtures"
+          git archive "$fixture" tests/integration distrikt/tests scripts/g41-fictional-marker packaging/haos-beta1/desktop.json packaging/haos-beta1/portal.json |tar -xf - -C "$RUNNER_TEMP/fixtures"
           ln -s "$RUNNER_TEMP/ltm/distrikt/shared" "$RUNNER_TEMP/fixtures/shared"
           cp -a "$RUNNER_TEMP/fixtures/scripts/g41-fictional-marker/." distrikt/scripts/g41-fictional-marker/
           npm --prefix distrikt/scripts/g41-fictional-marker ci --ignore-scripts --no-audit --no-fund
