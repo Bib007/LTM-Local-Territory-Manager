@@ -1,0 +1,437 @@
+diff --git a/distrikt/app/haos_reviewed_card_return.py b/distrikt/app/haos_reviewed_card_return.py
+index 99b656b..03c7bc8 100644
+--- a/distrikt/app/haos_reviewed_card_return.py
++++ b/distrikt/app/haos_reviewed_card_return.py
+@@ -8,7 +8,7 @@ from desktop_outbox import (_targeted_journal_offer, canonical, delivery_config,
+                             require)
+ from portal.card_delivery import MAX_SYNC, NORMAL_CARD_HISTORY_LIMIT
+ from portal.haos_card_delivery_transport import send_reviewed_card_frames
+-from portal.haos_card_startup import _REVIEWED_RETURN, _REVIEWED_SURRENDER
++from portal.haos_card_startup import _REVIEWED_RETURN, _REVIEWED_SURRENDER, _REVIEWED_ACTIVE_CLAIM
+ from portal.haos_targeted_reservation import decode_targeted_offer
+ from portal.peer_pairing import Binding
+ 
+@@ -76,7 +76,7 @@ def _seal_closing_receipt(store, *, target, authorize, witness_key, challenge, d
+ 
+ 
+ def _exchange_return(store, *, peers, connection, credential_id, authorize, compare_versions,
+-                     witness_key, deadline, record_progress=None, surrender_only=False, expected=None, recheck=None):
++                     witness_key, deadline, record_progress=None, surrender_only=False, active_claim=False, expected=None, recheck=None):
+     binding = authorize()
+     outbox = store._desktop_outbox
+     with outbox.lock:
+@@ -103,8 +103,9 @@ def _exchange_return(store, *, peers, connection, credential_id, authorize, comp
+     # Desktop verifies and deduplicates each previously adopted event.
+     ids = {key:str(uuid4()) for key in ("request_id","operation_id","idempotency_key")}
+     require(type(surrender_only) is bool and (not surrender_only or 2<=cursor<NORMAL_CARD_HISTORY_LIMIT))
++    require(type(active_claim) is bool and (not active_claim or (not surrender_only and cursor in (0,1))))
+     body = {"receive_after":{"stream_id":portal_stream,"sequence":cursor if surrender_only else 0},
+-            "max_events":1 if surrender_only else NORMAL_CARD_HISTORY_LIMIT}
++            "max_events":1 if (surrender_only or active_claim) else NORMAL_CARD_HISTORY_LIMIT}
+     request = canonical(dict(installation_id=binding.desktop_id,peer_id=binding.portal_id,
+         security_epoch_id=binding.epoch_id,contract_version=binding.contract_version,endpoint="/v1/sync/exchange",
+         occurred_at=origin["occurred_at"],payload_sha256=digest(body),body=body,**ids))
+@@ -132,18 +133,29 @@ def _exchange_return(store, *, peers, connection, credential_id, authorize, comp
+                 and event["event_type"]=="reservation.surrender"
+                 and (event["payload"]["card_id"],event["payload"]["generation"],event["payload"]["handover_id"])
+                     == (target.card_id,target.generation,target.handover_id))
++    if active_claim:
++        import json
++        from portal.haos_congregation_claim_progress import check_common_claim_events
++
++        result = json.loads(response)["result"]
++        batch = result["batch"]
++        require(result.get("more_available") is False and batch["from_sequence"]==batch["to_sequence"]==1)
++        check_common_claim_events(batch["events"],audience=target,account_id=target.account_id,
++                                   publisher_id=target.publisher_id,stream=portal_stream)
+     ack = adopt_portal_poll(poll,response,proof)
+     require(ack is not None and cursor <= ack["contiguous_sequence"] <= NORMAL_CARD_HISTORY_LIMIT)
+     if surrender_only:
+         with outbox.lock:
+             state = outbox.verify()
+             require(high(outbox.db)==cursor+1 and state["stream_sequence"]==5 and delivery_high(outbox.db)==4)
++    if active_claim:
++        require(ack["contiguous_sequence"]==1)
+     if record_progress is not None:
+         record_progress(store)
+     return ack
+ 
+ 
+-def pull_reviewed_card_return(connection, *, peers, credential_id, witness_key, deadline, surrender_only=False, expected=None, recheck=None):
++def pull_reviewed_card_return(connection, *, peers, credential_id, witness_key, deadline, surrender_only=False, active_claim=False, expected=None, recheck=None):
+     """Fetch one verified terminal return on an existing HAOS peer link."""
+     from distrikt.app.haos_card_workspace import _open_haos_desktop_card_store
+     from distrikt.app.haos_peer_registry import HAOSDesktopCardPeerRegistry
+@@ -152,7 +164,7 @@ def pull_reviewed_card_return(connection, *, peers, credential_id, witness_key,
+     from portal.haos_pair_setup import DESKTOP
+ 
+     def record_progress(store):
+-        _record_adopted_card_progress(store,DESKTOP)
++        _record_adopted_card_progress(store,DESKTOP,common_claim=active_claim)
+ 
+     require(type(peers) is HAOSDesktopCardPeerRegistry and monotonic() < deadline)
+     before = peers.authorize_transport(connection,credential_id)
+@@ -160,7 +172,12 @@ def pull_reviewed_card_return(connection, *, peers, credential_id, witness_key,
+     require(remaining > 0)
+     connection.settimeout(min(remaining,3))
+     require(type(surrender_only) is bool)
+-    connection.sendall(_REVIEWED_SURRENDER if surrender_only else _REVIEWED_RETURN)
++    require(type(active_claim) is bool and not (active_claim and surrender_only))
++    if active_claim:
++        import os
++        require(os.environ.get("LTM_CONGREGATION_CARD_REHEARSAL")=="1")
++    connection.sendall(_REVIEWED_ACTIVE_CLAIM if active_claim else
++                       _REVIEWED_SURRENDER if surrender_only else _REVIEWED_RETURN)
+     with _open_haos_desktop_card_store(connection,peers=peers,credential_id=credential_id,
+                                       deadline=deadline) as store:
+         owned, registry, credential, authorize, compare, _ = store._haos_card_exchange
+@@ -168,7 +185,7 @@ def pull_reviewed_card_return(connection, *, peers, credential_id, witness_key,
+                 and authorize() == Binding(*(getattr(before,k) for k in Binding.__dataclass_fields__)))
+         return _exchange_return(store,peers=peers,connection=connection,credential_id=credential_id,
+             authorize=authorize,compare_versions=compare,witness_key=witness_key,deadline=deadline,record_progress=None if surrender_only else record_progress,
+-            surrender_only=surrender_only,expected=expected,recheck=recheck)
++            surrender_only=surrender_only,active_claim=active_claim,expected=expected,recheck=recheck)
+ 
+ 
+ def fetch_reviewed_card_return(*, deadline):
+diff --git a/distrikt/portal/haos_card_delivery_transport.py b/distrikt/portal/haos_card_delivery_transport.py
+index 4a891ce..7d9eafe 100644
+--- a/distrikt/portal/haos_card_delivery_transport.py
++++ b/distrikt/portal/haos_card_delivery_transport.py
+@@ -58,13 +58,14 @@ def receive_reviewed_card_frames(link, *, runtime, registry, binding, credential
+ 
+ 
+ def _receive_reviewed_card_frames(link, *, registry, binding, credential_id, tls, witness_key,
+-                                  deadline, pin_scope, terminal_return=False, surrender_only=False):
++                                  deadline, pin_scope, terminal_return=False, surrender_only=False, active_claim=False):
+     """Read one addressed offer; release only its matching committed receipt."""
+     from .haos_card_journal import _negotiate_portal_card_journal, read_card_account_revision
+     from .haos_targeted_reservation import decode_targeted_offer
+ 
+     require(callable(pin_scope) and type(terminal_return) is bool and type(surrender_only) is bool
+-            and (not surrender_only or terminal_return) and monotonic()<deadline)
++            and type(active_claim) is bool and not (surrender_only and active_claim)
++            and (not (surrender_only or active_claim) or terminal_return) and monotonic()<deadline)
+     require(registry.transport_binding(link,local_pin=tls.local_pin(link,binding=binding,
+                 credential_id=credential_id),binding=binding) == credential_id)
+     offer = _frame(link,b"T",MAX_SYNC,deadline)
+@@ -91,7 +92,7 @@ def _receive_reviewed_card_frames(link, *, registry, binding, credential_id, tls
+                 credential_id=credential_id,slot=slot,scope=initial,witnessed_revision=witnessed_card_revision)
+             response, proof = poll_addressed_card_return(request,offer,source=source,
+                 desktop_state=source.snapshot["state"],delivered_account=source.snapshot["directory_delivery_commit"],
+-                _surrender_only=surrender_only,**common)
++                _surrender_only=surrender_only,_active_claim=active_claim,**common)
+         else:
+             response, proof = receive_reviewed_card(request,offer,snapshot,**common)
+         _frame(link,b"E",MAX_SYNC,deadline,response)
+@@ -117,6 +118,17 @@ def receive_reviewed_return_frames(link, *, runtime, registry, binding, credenti
+         pin_scope=lambda target:pin_reviewed_card_scope(runtime,target,card_pair=binding,deadline=deadline))
+ 
+ 
++def receive_reviewed_active_claim_frames(link, *, runtime, registry, binding, credential_id, tls, witness_key,
++                                         deadline):
++    from .haos_account_runtime import HAOSAccountRuntime
++    from .haos_card_scope import pin_reviewed_card_scope
++
++    require(type(runtime) is HAOSAccountRuntime)
++    return _receive_reviewed_card_frames(link,registry=registry,binding=binding,credential_id=credential_id,
++        tls=tls,witness_key=witness_key,deadline=deadline,terminal_return=True,active_claim=True,
++        pin_scope=lambda target:pin_reviewed_card_scope(runtime,target,card_pair=binding,deadline=deadline))
++
++
+ def receive_reviewed_surrender_frames(link, *, runtime, registry, binding, credential_id, tls, witness_key,
+                                       deadline):
+     from .haos_account_runtime import HAOSAccountRuntime
+diff --git a/distrikt/portal/haos_card_startup.py b/distrikt/portal/haos_card_startup.py
+index a8e8ab2..f1aa46a 100644
+--- a/distrikt/portal/haos_card_startup.py
++++ b/distrikt/portal/haos_card_startup.py
+@@ -55,6 +55,7 @@ _COMMON_MEMBER = b"LTM-CARD-CMEMBER--1"
+ _COMMON_CLAIM = b"LTM-CARD-CCLAIM---1"
+ _SHARED_RETURN = b"LTM-CARD-GRETURN--1"
+ _REVIEWED_RETURN = b"LTM-CARD-RETURN---1"
++_REVIEWED_ACTIVE_CLAIM = b"LTM-CARD-OLDCLAIM-1"
+ _REVIEWED_CLOSING_ACK = b"LTM-CARD-CLOSEACK-1"
+ _REVIEWED_SURRENDER = b"LTM-CARD-SURREND--1"
+ _REVIEWED_RELEASE = b"LTM-CARD-RELSE----1"
+@@ -745,10 +746,11 @@ class _CardCheck(socketserver.BaseRequestHandler):
+                                             deadline=deadline,**inputs)
+             authorize()
+             return
+-        if request in (_ACCOUNT,_REVIEWED_CARD,_REVIEWED_RETURN,_REVIEWED_CLOSING_ACK,_REVIEWED_SURRENDER,_REVIEWED_RELEASE,_REVIEWED_GROUP,_SHARED_MEMBER,_SHARED_RETURN,_GROUP_CAPABILITY):
++        if request in (_ACCOUNT,_REVIEWED_CARD,_REVIEWED_RETURN,_REVIEWED_ACTIVE_CLAIM,_REVIEWED_CLOSING_ACK,_REVIEWED_SURRENDER,_REVIEWED_RELEASE,_REVIEWED_GROUP,_SHARED_MEMBER,_SHARED_RETURN,_GROUP_CAPABILITY):
+             from .haos_card_delivery_transport import (receive_first_account_frames, receive_reviewed_card_frames,
+                                                         receive_reviewed_return_frames, receive_reviewed_closing_ack_frames,
+                                                         receive_reviewed_surrender_frames,receive_reviewed_release_frames,
++                                                        receive_reviewed_active_claim_frames,
+                                                         receive_shared_group_reservation_frames,
+                                                         receive_shared_member_frames,
+                                                         receive_shared_group_return_frames)
+@@ -757,6 +759,8 @@ class _CardCheck(socketserver.BaseRequestHandler):
+             phase = "version-marker"
+             try:
+                 require(server.runtime is not None)
++                if request == _REVIEWED_ACTIVE_CLAIM:
++                    require(os.environ.get("LTM_CONGREGATION_CARD_REHEARSAL")=="1")
+                 authorize()
+                 secret = server.registry.path.parent.parent / "card-startup-receipt.key"
+                 with open(private_key_path(secret),"rb") as file:
+@@ -782,6 +786,7 @@ class _CardCheck(socketserver.BaseRequestHandler):
+                         return
+                 receive = {_ACCOUNT:receive_first_account_frames,_REVIEWED_CARD:receive_reviewed_card_frames,
+                            _REVIEWED_RETURN:receive_reviewed_return_frames,
++                           _REVIEWED_ACTIVE_CLAIM:receive_reviewed_active_claim_frames,
+                            _REVIEWED_CLOSING_ACK:receive_reviewed_closing_ack_frames,
+                            _REVIEWED_SURRENDER:receive_reviewed_surrender_frames,
+                            _REVIEWED_RELEASE:receive_reviewed_release_frames,
+diff --git a/distrikt/portal/haos_congregation_intake.py b/distrikt/portal/haos_congregation_intake.py
+index a683db9..d4bbd04 100644
+--- a/distrikt/portal/haos_congregation_intake.py
++++ b/distrikt/portal/haos_congregation_intake.py
+@@ -139,16 +139,27 @@ def _check_preserved_predecessor(db, source):
+     previous = getattr(source,"previous_offer",None)
+     if old is None:
+         return
++    check_active_addressed_claim(db,old,source.portal_stream,source.snapshot["events"][1:4],
++                                 expected_claim=previous["claim"],expected_commit=previous["commit_id"])
++
++
++def check_active_addressed_claim(db, target, stream, grant_events, *, expected_claim=None, expected_commit=None):
++    """Match the original, still-active first addressed loan against the committed ledger."""
+     from .haos_congregation_claim_progress import check_common_claim_events
+ 
+-    for event in source.snapshot["events"][1:4]:
+-        require(_CongregationIntake._desktop_receipt(db,event["stream_sequence"]) ==
+-                (event["event_id"],_digest(event),previous["commit_id"]))
++    old = target
++    require(len(grant_events)==3)
++    receipts = [_CongregationIntake._desktop_receipt(db,event["stream_sequence"]) for event in grant_events]
++    require(all(row is not None and row[:2]==(event["event_id"],_digest(event))
++                for row,event in zip(receipts,grant_events)))
++    require(all(row[2]==receipts[0][2] for row in receipts))
++    if expected_commit is not None:
++        require(receipts[0][2]==expected_commit)
+     raw, = db.execute("""SELECT o.envelope FROM events e JOIN c64_outbox o ON e.event_id=o.event_id
+-        WHERE e.stream_id=? AND e.stream_sequence=1""",(source.portal_stream,)).fetchone() or (None,)
+-    require(raw is not None and _pack(previous["claim"]) == raw)
+-    claim = check_common_claim_events([previous["claim"]],audience=old,
+-                account_id=old.account_id,publisher_id=old.publisher_id,stream=source.portal_stream)
++        WHERE e.stream_id=? AND e.stream_sequence=1""",(stream,)).fetchone() or (None,)
++    require(raw is not None and (expected_claim is None or _pack(expected_claim)==raw))
++    claim = check_common_claim_events([json.loads(raw)],audience=old,
++                account_id=old.account_id,publisher_id=old.publisher_id,stream=stream)
+     data = claim["payload"]
+     require(db.execute("""SELECT account_id,publisher_id,group_id,authorization_revision FROM c64_reservation_recipients
+         WHERE card_id=? AND generation=?""",(old.card_id,old.generation)).fetchone()
+@@ -165,6 +176,7 @@ def _check_preserved_predecessor(db, source):
+     require(_stored_offer(db,old) is None
+             and db.execute("SELECT 1 FROM c64_shared_groups WHERE card_id=? AND generation=?",
+                            (old.card_id,old.generation)).fetchone() is None)
++    return claim
+ 
+ 
+ class _CongregationReceiptDelivery(CongregationCardDelivery):
+diff --git a/distrikt/portal/haos_targeted_intake.py b/distrikt/portal/haos_targeted_intake.py
+index ae25b80..9b4ddb5 100644
+--- a/distrikt/portal/haos_targeted_intake.py
++++ b/distrikt/portal/haos_targeted_intake.py
+@@ -222,6 +222,40 @@ class _CongregationIntake(SyntheticInbox):
+         finally:
+             self._return_check.reset(token)
+ 
++    def active_addressed_claim_poll(self, request, *, connection, source, target, marker, recheck):
++        """Read the exact already committed claim, without returning or releasing its card."""
++        from .haos_card_activation import _authorize_portal
++        from .haos_card_journal import _open_portal_card_snapshot
++        from .haos_congregation_intake import check_active_addressed_claim
++
++        require(self._return_check.get() is None and self._incoming_offer.get() is None
++                and type(request) is bytes and 0 < len(request) <= 8192)
++        message = json.loads(request)
++        require(type(message) is dict and _pack(message)==request and message.get("endpoint")=="/v1/sync/exchange"
++                and message.get("body")=={"receive_after":{"stream_id":self.portal_stream,"sequence":0},"max_events":1})
++        recheck()
++        with _open_portal_card_snapshot(self.registry,self.binding) as (db,current):
++            observed = current()
++            auth = dict(tls=self._tls,registry=self.registry,binding=self.binding,credential_id=self.credential_id)
++            _authorize_portal(db,connection,**auth)
++            require(observed["state"]["watermark"]==4 and self._identity(db,observed["state"])==1
++                    and marker.participant("portal")("verify",None,observed) is True)
++            claim = check_active_addressed_claim(db,target,self.portal_stream,source.snapshot["events"][1:4])
++            require(current()==observed)
++            _authorize_portal(db,connection,**auth)
++            recheck()
++
++        token = self._return_check.set(recheck)
++        try:
++            response = self.receive(request,endpoint="/v1/sync/exchange",connection=connection,source=source)
++            result = json.loads(response)["result"]
++            require(result.get("more_available") is False and result["batch"]["events"]==[claim])
++            receipt = self.committed_poll_receipt(request,response,connection=connection)
++            recheck()
++            return response,receipt
++        finally:
++            self._return_check.reset(token)
++
+     def acknowledge_addressed_return(self, request, *, connection, source, scope, target, closing_wire,
+                                      challenge, marker, recheck):
+         """Apply one witnessed return ACK; this only creates a Portal surrender."""
+@@ -473,7 +507,8 @@ def use_addressed_card(offer, *, registry, binding, credential_id, tls, connecti
+ 
+ def poll_addressed_card_return(request, offer, *, registry, binding, credential_id, tls, connection,
+                                witness_key, source, desktop_state, delivered_account, read_live_scope,
+-                               witnessed_card_revision, deadline, _closing=None, _surrender_only=False, _release=None):
++                               witnessed_card_revision, deadline, _closing=None, _surrender_only=False, _release=None,
++                               _active_claim=False):
+     """Read exact return history; accept a closing ACK only through its private paired adapter."""
+     from .haos_card_source import ReviewedCardSource
+     from .haos_peer_transport import VerifiedDesktopScope
+@@ -518,6 +553,11 @@ def poll_addressed_card_return(request, offer, *, registry, binding, credential_
+                 stream_id=slot["desktop_stream"], watermark=4, delivery_commit=delivered_account,
+                 connection=connection))
+         require(type(_surrender_only) is bool and (not _surrender_only or (_closing is None and _release is None)))
++        require(type(_active_claim) is bool)
++        if _active_claim:
++            require(type(source) is ReviewedCardSource and _closing is None and _release is None and not _surrender_only)
++            return inbox.active_addressed_claim_poll(request,connection=connection,source=source,
++                target=target,marker=marker,recheck=recheck)
+         if _release is not None:
+             require(_closing is None and type(_release) is tuple and len(_release)==2
+                     and type(source) is ReviewedCardSource)
+diff --git a/tests/COMMON-CARDS-REHEARSAL.md b/tests/COMMON-CARDS-REHEARSAL.md
+index fb1d92a..6424ec4 100644
+--- a/tests/COMMON-CARDS-REHEARSAL.md
++++ b/tests/COMMON-CARDS-REHEARSAL.md
+@@ -47,3 +47,13 @@ and C64 loan before the new grant is committed. A different card gets its own
+ paper fence and journal span. The earlier grant is not converted into a
+ common grant. This pilot is not the normal publication path, does not yet
+ import a claim known only to Portal, and is not an all-history migration.
++
++### Previously issued, still-active personal card
++The private rehearsal can import the first exact Portal claim when Desktop
++has no D23 receipt yet. The paired test uses a real addressed offer and
++claim, imports the signed receipt twice, verifies exactly one Desktop
++inbox entry, and checks that the original Portal loan and paper hold stay
++unchanged. This is not a Supervisor/HAOS-installed check. The next
++common offer is still blocked when Portal has not accepted an ACK for
++the old claim; do not skip the cursor check or treat a stored Desktop
++receipt as an ACK on Portal.
+diff --git a/tests/test_haos_congregation_paired_wire.py b/tests/test_haos_congregation_paired_wire.py
+index 37dc1b2..f6c2933 100644
+--- a/tests/test_haos_congregation_paired_wire.py
++++ b/tests/test_haos_congregation_paired_wire.py
+@@ -53,6 +53,13 @@ class PairedCommonCardTest(unittest.TestCase):
+ 
+     @patch.dict(os.environ,{"LTM_CONGREGATION_CARD_REHEARSAL":"1"})
+     def test_paired_offer_and_cross_group_enrollment(self):
++        self._paired_history(addressed=False)
++
++    @patch.dict(os.environ,{"LTM_CONGREGATION_CARD_REHEARSAL":"1"})
++    def test_import_active_addressed_claim_not_yet_on_desktop(self):
++        self._paired_history(addressed=True)
++
++    def _paired_history(self, *, addressed):
+         with (TemporaryDirectory() as work, TemporaryDirectory(dir="/tmp") as witness, disposable_certificates() as certs):
+             root = Path(work)
+             desk_root, portal_root = root/"desk",root/"portal"
+@@ -208,7 +215,7 @@ class PairedCommonCardTest(unittest.TestCase):
+                         # This prefix is the existing beta 12 first-account flow.
+                         # Age its real acknowledged receipt, not the live scope,
+                         # before trying the new common offer.
+-                        if os.environ.get("LTM_CHECK_EXPIRED_STARTER") == "1":
++                        if not addressed and os.environ.get("LTM_CHECK_EXPIRED_STARTER") == "1":
+                             from datetime import datetime, timezone
+                             from time import sleep
+                             expiry = datetime.fromisoformat(event["payload"]["expires_at"].replace("Z","+00:00"))
+@@ -232,7 +239,7 @@ class PairedCommonCardTest(unittest.TestCase):
+                         status = freeze_fictional_desktop_card(store,profile,credentials,journal_writer,operator,
+                             publisher_id=person,expected=expected_offer,paper_removed=True,gate=gate,
+                             portal_pointer=pointer,deadline=monotonic()+5,
+-                            congregation=True)
++                            congregation=not addressed)
+                         self.assertEqual(status,"awaiting_card_receipt")
+                         self.assertEqual(store._desktop_outbox.verify()["stream_sequence"],4)
+                         from distrikt.app.assignment_sync import _accept_committed_ack
+@@ -251,6 +258,82 @@ class PairedCommonCardTest(unittest.TestCase):
+                             credential_id=cred,tls=tls,deadline=end)
+                         initial_marker = negotiating.result(timeout=10)
+                         store._haos_card_exchange = (client,desktop,cred,authorize,compare_common,initial_marker)
++                        if addressed:
++                            from distrikt.app.assignment_sync import _capture_snapshot
++                            from distrikt.app.desktop_inbox import high
++                            from distrikt.app.haos_reviewed_card_return import _exchange_return
++                            from distrikt.app.haos_reviewed_card_sender import _exchange_reviewed_card
++                            from assignment_sync import _accept_committed_ack as accept_addressed_ack
++                            from haos_normal_desktop_issue import _record_adopted_card_progress
++                            from portal.access_policy import Session
++                            from portal.content_transport import VerifiedEnvelope
++                            from portal.haos_card_delivery_transport import _receive_reviewed_card_frames
++                            from portal.haos_reviewed_browser_read import open_reviewed_browser_read
++                            from desktop_outbox import _targeted_journal_offer
++                            from datetime import datetime, timedelta, timezone
++                            from time import time
++
++                            @contextmanager
++                            def pin_addressed(target_scope):
++                                self.assertEqual((target_scope.account_id,target_scope.publisher_id,target_scope.group_id),
++                                                 (account,publisher,group))
++                                yield SimpleNamespace(current=lambda:scope,before_receipt=authorize)
++
++                            peer = dict(registry=normal,binding=binding,credential_id=cred,tls=tls,
++                                        witness_key=key,pin_scope=pin_addressed)
++                            local = dict(peers=desktop,connection=client,credential_id=cred,authorize=authorize,
++                                         compare_versions=compare_common,witness_key=key)
++                            pending = pool.submit(_exchange_reviewed_card,store,deadline=end,**local)
++                            _receive_reviewed_card_frames(server,deadline=end,**peer)
++                            attempt,response,proof,recheck = pending.result(timeout=10)
++                            self.assertEqual(accept_addressed_ack(attempt,response,proof,recheck=recheck)
++                                             ["contiguous_sequence"],4)
++                            old_offer = _targeted_journal_offer(store.db,store._desktop_outbox.verify(),2)
++                            browser_wire = _pack(_capture_snapshot(store,desktop,client,cred,targeted=old_offer,
++                                                       owned_card_profile=True,terminal_return=True))
++                            negotiating = pool.submit(compare_common)
++                            reader = open_reviewed_browser_read(browser_wire,old_offer,registry=normal,binding=binding,
++                                credential_id=cred,tls=tls,connection=server,read_live_scope=lambda:scope,
++                                deadline=end,witness_key=key)
++                            negotiating.result(timeout=10)
++                            session = Session(account,publisher,scope.installation_id,scope.epoch_id,
++                                              scope.revision,"authenticated")
++                            def browser_evidence(operation, body):
++                                stamp = int(time())
++                                return VerifiedEnvelope(operation,_pack(body),sha256(_pack(body)).hexdigest(),
++                                    str(uuid4()),str(uuid4()),str(uuid4()),"test","test",session.installation_id,
++                                    session.epoch_id,str(uuid4()),session.auth_revision,BETA_ORIGIN,"test",
++                                    "test",str(uuid4()),stamp,stamp+15,"test")
++                            available = reader.browser_read(session,browser_evidence("cards.available",{}))
++                            available.final_check()
++                            old_card, = available.result["cards"]
++                            body = {k:old_card[k] for k in ("card_id","generation","card_revision","projection_revision")}
++                            body["idempotency_key"] = str(uuid4())
++                            claim = reader._apply_committed_browser_action(session,browser_evidence("cards.claim",body),
++                                reauthorize=lambda:datetime.now(timezone.utc)+timedelta(seconds=5))
++
++                            def portal_loan():
++                                with closing(sqlite3.connect(target)) as db:
++                                    return db.execute("SELECT * FROM c64_loans WHERE active=1").fetchall()
++                            old_loan = portal_loan()
++                            self.assertEqual(len(old_loan),1)
++                            self.assertEqual(high(store.db),0)
++                            paper_bytes = (desk_root/"paper-handoff.json").read_bytes()
++                            for _ in range(2):
++                                end = monotonic()+10
++                                pending = pool.submit(_exchange_return,store,deadline=end,active_claim=True,
++                                    record_progress=lambda current:_record_adopted_card_progress(current,desk_root,common_claim=True),
++                                    **local)
++                                _receive_reviewed_card_frames(server,deadline=end,terminal_return=True,active_claim=True,**peer)
++                                self.assertEqual(pending.result(timeout=10)["contiguous_sequence"],1)
++                                self.assertEqual(portal_loan(),old_loan)
++                            self.assertEqual(store.db.execute("SELECT count(*) FROM d23_inbox").fetchone()[0],1)
++                            saved, = store.db.execute("SELECT envelope FROM d23_inbox WHERE sequence=1").fetchone()
++                            self.assertEqual(json.loads(saved)["payload"]["loan_id"],claim["loan_id"])
++                            self.assertEqual((desk_root/"paper-handoff.json").read_bytes(),paper_bytes)
++                            self.assertEqual(delivery_high(store.db),4)
++                            return
++
+                         attempt,offer,wire,request = prepare_congregation_delivery(store,peers=desktop,
+                             connection=client,credential_id=cred,witness_key=key,deadline=end)
+ 

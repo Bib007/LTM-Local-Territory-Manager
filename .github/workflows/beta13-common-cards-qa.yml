@@ -6,7 +6,7 @@ permissions:
   contents: read
 jobs:
   paired-cards:
-    name: Digital issue, claim after expiry, and one Desktop loan
+    name: Paired cards and recovery of an active Portal loan
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -38,6 +38,9 @@ jobs:
           append="$GITHUB_WORKSPACE/scripts/beta13-existing-loan-append.patch"
           test "$(sha256sum "$append" | cut -d' ' -f1)" = 0977fb31e104ea403bc43e183dd3f0ff067e3b82078f5cd733ef4b633fd080fa
           git apply "$append"
+          recover="$GITHUB_WORKSPACE/scripts/beta13-active-addressed-claim.patch"
+          test "$(sha256sum "$recover" | cut -d' ' -f1)" = c05b173a23ee7210c6e1d4b7dde44072fad7d0a45f43f75780211a343253a38b
+          git apply "$recover"
           mkdir "$RUNNER_TEMP/fixtures"
           git archive "$fixture" tests/integration distrikt/tests scripts/g41-fictional-marker |tar -xf - -C "$RUNNER_TEMP/fixtures"
           ln -s "$RUNNER_TEMP/ltm/distrikt/shared" "$RUNNER_TEMP/fixtures/shared"
