@@ -695,8 +695,11 @@ class _CardCheck(socketserver.BaseRequestHandler):
         if request in (CONGREGATION_CAPABILITY,CONGREGATION_APPEND_CAPABILITY,CONGREGATION_CARD,_COMMON_MEMBER,_COMMON_CLAIM):
             # Unavailable to ordinary installations until both member reads
             # and the full card lifecycle are wired and exercised.
-            require(getattr(server,"_fictional_congregation_card_rehearsal",False) is True
-                    and server.runtime is not None)
+            from .card_diagnostics import observe_common_preflight
+
+            with observe_common_preflight("portal","LTM-CARD-324"):
+                require(getattr(server,"_fictional_congregation_card_rehearsal",False) is True
+                        and server.runtime is not None)
             from .haos_card_activation import _authorize_portal
             from .haos_card_journal import _negotiate_portal_card_journal, _open_portal_card_snapshot
 
@@ -705,8 +708,10 @@ class _CardCheck(socketserver.BaseRequestHandler):
             with open(private_key_path(secret),"rb") as file:
                 key = file.read(33)
             require(len(key) == 32)
-            readiness,_ = _negotiate_portal_card_journal(link,deadline=deadline,**inputs)
-            with _open_portal_card_snapshot(server.registry,binding) as (db,current):
+            with observe_common_preflight("portal","LTM-CARD-325"):
+                readiness,_ = _negotiate_portal_card_journal(link,deadline=deadline,**inputs)
+            with observe_common_preflight("portal","LTM-CARD-326"), _open_portal_card_snapshot(
+                    server.registry,binding) as (db,current):
                 observed = current()
                 from .haos_congregation_member import MAX_COMMON_SEQUENCE
 
@@ -724,7 +729,8 @@ class _CardCheck(socketserver.BaseRequestHandler):
                          USING(card_id,generation) WHERE l.active=1 AND l.account_id=r.account_id
                            AND l.publisher_id=r.publisher_id""").fetchone() == (1,))
                 _authorize_portal(db,link,**inputs)
-                require(readiness.participant("portal")("verify",None,observed) is True)
+                with observe_common_preflight("portal","LTM-CARD-327"):
+                    require(readiness.participant("portal")("verify",None,observed) is True)
                 _authorize_portal(db,link,**inputs)
             if request == CONGREGATION_CAPABILITY:
                 link.sendall(b"1" if observed["state"]["watermark"] == 0 else b"2")
@@ -947,8 +953,11 @@ def serve_portal_card_startup(*, runtime=None, catalog_followup_opt_in=False, ca
             thread.join(timeout=3)
 
 
-def probe_desktop_card_startup():
-    """Only report verified when both signed baselines and the witness agree."""
+def probe_desktop_card_startup(*, existing_journal=False):
+    """Ordinary restart checks the sealed current journals, not the creation baseline."""
+    require(type(existing_journal) is bool)
+    if existing_journal:
+        return probe_current_desktop_card_versions()
     return _desktop_card_check(_REQUEST)
 
 

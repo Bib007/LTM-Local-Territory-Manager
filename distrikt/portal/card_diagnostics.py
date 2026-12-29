@@ -22,6 +22,14 @@ _CODES = {
     "LTM-CARD-311": "desktop-first-account",
     "LTM-CARD-312": "desktop-card-delivery",
     "LTM-CARD-313": "desktop-first-account-expired",
+    "LTM-CARD-320": "desktop-common-version-settings",
+    "LTM-CARD-321": "desktop-common-portal-pointer",
+    "LTM-CARD-322": "desktop-common-live-publisher",
+    "LTM-CARD-323": "desktop-common-pair-preflight",
+    "LTM-CARD-324": "portal-common-capability",
+    "LTM-CARD-325": "portal-common-journal",
+    "LTM-CARD-326": "portal-common-history",
+    "LTM-CARD-327": "portal-common-witness",
 }
 _RESULTS = frozenset({
     "ok", "not-confirmed", "rejected", "journal-unconfirmed", "stage-failed",
@@ -74,6 +82,18 @@ def emit_card_event(role, code, result, *, revision=None, desktop=None, portal=N
     except Exception:
         # A broken log sink must not change success, fail-closed or retry behavior.
         pass
+
+
+@contextmanager
+def observe_common_preflight(role, code):
+    """Report a fixed failing step, without logging the exception or request."""
+    try:
+        yield
+    except Exception as error:
+        result = ("witness-timeout" if isinstance(error, TimeoutError) else
+                  "witness-connection-failed" if isinstance(error, ConnectionError) else "not-confirmed")
+        emit_card_event(role, code, result)
+        raise
 
 
 @contextmanager

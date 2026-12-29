@@ -103,7 +103,9 @@ def _write_once(path, payload):
 
 _NORMAL_PREVIOUS_PROFILE_ADMISSIONS = {
     # The published Beta 12 preparation used this exact source tree.
-    "2.0.0-beta.13": "8fe2157002799452d608603c3bc0ea5ce72d30cb",
+    "2.0.0-beta.13": ("8fe2157002799452d608603c3bc0ea5ce72d30cb",),
+    "2.0.0-beta.14": ("8fe2157002799452d608603c3bc0ea5ce72d30cb",
+                      "cca068092e423dfb159569427cb2dff742f860e1"),
 }
 
 
@@ -139,8 +141,8 @@ def paired_existing_profile(volume, revision, *, normal_version=None):
     with sentinel.open("rb") as source:
         marker = source.read(66)
     saved = json.loads(raw)
-    previous = _NORMAL_PREVIOUS_PROFILE_ADMISSIONS.get(normal_version)
-    candidates = (expected,) if previous is None else (expected,dict(expected,candidate=previous))
+    previous = _NORMAL_PREVIOUS_PROFILE_ADMISSIONS.get(normal_version,())
+    candidates = (expected, *(dict(expected,candidate=revision) for revision in previous))
     if (len(raw)>2048 or type(saved) is not dict or saved.keys()!=expected.keys()|{"profile_identity"}
             or not any(all(saved[k]==v for k,v in allowed.items()) for allowed in candidates)
             or not re.fullmatch(r"[a-f0-9]{64}\n",marker.decode("ascii"))
@@ -769,8 +771,9 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
                             if checked.get("status") != "verified_read_only":
                                 raise ValueError("Unconfirmed catalog restart")
                             return "verified_read_only", None, candidate
-                        probe = probe_current_desktop_card_versions if current else probe_desktop_card_startup
-                        return probe(), None, candidate
+                        status = (probe_current_desktop_card_versions() if current else
+                                  probe_desktop_card_startup(existing_journal=normal_private_beta))
+                        return status, None, candidate
                     except (ValueError, OSError, TypeError, RuntimeError, SQLiteError):
                         return "unverified", reasons[0] if reasons else None, candidate
 
@@ -810,7 +813,9 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
                             print("LTM-CATALOG-COLD-RECOVERY "+("verified-read-only" if
                                 status == "verified_read_only" else "unverified"),flush=True)
                         if status == "unverified":
-                            print("Kortlagrenes startversion kunne ikke bekræftes. Login fortsætter.",flush=True)
+                            print("De gemte kortversioner kunne ikke bekræftes. Login fortsætter.",flush=True)
+                        elif status == "verified_read_only":
+                            print("De gemte kortversioner er bekræftet. Kortudlevering er ikke testet.",flush=True)
                         elif status == "verified_baseline":
                             print("Begge kortlagres startversion er bekræftet. Kort synkroniseres ikke endnu.",flush=True)
                         elif status == "not_configured" and normal_private_beta:

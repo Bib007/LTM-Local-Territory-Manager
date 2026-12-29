@@ -937,8 +937,9 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
                         target.card_id in _planned_portal_cards(store.require("settings","config"))
                         and not _paper_fence(deployment_root,target.card_id))
             if expand or common:
-                require(target.card_id in _planned_portal_cards(store.require("settings","config"))
-                        and not _paper_fence(deployment_root,target.card_id))
+                if target.card_id not in _planned_portal_cards(store.require("settings","config")):
+                    raise ValueError("Klargør det valgte kort til Portal i Distrikter, før det udleveres digitalt.")
+                require(not _paper_fence(deployment_root,target.card_id))
             if shared:
                 if (alternate.group_id != target.group_id or alternate.workspace_revision != store.revision
                         or alternate.account_id == target.account_id):
@@ -966,13 +967,16 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
                 raise ValueError(unavailable)
             try:
                 if common:
-                    gate = HAOSVersionGate.load(deployment_root,role="desktop")
-                    with server.portal_probe_lock:
+                    from portal.card_diagnostics import observe_common_preflight
+
+                    with observe_common_preflight("desktop","LTM-CARD-320"):
+                        gate = HAOSVersionGate.load(deployment_root,role="desktop")
+                    with observe_common_preflight("desktop","LTM-CARD-321"), server.portal_probe_lock:
                         pointer = read_verified_portal_pointer()
 
                     def check_common(link,**wire):
-                        with journal.checked_live_card_target(store,accounts,token,
-                                publisher_id=request["publisher_id"],gate=gate,portal_pointer=pointer,
+                        with observe_common_preflight("desktop","LTM-CARD-322"), journal.checked_live_card_target(
+                                store,accounts,token,publisher_id=request["publisher_id"],gate=gate,portal_pointer=pointer,
                                 deadline=wire["deadline"]) as (access,verify):
                             require((access.account_id,access.publisher_id,access.group_id,store.revision) ==
                                     (target.account_id,target.publisher_id,target.group_id,target.workspace_revision))
@@ -982,11 +986,17 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
                             return check_congregation_first_offer_pair(link,**wire,
                                 reviewed_actor=(access.account_id,access.publisher_id,access.group_id,verify))
 
-                    observed = _run_pending_exchange(check_common,deadline=monotonic()+7)
-                    require(observed is True if predecessor is not None else observed in ("empty","account_acknowledged"))
+                    with observe_common_preflight("desktop","LTM-CARD-323"):
+                        observed = _run_pending_exchange(check_common,deadline=monotonic()+7)
+                        require(observed is True if predecessor is not None else
+                                observed in ("empty","account_acknowledged","account_receipt_pending"))
                 else:
                     require(_run_pending_exchange(check_empty_shared_group_pair,deadline=monotonic()+7) is True)
             except (OSError,ValueError,TypeError,RuntimeError) as error:
+                from haos_card_authorization import ExpiredFirstCardApproval
+
+                if isinstance(error,ExpiredFirstCardApproval):
+                    raise ValueError("Den ventende kortgodkendelse er udløbet. Der er ikke reserveret et kort.") from error
                 raise ValueError(unavailable) from error
             finally:
                 active.release()
