@@ -85,6 +85,15 @@ for name in ('distrikt/Dockerfile','ltm_portal_fixture_preview/Dockerfile'):
     p.write_text(re.sub(r'org.opencontainers.image.revision="[a-f0-9]{40}"',
                         'org.opencontainers.image.revision="'+candidate+'"',p.read_text()))
 PY
+# The job umask protects its runtime state. Normalize only the Git-tracked
+# package source trees before Docker COPY, so the existing non-root app
+# users can read migrations and traverse source directories.
+for stage in old new; do
+  for slug in distrikt ltm_portal_fixture_preview; do
+    find "$temp/$stage/$slug" -type d -exec chmod a+rx {} +
+    find "$temp/$stage/$slug" -type f -exec chmod a+r {} +
+  done
+done
 # Scope guard: only the official nested daemon on this disposable hosted runner.
 phase=supervisor-bootstrap
 echo "== $phase =="
