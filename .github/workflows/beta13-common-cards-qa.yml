@@ -28,10 +28,13 @@ jobs:
           fixture=7af8bbb97cfdb04e583a39edd520785b0ad17f68
           patch="$GITHUB_WORKSPACE/scripts/beta13-qa-candidate.patch"
           test "$(sha256sum "$patch" | cut -d' ' -f1)" = 4e096b1cf4c428f8e646ed3500493eb1e43f0342448ca682c883478cd4f7f0cb
-          git fetch --no-tags --depth=1 origin "$fixture"
+          git fetch --no-tags --depth=1 origin "$base" "$fixture"
           git worktree add --detach "$RUNNER_TEMP/ltm" "$base"
           cd "$RUNNER_TEMP/ltm"
           git -c user.name='LTM QA' -c user.email='qa@example.invalid' am "$patch"
+          carry="$GITHUB_WORKSPACE/scripts/beta13-acknowledged-account.patch"
+          test "$(sha256sum "$carry" | cut -d' ' -f1)" = b5eb03dcbd233ab8d7d5d2c512bd44f306254169f31ca369ccb7099250ac5e87
+          git apply "$carry"
           mkdir "$RUNNER_TEMP/fixtures"
           git archive "$fixture" tests/integration distrikt/tests scripts/g41-fictional-marker |tar -xf - -C "$RUNNER_TEMP/fixtures"
           ln -s "$RUNNER_TEMP/ltm/distrikt/shared" "$RUNNER_TEMP/fixtures/shared"
@@ -45,7 +48,7 @@ jobs:
           set -euo pipefail
           export TMPDIR="$(mktemp -d "$RUNNER_TEMP/card-data.XXXXXX")"
           export PYTHONPATH="$PWD:$PWD/distrikt:$PWD/distrikt/app:$PWD/tests:$RUNNER_TEMP/fixtures/tests/integration"
-          export PYTHONDONTWRITEBYTECODE=1 LTM_G41_WORKERD=1 LTM_CHECK_EXPIRED_COMMON_MEMBER=1
+          export PYTHONDONTWRITEBYTECODE=1 LTM_G41_WORKERD=1 LTM_CHECK_EXPIRED_COMMON_MEMBER=1 LTM_CHECK_EXPIRED_STARTER=1
           python -m unittest discover -s tests -p 'test_*.py'
           python -m unittest test_haos_card_startup_dispatch test_portal_card_delivery test_portal_d21_durable_sync.DurableAssignmentTests.test_d23_same_day_digital_and_physical_commit_retry
           node --check distrikt/app/app.js
