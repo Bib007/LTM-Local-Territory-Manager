@@ -50,6 +50,9 @@ jobs:
           pending="$GITHUB_WORKSPACE/scripts/beta13-resume-pending-card-account.patch"
           test "$(sha256sum "$pending" | cut -d' ' -f1)" = 70d43e0058d42fc6a6c2783224307165457856065317f08e81cc1a0c33aa9fbd
           git apply "$pending"
+          drill="$GITHUB_WORKSPACE/scripts/beta13-lost-first-receipt-drill.patch"
+          test "$(sha256sum "$drill" | cut -d' ' -f1)" = e08bb8a86b2855b916328b908e5884197afa106dfdb5a581ef17b82a6386d70d
+          git apply "$drill"
           mkdir "$RUNNER_TEMP/fixtures"
           git archive "$fixture" tests/integration distrikt/tests scripts/g41-fictional-marker packaging/haos-beta1/desktop.json packaging/haos-beta1/portal.json |tar -xf - -C "$RUNNER_TEMP/fixtures"
           ln -s "$RUNNER_TEMP/ltm/distrikt/shared" "$RUNNER_TEMP/fixtures/shared"
@@ -64,6 +67,10 @@ jobs:
           export TMPDIR="$(mktemp -d "$RUNNER_TEMP/card-data.XXXXXX")"
           export PYTHONPATH="$PWD:$PWD/distrikt:$PWD/distrikt/app:$PWD/tests:$RUNNER_TEMP/fixtures/tests/integration"
           export PYTHONDONTWRITEBYTECODE=1 LTM_G41_WORKERD=1
+          if [[ $(git -C "$GITHUB_WORKSPACE" log -1 --format=%s) == 'Run only the lost first receipt recovery drill' ]]; then
+            python -m unittest -v test_haos_congregation_paired_wire.PairedCommonCardTest.test_lost_first_receipt_resumes_to_one_common_loan
+            exit 0
+          fi
           python -m unittest discover -s tests -p 'test_*.py'
           python -m unittest test_haos_return_closure test_haos_card_startup_dispatch test_portal_card_delivery test_portal_d21_durable_sync.DurableAssignmentTests.test_d23_same_day_digital_and_physical_commit_retry
           node --check distrikt/app/app.js

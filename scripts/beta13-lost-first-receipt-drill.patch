@@ -1,0 +1,89 @@
+diff --git a/tests/test_haos_congregation_paired_wire.py b/tests/test_haos_congregation_paired_wire.py
+index f0e55c5..b385157 100644
+--- a/tests/test_haos_congregation_paired_wire.py
++++ b/tests/test_haos_congregation_paired_wire.py
+@@ -59,7 +59,11 @@ class PairedCommonCardTest(unittest.TestCase):
+     def test_active_portal_only_loan_is_acknowledged_before_common_offer(self):
+         self._paired_history(addressed=True)
+ 
+-    def _paired_history(self, *, addressed):
++    @patch.dict(os.environ,{"LTM_CONGREGATION_CARD_REHEARSAL":"1"})
++    def test_lost_first_receipt_resumes_to_one_common_loan(self):
++        self._paired_history(addressed=False, check_pending_preview=True)
++
++    def _paired_history(self, *, addressed, check_pending_preview=False):
+         with (TemporaryDirectory() as work, TemporaryDirectory(dir="/tmp") as witness, disposable_certificates() as certs):
+             root = Path(work)
+             desk_root, portal_root = root/"desk",root/"portal"
+@@ -190,6 +194,50 @@ class PairedCommonCardTest(unittest.TestCase):
+                                 SimpleNamespace(current=lambda:replace(scope,group_id=str(uuid4()))),
+                                 **args,deadline=monotonic()+5)
+                         self.assertEqual(examine(),before)
++                        def probe_pending_receipt():
++                            from distrikt.app.haos_congregation_card_sender import check_congregation_first_offer_pair
++                            from distrikt.app.desktop_outbox import OutboxQuarantined as ProbeRejected
++                            from portal.haos_card_startup import _CardCheck
++                            from contextlib import contextmanager
++
++                            before = examine()
++                            self.assertEqual(delivery_high(store.db),0)
++                            self.assertEqual(store._desktop_outbox.verify()["stream_sequence"],1)
++                            self.assertEqual(store.db.execute("SELECT COUNT(*) FROM d20_cards").fetchone()[0],0)
++                            self.assertFalse((desk_root/"paper-handoff.json").exists())
++                            receipt_key = portal_root/"card-startup-receipt.key"
++                            receipt_key.write_bytes(key)
++                            receipt_key.chmod(0o600)
++                            portal_handler = _CardCheck.__new__(_CardCheck)
++                            portal_handler.server = SimpleNamespace(tls=tls,registry=normal,pair=lambda:(binding,cred),
++                                runtime=object(),_fictional_congregation_card_rehearsal=True)
++
++                            def check(candidate):
++                                end = monotonic()+6
++                                @contextmanager
++                                def open_fixture_link(connection, *, peers, credential_id, deadline):
++                                    self.assertIs(connection,client)
++                                    self.assertIs(peers,desktop)
++                                    self.assertEqual(credential_id,cred)
++                                    current = negotiate_congregation_card_marker("desktop",client,authorize=authorize,
++                                        deadline=deadline,local_journal=store._desktop_outbox.verify)
++                                    store._desktop_outbox._fixture_marker=current.participant("desktop")
++                                    store._haos_card_exchange=(client,desktop,cred,authorize,None,current)
++                                    yield store
++                                with patch("distrikt.app.haos_card_workspace._open_haos_desktop_card_store",
++                                           side_effect=open_fixture_link):
++                                    future = pool.submit(check_congregation_first_offer_pair,client,peers=desktop,
++                                        credential_id=cred,witness_key=key,deadline=end,reviewed_actor=candidate)
++                                    portal_handler._handle_authenticated_link(server,binding,cred)
++                                    return future.result(timeout=6)
++
++                            with self.assertRaises(ProbeRejected):
++                                check((str(uuid4()),publisher,group,authorize))
++                            self.assertEqual(check((account,publisher,group,authorize)),"account_receipt_pending")
++                            self.assertEqual(examine(),before)
++                            self.assertEqual(delivery_high(store.db),0)
++                            self.assertFalse((desk_root/"paper-handoff.json").exists())
++
+                         first_receipt = None
+                         for adopt in (False,True):
+                             end = monotonic()+5
+@@ -205,6 +253,8 @@ class PairedCommonCardTest(unittest.TestCase):
+                             if not adopt:
+                                 first_receipt = result[1]["proof"]["ack"]
+                                 self.assertEqual(delivery_high(store.db),0)
++                                if check_pending_preview:
++                                    probe_pending_receipt()
+                             else:
+                                 self.assertEqual(result,first_receipt)
+                                 self.assertEqual(delivery_high(store.db),1)
+@@ -642,6 +692,11 @@ class PairedCommonCardTest(unittest.TestCase):
+                         self.assertEqual(check_claim_receipt()["contiguous_sequence"],1)
+                         self.assertEqual(check_claim_receipt()["contiguous_sequence"],1)
+                         self.assertEqual(store.db.execute("SELECT COUNT(*) FROM d23_inbox").fetchone()[0],1)
++                        if check_pending_preview:
++                            with closing(sqlite3.connect(target)) as db:
++                                self.assertEqual(db.execute("SELECT loan_id FROM c64_loans WHERE active=1").fetchall(),
++                                                 [(claim["loan_id"],)])
++                                self.assertEqual(db.execute("SELECT count(*) FROM d21_congregation_offers").fetchone()[0],1)
+                         self.assertEqual(_portal_progress_state(desk_root,card)["state"],"claimed")
+                         with closing(sqlite3.connect(target)) as db:
+                             self.assertEqual(db.execute("""SELECT revision,event_id,issued_at,expires_at
