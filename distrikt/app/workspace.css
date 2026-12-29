@@ -696,3 +696,8 @@ html[data-theme=light] .recap{--recap-in:#216346}
 .partitionAddressRows ul{list-style:none;padding:0;max-height:12rem;overflow:auto}
 .partitionAddressRows li{padding:4px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
 .partitionAddressRows label{margin:0}
+
+.issueQueuePanel ul{list-style:none;padding-inline-start:0;margin:0}
+.issueQueuePanel li{display:flex;align-items:center;justify-content:space-between;gap:8px 14px;flex-wrap:wrap;padding:9px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
+.issueQueuePanel .actions{gap:6px;margin:0}
+.issueQueuePanel small{color:var(--muted)}

@@ -1,5 +1,101 @@
 'use strict';
 const assert=require('node:assert/strict'),{spawn}=require('node:child_process'),{createInterface}=require('node:readline'),{chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
+const deferred=()=>{let resolve;const promise=new Promise(done=>{resolve=done;});return {promise,resolve};};
+async function checkIssueQueue(page,lang){
+ const prefix=lang==='da'?'M':'Q';
+ await page.reload();
+ await page.waitForFunction(()=>state?.profile&&SaveStatus.kind==='saved');
+ const seed=await page.evaluate(async prefix=>{
+  await mutate('settings.save',{folder_enabled:false,require_revision:false});
+  const cards=[];
+  for(let i=1;i<=6;i++)cards.push((await mutate('card.save',{number:prefix+i})).id);
+  await Navigation.go('0:1');
+  return cards;
+ },prefix);
+ const writes=[];
+ let next;
+ const hold=mode=>{next={mode,arrived:deferred(),release:deferred()};return next;};
+ await page.route('**/api/mutate',async route=>{
+  const body=route.request().postDataJSON();
+  if(body.action!=='loan.issue')return route.continue();
+  writes.push(body.data);
+  if(!next)return route.continue();
+  const gate=next;next=null;
+  const receipt=gate.mode==='reject'?null:await route.fetch();
+  gate.arrived.resolve();
+  await gate.release.promise;
+  if(gate.mode==='lost')return route.abort('connectionreset');
+  if(gate.mode==='reject')return route.fulfill({status:409,contentType:'application/json',body:JSON.stringify({error:'Fictional rejection'})});
+  return route.fulfill({response:receipt});
+ });
+ const form=page.locator('#issueForm'),queue=page.locator('#issueQueue');
+ const open=async(i,name)=>{
+  await page.evaluate(id=>issue(id),seed[i]);
+  const publisher=form.locator('#issuePublisherName');
+  await publisher.fill(name);
+  if(await form.locator('#issuePublisherNames [role=option]').count()){
+   await publisher.press('ArrowDown');
+   await publisher.press('Enter');
+  }
+  await publisher.press('Tab');
+ };
+ const send=async()=>{
+  await form.locator('button.primary').click();
+  try{await form.waitFor({state:'hidden',timeout:7000});}
+  catch(error){
+   const feedback=await form.locator('#formError').textContent();
+   throw Error('Issue form stayed open: '+feedback,{cause:error});
+  }
+ };
+ const settled=()=>page.waitForFunction(()=>PendingSaves.count===0&&[...IssueQueue.entries.values()].every(e=>e.status!=='pending'));
+ const first=hold('success');
+ await open(0,'Fictional first publisher');
+ await form.locator('.issueBatch summary').click();
+ await form.locator('#issueCardSearch').fill(prefix+'2');
+ await form.locator(`[data-issue-add="${seed[1]}"]`).click();
+ await send();
+ await first.arrived.promise;
+ assert.ok((await queue.innerText()).includes(prefix+'1, '+prefix+'2'));
+ await open(2,'Fictional next publisher');
+ const choices=await form.locator('[name=card_id] option').evaluateAll(options=>options.map(option=>option.value));
+ assert(!choices.includes(seed[0])&&!choices.includes(seed[1]));
+ await send();
+ assert.match(await queue.innerText(),lang==='da'?/2 venter/:/2 pending/);
+ assert.equal(writes.length,1);
+ first.release.resolve();
+ await settled();
+ assert.equal(writes.length,2);
+ assert.equal(await queue.locator('li').count(),0);
+ assert.deepEqual(await page.evaluate(ids=>ids.map(id=>publisherName(loanFor(id)?.publisher_id)),seed.slice(0,3)),['Fictional first publisher','Fictional first publisher','Fictional next publisher']);
+
+ const rejection=hold('reject');
+ await open(3,'Fictional retained publisher');
+ await send();await rejection.arrived.promise;rejection.release.resolve();await settled();
+ assert.match(await queue.innerText(),/Fictional retained publisher/);
+ assert.match(await queue.innerText(),lang==='da'?/Udleveringen blev afvist/:/The assignment was rejected/);
+ assert.equal(await page.evaluate(id=>!!loanFor(id),seed[3]),false);
+ await queue.locator('[data-action=issue-queue-retry]').click();
+ await settled();
+ assert.equal(await page.evaluate(id=>publisherName(loanFor(id)?.publisher_id),seed[3]),'Fictional retained publisher');
+
+ const loss=hold('lost');
+ await open(4,'Fictional lost receipt');await send();await loss.arrived.promise;
+ await open(5,'Fictional unsent draft');await send();
+ loss.release.resolve();await settled();
+ assert.match(await queue.innerText(),lang==='da'?/Udleveringen blev ikke sendt/:/The assignment was not sent/);
+ assert.equal(writes.filter(w=>w.card_id===seed[4]).length,1);
+ assert.equal(writes.filter(w=>w.card_id===seed[5]).length,0);
+ await queue.locator('[data-work=refresh]').click();
+ await page.waitForFunction(()=>!WriteGuard.uncertain&&IssueQueue.entries.size===1);
+ assert.match(await queue.innerText(),/Fictional unsent draft/);
+ assert.doesNotMatch(await queue.innerText(),/Fictional lost receipt/);
+ await queue.locator('[data-action=issue-queue-retry]').click();
+ await settled();
+ assert.equal(await queue.locator('li').count(),0);
+ assert.equal(writes.filter(w=>w.card_id===seed[4]).length,1);
+ assert.equal(writes.filter(w=>w.card_id===seed[5]).length,1);
+ console.log('Daily-use queue allows a second publisher before receipt, reserves all selected cards, keeps rejected drafts and reconciles lost receipts without replay.');
+}
 (async()=>{const child=spawn('python3',['scripts/fixtures/task_ownership_server.py'],{stdio:['ignore','pipe','inherit']});let browser;
 try{
  const fixture=await new Promise((ok,fail)=>{const timeout=setTimeout(()=>fail(Error('Fixture timeout')),10000);createInterface({input:child.stdout}).once('line',l=>{clearTimeout(timeout);ok(JSON.parse(l));});child.once('exit',c=>fail(Error('Fixture exited '+c)));});
@@ -48,6 +144,7 @@ try{
    assert.equal(await menu.getAttribute('aria-expanded'),'false');
    assert.equal(await menu.evaluate(el=>el===document.activeElement),true);
   }
+  await checkIssueQueue(p,lang);
   await ctx.close();
  }
  console.log('Bulk issue keeps the primary card; folder, box, blocked and issued cards, empty and no-folder flows passed in DA at 320px and EN at 1440px.');

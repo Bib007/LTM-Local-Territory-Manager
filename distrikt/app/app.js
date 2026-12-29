@@ -160,6 +160,87 @@ const PendingSaves={count:0,sequence:0,commands:new Map(),
   return (page==='Kortopsætning'&&GeoUI.dirty)||[...(el('app')?.querySelectorAll?.('form')||[])].some(form=>form.dataset.saving==='yes'||form.dataset.busy==='yes'||FormDrafts.forms.has(form)&&!FormDrafts.unchanged(form));
  }
 };
+// This queue holds only the commands and receipts for the current browser session.
+const IssueQueue={
+ entries:new Map(),sequence:0,
+ holds(id){return [...this.entries.values()].some(entry=>entry.ids.includes(id));},
+ available(c,data){
+  return !!c&&!c.archived&&!c.planned&&!loanFor(c.id)
+   &&(!folderEnabled()||!!c.in_folder!==data.from_box)
+   &&!(state.settings.require_revision&&(c.front_revision||c.back_revision));
+ },
+ submit(data){
+  WriteGuard.assert();
+  const ids=[data.card_id,...(data.additional_card_ids||[])];
+  if(new Set(ids).size!==ids.length||ids.some(id=>this.holds(id)||!this.available(card(id),data)))
+   throw new RequestError('Et af kortene kan ikke længere vælges til udlevering.','rejected',0,'',true);
+  const entry={data,ids,numbers:ids.map(id=>card(id).number)};
+  this.entries.set(++this.sequence,entry);
+  this.send(this.sequence,entry);
+  closeDialog();
+  this.redraw();
+  (document.querySelector('#app .cardRow.selected .issueAction:not(:disabled)')||el('search'))?.focus?.({preventScroll:true});
+ },
+ send(id,entry){
+  entry.status='pending';entry.sent=false;entry.confirmed=false;entry.error=null;
+  entry.priorLoans=new Set(state.loans.filter(loan=>entry.ids.includes(loan.card_id)).map(loan=>loan.id));
+  this.paint();
+  mutate('loan.issue',entry.data,{close:false,issueJob:entry,message:I18n.text('Udlevering gemt')}).then(()=>{
+   this.entries.delete(id);
+   this.paint();
+  },error=>{
+   entry.error=error;
+   entry.status=entry.sent&&(WriteGuard.uncertain||WriteGuard.needsReview)?'uncertain':entry.sent?'failed':'unsent';
+   this.paint();
+  });
+ },
+ reconcile(){
+  if(![...this.entries.values()].some(entry=>entry.status==='uncertain'))return;
+  for(const [id,entry] of this.entries){
+   if(entry.status!=='uncertain')continue;
+   if(entry.confirmed){this.entries.delete(id);continue;}
+   const name=entry.data.publisher_name.trim().toLocaleLowerCase();
+   const matches=entry.ids.map(cardId=>state.loans.some(loan=>loan.card_id===cardId
+    &&!entry.priorLoans.has(loan.id)&&loan.assigned===entry.data.date
+    &&state.publishers.some(person=>person.id===loan.publisher_id&&[person.name,...(person.aliases||[])].some(label=>label.toLocaleLowerCase()===name))));
+   if(matches.every(Boolean)){this.entries.delete(id);continue;}
+   entry.status=matches.some(Boolean)?'check':'unfound';
+  }
+  this.redraw();
+ },
+ retry(id){
+  const entry=this.entries.get(id);
+  if(!entry||!['failed','unsent','unfound'].includes(entry.status))return;
+  WriteGuard.assert();
+  if(entry.ids.some(cardId=>!this.available(card(cardId),entry.data))){
+   entry.status='check';
+   entry.error=new RequestError('Et af kortene kan ikke længere vælges til udlevering.','rejected');
+   this.paint();
+   return;
+  }
+  this.send(id,entry);
+ },
+ dismiss(id){
+  const entry=this.entries.get(id);
+  if(!entry||entry.status==='pending'||entry.status==='uncertain')return;
+  this.entries.delete(id);
+  this.redraw();
+ },
+ redraw(){if(page==='Udlevering')render();else this.paint();},
+ paint(){const node=el('issueQueue');if(node)node.innerHTML=this.html();},
+ html(){
+  if(!this.entries.size)return '';
+  const pending=[...this.entries.values()].filter(entry=>entry.status==='pending').length;
+  return `<section class="panel issueQueuePanel"><h3>${ui('Udleveringer til gemning')}</h3>
+   <p role="status">${ui('{pending} venter · {review} kræver handling',{pending,review:this.entries.size-pending})}</p><ul>
+   ${[...this.entries].map(([id,e])=>`<li><div><strong>${ui('Kort')} ${esc(e.numbers.join(', '))}</strong> · ${esc(e.data.publisher_name)} · ${fmt(e.data.date)}
+    <div>${ui(({pending:'Venter på gemning',failed:'Udleveringen blev afvist',unsent:'Udleveringen blev ikke sendt',unfound:'Udleveringen blev ikke fundet',uncertain:'Gemning er ikke bekræftet',check:'Kontrollér kortene før ny udlevering'})[e.status])}</div>
+    ${e.error?`<small>${I18n.errorHTML(e.error)}</small>`:''}</div>
+    ${e.status==='pending'?'':`<div class="actions">${e.status==='uncertain'?`<button type="button" data-work="refresh">${ui('Opdater')}</button>`:`
+     ${['failed','unsent','unfound'].includes(e.status)?`<button type="button" data-action="issue-queue-retry" data-id="${id}">${ui('Prøv igen')}</button>`:''}
+     <button type="button" data-action="issue-queue-dismiss" data-id="${id}">${ui('Fjern fra listen')}</button>`}</div>`}</li>`).join('')}</ul></section>`;
+ }
+};
 async function confirmedWrite(path,body,after=async response=>response.json()){
  const pinned=path==='/api/mutate'&&state?.profile&&!Object.prototype.hasOwnProperty.call(body||{},'profile_snapshot'),context=pinned&&typeof EditorBases!=='undefined'?EditorBases.capture():null;
  if(pinned)body={...body,profile_snapshot:ProfilesUI.dialogBase||state.profile.snapshot};
@@ -249,7 +330,7 @@ const FormDrafts={forms:new WeakMap(),
  },
  idle(){if(PendingSaves.count){saving();return;}if(WriteGuard.uncertain||WriteGuard.needsReview||WriteGuard.loginExpired)failed(WriteGuard.error);else{SaveStatus.set('unchanged','Ingen nye ændringer');const error=el('formError');if(error)error.textContent='';}}
 };
-function mutate(action,data,{close=true,message='Gemt',autosave=false,synchronize,returnTo}={}){
+function mutate(action,data,{close=true,message='Gemt',autosave=false,synchronize,returnTo,issueJob}={}){
  const epoch=WriteGuard.epoch,payload=JSON.parse(JSON.stringify(data||{})),generation=openDialog.generation,context=EditorBases.capture();
  const commandKey=JSON.stringify([generation,action,payload]);
  if(PendingSaves.commands.has(commandKey))return PendingSaves.commands.get(commandKey);
@@ -260,7 +341,7 @@ function mutate(action,data,{close=true,message='Gemt',autosave=false,synchroniz
  const ownsFeedback=()=>generation===openDialog.generation&&origin===page&&el('formError')===feedback;
  // Only self-contained ordinary saves release their modal. Preview/approval,
  // import, security, restore and print workflows retain their existing gates.
- if(['loan.issue','loan.finish','card.save','publisher.save','area.save','note.save','visit.save','ib.save','completion.record','filter.save'].includes(action)||(action==='delete'&&payload.module==='ib'))PendingSaves.releaseDialog(generation);
+ if(!issueJob&&(['loan.issue','loan.finish','card.save','publisher.save','area.save','note.save','visit.save','ib.save','completion.record','filter.save'].includes(action)||(action==='delete'&&payload.module==='ib')))PendingSaves.releaseDialog(generation);
  if(context)context.pending++;
  let accepted=false;
  const work=PendingSaves.enqueue(async()=>{
@@ -268,7 +349,9 @@ function mutate(action,data,{close=true,message='Gemt',autosave=false,synchroniz
   if(context){await context.ready;if(context.error){const error=context.error;throw new RequestError(error.uiKey||'Redigeringens udgangspunkt kunne ikke hentes. Behold kladden og åbn redigeringen igen.','base',error.status||0,error.uiDetail||'',true);}}
   saving();
   const body={action,data:payload,include_state:true,...(context?{profile_snapshot:context.base}:{})};
+  if(issueJob)issueJob.sent=true;
   const response=await api('/api/mutate',body);accepted=true;
+  if(issueJob)issueJob.confirmed=true;
   const result=await response.json();EditorBases.accepted(context,result.profile_snapshot);
   SaveStatus.set('saving','Ændringen er gemt · opdaterer oversigten…');
   const snapshot=mutationSnapshot(result),geoChanged=(action.startsWith('geo.')||action.startsWith('ignore.')||action.startsWith('address.change.')||action.startsWith('card.restructure.')||['delete','restore','recovery.purge','workflow.undo'].includes(action))&&result?.geo_changed!==false;
@@ -314,7 +397,7 @@ function cardSearchRank(c,needle){
 }
 function internalCardName(c){return c?.internal_name?`<small class="internalCardName" style="display:block;max-width:100%;min-width:0;white-space:normal;overflow-wrap:anywhere;line-height:1.35;margin-top:3px">${ui('Internt navn')}: ${esc(c.internal_name)}</small>`:'';}
 function cardLocation(c){return loanFor(c.id)?'issued':folderEnabled()&&c.in_folder?'folder':'box';}
-function quickLoanAction(c){if(c.planned)return '';const loan=loanFor(c.id);if(loan)return `<button class="returnAction" data-action="return" data-id="${esc(loan.id)}">${ui('Aflever til kassen')}</button>`;const blocked=state.settings.require_revision&&(c.front_revision||c.back_revision);return `<button class="issueAction" data-action="issue" data-id="${esc(c.id)}" ${blocked?'disabled':''}>${ui(folderEnabled()&&c.in_folder?'Udlever kort':'Udlever fra kassen')}</button>`;}
+function quickLoanAction(c){if(c.planned)return '';const loan=loanFor(c.id);if(loan)return `<button class="returnAction" data-action="return" data-id="${esc(loan.id)}">${ui('Aflever til kassen')}</button>`;const blocked=IssueQueue.holds(c.id)||state.settings.require_revision&&(c.front_revision||c.back_revision);return `<button class="issueAction" data-action="issue" data-id="${esc(c.id)}" ${blocked?'disabled':''}>${ui(folderEnabled()&&c.in_folder?'Udlever kort':'Udlever fra kassen')}</button>`;}
 function moreCardActions(content){
  return `<details class="cardActionMenu"><summary ${I18n.attribute('aria','Flere handlinger')} title="${esc(I18n.text('Flere handlinger'))}"><span aria-hidden="true">···</span></summary><div class="cardActionItems">${content}</div></details>`;
 }
@@ -464,7 +547,7 @@ function publisherCardsLookup(){
 function home(){
  const desk=state.profile?.desk_only,withFolder=folderEnabled(),p=folderPlan(),needle=query.trim().toLowerCase();
  const inFolderMode=withFolder&&!desk;
- const ds=state.cards.filter(c=>!c.planned&&(!inFolderMode||c.in_folder)&&!loanFor(c.id)&&matches(c,needle,inFolderMode?'':area)).sort((a,b)=>cardSearchRank(a,needle)-cardSearchRank(b,needle)||age(b)-age(a)||cmp(a.number,b.number));
+ const ds=state.cards.filter(c=>!c.planned&&(!inFolderMode||c.in_folder)&&!loanFor(c.id)&&!IssueQueue.holds(c.id)&&matches(c,needle,inFolderMode?'':area)).sort((a,b)=>cardSearchRank(a,needle)-cardSearchRank(b,needle)||age(b)-age(a)||cmp(a.number,b.number));
  if(deskTab==='Udlever'&&!ds.some(c=>c.id===selected)&&ds.length)selected=ds[0].id;
  if(desk&&!state.cards.length)return empty(ui('Ingen distriktskort endnu.'));
  if(!state.cards.length)return `<section class="panel welcome"><h2><span data-ui="Begynd med dine kortnumre">Begynd med dine kortnumre</span></h2><p><span data-ui="Et kortnummer er nok. Vejlisten og korttegningen kan du tilføje senere på samme kort.">Et kortnummer er nok. Vejlisten og korttegningen kan du tilføje senere på samme kort.</span></p><button class="primary" data-action="go" data-page="Distrikter"><span data-ui="Gå til Distriktskort og opret kort">Gå til Distriktskort og opret kort</span></button><p class="hint"><span data-ui="Opret derefter forkynderne og registrer de kort, der allerede er udleveret.">Opret derefter forkynderne og registrer de kort, der allerede er udleveret.</span></p><div class="actions"><button data-action="go" data-page="Forkyndere"><span data-ui="Forkyndere">Forkyndere</span></button><button data-action="initial-loan"><span data-ui="Registrer eksisterende udlevering">Registrer eksisterende udlevering</span></button></div></section>`;
@@ -717,7 +800,7 @@ ${typeof DeskScheduleUI!=='undefined'?DeskScheduleUI.settings():''}
 <section class="panel"><h2 id="settings-printing">${ui('Printprofiler')}</h2><p class="hint">${ui('Forside og IB-bagside huskes hver for sig. Mål og placering kan justeres i printdialogen.')}</p><div class="twocol settingsCards">${['front','back'].map(side=>{const p=state.settings.print_profiles?.[side];return `<div><h3>${ui(side==='front'?'Kortets forside':'IB-bagside')}</h3><p class="hint">${p?`${ui(p.mode==='data'?'Fortrykt kort · kun oplysninger':'Med titler og linjer')}<br>${p.width} × ${p.height} mm · ${ui(p.orientation==='portrait'?'højkant':'liggende')}<br>${ui('Flyt {x} mm vandret / {y} mm lodret',{x:p.x,y:p.y})}`:ui('Standardmål · endnu ingen gemt profil')}</p><button data-action="profile-mode" data-side="${side}">${ui('Indstil tryk')}</button></div>`;}).join('')}</div></section>
 <section class="panel"><h2 id="settings-data">${ui('Lokale data og historik')}</h2><p class="hint">${ui('Tag en lokal sikkerhedskopi, og ryd eventuelt gammel historik.')}</p><section class="settingsSection"><h3>${ui('Sikkerhedskopi')}</h3><div class="actions"><button data-action="backup">${ui(canChooseBackupLocation()?'Gem sikkerhedskopi som…':'Hent lokal sikkerhedskopi')}</button>${canChooseBackupLocation()?`<button data-action="backup-download">${ui('Hent lokal sikkerhedskopi')}</button>`:''}</div>${TransferUI.saveHTML()}</section><section class="settingsSection"><h3>${ui('Eksport')}</h3><div class="actions"><button data-action="readable-export">${ui('Eksportér læsearkiv')}</button>${typeof TerritoryHelperExportUI!=='undefined'&&TerritoryHelperExportUI.allowed()?`<button data-action="territory-helper-export"><img src="/territory-helper-icon.webp" width="24" height="24" alt="" style="vertical-align:middle;margin-inline-end:8px">${ui("Eksportér til Territory Helper")}</button>`:''}</div></section><section class="settingsSection"><h3>${ui('Gendan eller flyt data')}</h3>${TransferUI.html()}</section><section class="settingsSection"><h3>${ui('Historik og vedligeholdelse')}</h3><form id="historySettingsForm"><div class="settingsField"><label for="historyYears">${ui('Antal år med historik')}</label><input id="historyYears" name="history_years" type="number" min="1" max="100" step="1" required value="${esc(historyYears)}"><p class="hint">${ui('Grænsen bruges ved import og manuel oprydning. Ændringen sletter ikke eksisterende historik automatisk.')}</p></div><div class="actions settingsSaveActions"><button class="primary">${ui('Gem historikperiode')}</button></div></form><div class="actions"><button data-admin="storage">${ui('Pladsforbrug · kortdata')}</button><button data-action="open-data">${ui('Vis datamappe')}</button><button data-action="cleanup">${ui('Fjern historik ældre end {years} år',{years:historyYears})}</button></div>${TransferUI.betaHTML()}<p class="hint">${ui('Oprydning fjerner kun afsluttede udlån og gennemgange før skæringsdatoen. Aktive udlån og nyere data bevares. Seneste kendte gennemgang på kortet bevares.')}</p><p class="hint">${ui('Slettede kort, IB, besøg og historik kan gendannes i 48 timer ved fejl. Derefter fjernes de fra de aktive databasefiler. Egne sikkerhedskopier kan stadig indeholde tidligere data.')}</p></section>${state.recovery.length?`<section class="settingsSection"><h3>${ui('Gendan ved fejl · kun de seneste 48 timer')}</h3>${state.recovery.map(r=>`<div class="line"><span>${esc(r.label)}<br><small>${ui('Udført af')}: ${esc(r.actor_name||I18n.text(r.actor_id?'Tidligere bruger':'Fælles login / system'))}<br>${ui('{count} poster',{count:r.count})} · ${new Date(r.at).toLocaleString('da-DK')}</small></span><div><button data-action="restore" data-id="${r.batch}">${ui('Gendan')}</button> <button class="danger" data-action="purge-recovery" data-id="${r.batch}">${ui('Slet permanent')}</button></div></div>`).join('')}</section>`:''}</section>${ShareUI.html()}`;}
 let territoryScrollTop=0;
-function render(){if(!state)return;if(typeof LocalBrand!=='undefined'&&(!state.profile||state.profile.permissions?.includes('settings.manage')))LocalBrand.set(state.settings?.congregation);const folderScroll=FolderSuggestions.capture();const oldTerritoryList=el('app')?.querySelector?.('.territoryCompact .tablewrap');if(oldTerritoryList)territoryScrollTop=oldTerritoryList.scrollTop;if(typeof ProfilesUI!=='undefined'&&!ProfilesUI.pageAllowed(page))page='Forside';if(page!=='Forkyndere')publisherActiveOnly=false;I18n.applyShell();if(typeof SetupUI!=='undefined')SetupUI.dispose();OverviewMap.dispose();ReportMap.dispose();GeoUI.dispose();el('nav').innerHTML=Navigation.html();el('nav').lang=I18n.language();el('congregation').innerHTML=state.settings.congregation?esc(state.settings.congregation.toUpperCase()):ui('MIN MENIGHED');const years=new Set([serviceYear(state.today),year,...state.loans.map(l=>serviceYear(l.assigned)),...state.completions.map(e=>serviceYear(e.date)),...state.visits.map(v=>serviceYear(v.date))]);el('app').innerHTML=`${page==='Forside'?'':`<div class="top"><div><h1 data-ui-title lang="${I18n.language()}">${Navigation.title()}</h1><p data-ui-subtitle lang="${I18n.language()}">${Workspace.subtitle(page)}</p></div>${((page==='Rapporter'&&reportTab==='Rapport'&&(typeof ProfilesUI==='undefined'||ProfilesUI.has('cards.view','history.view','loans.view','publishers.view')))||page==='Udleverede distriktskort')?`<label>${ui('Tjenesteår')} <select id="serviceYear">${[...years].sort((a,b)=>b-a).map(y=>`<option value="${y}" ${y===year?'selected':''}>${yearLabel(y)}</option>`).join('')}</select></label>`:''}</div>`}${typeof ProfilesUI!=='undefined'?ProfilesUI.welcome()+ProfilesUI.notice():''}${page==='Forside'&&typeof DeskScheduleUI!=='undefined'?'<div id="deskCoverSlot">'+DeskScheduleUI.coverPanel()+'</div>':''}${page==='Brugere'?ProfilesUI.adminPage():page==='Forside'&&state.profile&&!ProfilesUI.has('dashboard.view')?(typeof DeskScheduleUI!=='undefined'?DeskScheduleUI.upcomingPanel():'')+ProfilesUI.home():page==='Opstart'?SetupUI.page():page==='Forside'?Workspace.dashboard():page==='Vagtplan'?DeskScheduleUI.page():page==='Opgaver'?Workspace.tasks():page==='Opfølgninger'?Workspace.followups():page==='Udlevering'?home():page==='Distrikter'?territories():page==='Kortoversigt'?OverviewMap.page():page==='Udleverede distriktskort'?loans():page==='Forkyndere'?publishersPage():page==='Kortnoter'?notesList():page==='Rapporter'?reports():page==='Adresser'?addressesPage():page==='Kortopsætning'?GeoUI.page():settingsPage()}<div class="foot">LTM ${esc(state.version)} · ${ui('privat distriktsadministration')}${[...new Set([...(state.geo_info?.source_notices||[]),...state.cards.flatMap(c=>(c.geo_addresses||[]).flatMap(a=>a.source_notices||[]))])].map(n=>'<p>'+esc(n)+'</p>').join('')}</div>`;if(page==='Kortoversigt')OverviewMap.mount();if(page==='Kortopsætning')GeoUI.mount();if(page==='Rapporter'&&['Kalender','Rapport','Rullende'].includes(reportTab)&&(typeof ProfilesUI==='undefined'||ProfilesUI.has('cards.view','geo.view','history.view','loans.view','publishers.view')))ReportMap.mount();if(page==='Indstillinger'&&Navigation.settingsSection==='sharing')ShareUI.load();const territoryList=el('app')?.querySelector?.('.territoryCompact .tablewrap');if(territoryList)territoryList.scrollTop=territoryScrollTop;Workspace.afterRender();if(page==='Forside'&&typeof SinceLogin!=='undefined')SinceLogin.load();if(typeof ProfilesUI!=='undefined')ProfilesUI.afterRender();I18n.applyShell();if(page==='Opstart')SetupUI.mount();FormDrafts.capture(document);if(page==='Indstillinger')SettingsViewDrafts.capture(document);FolderSuggestions.restore(folderScroll);}
+function render(){if(!state)return;if(typeof LocalBrand!=='undefined'&&(!state.profile||state.profile.permissions?.includes('settings.manage')))LocalBrand.set(state.settings?.congregation);const folderScroll=FolderSuggestions.capture();const oldTerritoryList=el('app')?.querySelector?.('.territoryCompact .tablewrap');if(oldTerritoryList)territoryScrollTop=oldTerritoryList.scrollTop;if(typeof ProfilesUI!=='undefined'&&!ProfilesUI.pageAllowed(page))page='Forside';if(page!=='Forkyndere')publisherActiveOnly=false;I18n.applyShell();if(typeof SetupUI!=='undefined')SetupUI.dispose();OverviewMap.dispose();ReportMap.dispose();GeoUI.dispose();el('nav').innerHTML=Navigation.html();el('nav').lang=I18n.language();el('congregation').innerHTML=state.settings.congregation?esc(state.settings.congregation.toUpperCase()):ui('MIN MENIGHED');const years=new Set([serviceYear(state.today),year,...state.loans.map(l=>serviceYear(l.assigned)),...state.completions.map(e=>serviceYear(e.date)),...state.visits.map(v=>serviceYear(v.date))]);el('app').innerHTML=`${page==='Forside'?'':`<div class="top"><div><h1 data-ui-title lang="${I18n.language()}">${Navigation.title()}</h1><p data-ui-subtitle lang="${I18n.language()}">${Workspace.subtitle(page)}</p></div>${((page==='Rapporter'&&reportTab==='Rapport'&&(typeof ProfilesUI==='undefined'||ProfilesUI.has('cards.view','history.view','loans.view','publishers.view')))||page==='Udleverede distriktskort')?`<label>${ui('Tjenesteår')} <select id="serviceYear">${[...years].sort((a,b)=>b-a).map(y=>`<option value="${y}" ${y===year?'selected':''}>${yearLabel(y)}</option>`).join('')}</select></label>`:''}</div>`}${typeof ProfilesUI!=='undefined'?ProfilesUI.welcome()+ProfilesUI.notice():''}<div id="issueQueue">${IssueQueue.html()}</div>${page==='Forside'&&typeof DeskScheduleUI!=='undefined'?'<div id="deskCoverSlot">'+DeskScheduleUI.coverPanel()+'</div>':''}${page==='Brugere'?ProfilesUI.adminPage():page==='Forside'&&state.profile&&!ProfilesUI.has('dashboard.view')?(typeof DeskScheduleUI!=='undefined'?DeskScheduleUI.upcomingPanel():'')+ProfilesUI.home():page==='Opstart'?SetupUI.page():page==='Forside'?Workspace.dashboard():page==='Vagtplan'?DeskScheduleUI.page():page==='Opgaver'?Workspace.tasks():page==='Opfølgninger'?Workspace.followups():page==='Udlevering'?home():page==='Distrikter'?territories():page==='Kortoversigt'?OverviewMap.page():page==='Udleverede distriktskort'?loans():page==='Forkyndere'?publishersPage():page==='Kortnoter'?notesList():page==='Rapporter'?reports():page==='Adresser'?addressesPage():page==='Kortopsætning'?GeoUI.page():settingsPage()}<div class="foot">LTM ${esc(state.version)} · ${ui('privat distriktsadministration')}${[...new Set([...(state.geo_info?.source_notices||[]),...state.cards.flatMap(c=>(c.geo_addresses||[]).flatMap(a=>a.source_notices||[]))])].map(n=>'<p>'+esc(n)+'</p>').join('')}</div>`;if(page==='Kortoversigt')OverviewMap.mount();if(page==='Kortopsætning')GeoUI.mount();if(page==='Rapporter'&&['Kalender','Rapport','Rullende'].includes(reportTab)&&(typeof ProfilesUI==='undefined'||ProfilesUI.has('cards.view','geo.view','history.view','loans.view','publishers.view')))ReportMap.mount();if(page==='Indstillinger'&&Navigation.settingsSection==='sharing')ShareUI.load();const territoryList=el('app')?.querySelector?.('.territoryCompact .tablewrap');if(territoryList)territoryList.scrollTop=territoryScrollTop;Workspace.afterRender();if(page==='Forside'&&typeof SinceLogin!=='undefined')SinceLogin.load();if(typeof ProfilesUI!=='undefined')ProfilesUI.afterRender();I18n.applyShell();if(page==='Opstart')SetupUI.mount();FormDrafts.capture(document);if(page==='Indstillinger')SettingsViewDrafts.capture(document);FolderSuggestions.restore(folderScroll);}
 function formEnd(label='Gem'){return `<div id="formError" class="formError" role="alert" lang="da"></div><div class="actions"><button class="primary" lang="${I18n.textLanguage(label)}">${ui(label)}</button><button type="button" data-action="close" lang="${I18n.language()}">${ui('Luk')}</button></div>`;}
 function areaOptions(id){return `<option value="" data-ui="Intet område endnu">Intet område endnu</option>${state.areas.map(a=>`<option value="${a.id}" ${id===a.id?'selected':''}>${esc(a.name)}</option>`).join('')}`;}
 function addressRow(a={road:'',numbers:'',count:0,count_unknown:true,type:'Hus'}){return `<fieldset data-address-row class="addressRow"><div class="rowhead"><b><span data-ui="Adresse / vejlinje">Adresse / vejlinje</span></b><button type="button" data-action="remove-address"><span data-ui="Fjern linje">Fjern linje</span></button></div><div class="twocol"><div><label><span data-ui="Vejnavn">Vejnavn</span></label><input data-field="road" value="${esc(a.road)}" required maxlength="120"></div><div><label><span data-ui="Numre / interval">Numre / interval</span></label><input data-field="numbers" value="${esc(a.numbers)}" data-ui-placeholder="1–5 (ulige) eller 1–12B" placeholder="1–5 (ulige) eller 1–12B" required maxlength="100"></div><div><label><span data-ui="Antal besøg · inkl. IB">Antal besøg · inkl. IB</span></label><input data-field="count" type="number" value="${a.count_unknown?'':a.count}" min="1" max="10000" data-ui-placeholder="Ukendt" placeholder="Ukendt"></div><div><label><span data-ui="Adressetype">Adressetype</span></label><select data-field="type">${addressTypes.map(t=>`<option value="${esc(t)}" data-ui="${esc(t)}" ${t===a.type?'selected':''}>${esc(I18n.text(t))}</option>`).join('')}</select></div></div></fieldset>`;}
@@ -799,7 +882,7 @@ function issueBatchPicker(form,search){
  const primary=form.elements.namedItem('card_id'),picker=el('issueExtraCard'),selected=el('issueSelectedCards'),count=el('issueSelectedCount');
  if(!primary||!picker||!selected||!count)return;
  const chosen=new Map();
- const available=()=>state.cards.filter(c=>!c.archived&&!c.planned&&!loanFor(c.id)&&(!folderEnabled()||c.in_folder)&&!(state.settings?.require_revision&&(c.front_revision||c.back_revision)));
+ const available=()=>state.cards.filter(c=>!c.archived&&!c.planned&&!loanFor(c.id)&&!IssueQueue.holds(c.id)&&(!folderEnabled()||c.in_folder)&&!(state.settings?.require_revision&&(c.front_revision||c.back_revision)));
  const update=()=>{
   chosen.delete(primary.value);
   const eligible=available(),byId=new Map(eligible.map(c=>[c.id,c]));
@@ -842,7 +925,7 @@ function issueBatchPicker(form,search){
  });
  update();
 }
-function issue(id='',initial=false){const chosen=card(id);if(chosen?.planned)return;const fromBox=!initial&&!!chosen&&(!folderEnabled()||!chosen.in_folder);const cards=state.cards.filter(c=>!c.planned&&!loanFor(c.id)&&(initial||!folderEnabled()||(fromBox?!c.in_folder:c.in_folder))),t=value=>esc(I18n.text(value));if(!cards.length){toast(I18n.text(initial?'Opret et ledigt kort først.':folderEnabled()?'Læg et ledigt kort i mappen først.':'Der er ingen ledige kort at udlevere.'));return;}id=cards.some(item=>item.id===id)?id:cards[0].id;const c=card(id);openDialog(`<h2 tabindex="-1" autofocus>${initial?t('Registrer eksisterende udlån'):t(fromBox&&folderEnabled()?'Udlever fra kassen':'Udlever kort')+' '+esc(c.number)}</h2><form id="issueForm" data-from-box="${fromBox}"><label>${t('Kort')}</label><select name="card_id">${issueCardOptions(cards,id)}</select>${!initial&&(!folderEnabled()||!fromBox)?`<details class="issueBatch issueBatchPicker"><summary>${ui('Udlever flere til samme forkynder?')}</summary><p class="hint issueBatchHint">${ui(folderEnabled()?'Vælg op til fire andre ledige kort fra mappen.':'Vælg op til fire andre ledige kort.')}</p><p class="hint" id="issueSelectedCount" role="status" aria-live="polite"></p><div id="issueSelectedCards" class="issueBatchSelected"></div><label for="issueCardSearch">${ui('Søg kortnummer, navn eller område')}</label><input id="issueCardSearch" type="search" autocomplete="off" aria-controls="issueExtraCard"><div id="issueExtraCard" class="publisherSuggestions issueBatchSuggestions" role="group" aria-label="${t('Vælg kort')}" hidden></div></details>`:''}<div id="issueTaskWarning">${taskWarning(c.id)}</div>${PublisherSearch.field()}<p id="issuePublisherGuidance" class="hint" role="status" aria-live="polite" hidden></p><label>${t('Udleveringsdato')}</label><input name="date" type="date" value="${state.today}" max="${state.today}" required>${initial?'<input type="hidden" name="initial" value="yes">':''}${formEnd('Registrer udlevering')}</form>`,I18n.language());PublisherSearch.attach(el('issuePublisherName'),state.publishers,p=>publisherGuidanceText(p),publisherIssueGuidance);
+function issue(id='',initial=false){const chosen=card(id);if(chosen?.planned)return;if(IssueQueue.holds(id)){toast('Kortet ligger allerede i kø til udlevering.');return;}const fromBox=!initial&&!!chosen&&(!folderEnabled()||!chosen.in_folder);const cards=state.cards.filter(c=>!c.planned&&!loanFor(c.id)&&!IssueQueue.holds(c.id)&&(initial||!folderEnabled()||(fromBox?!c.in_folder:c.in_folder))),t=value=>esc(I18n.text(value));if(!cards.length){toast(I18n.text(initial?'Opret et ledigt kort først.':folderEnabled()?'Læg et ledigt kort i mappen først.':'Der er ingen ledige kort at udlevere.'));return;}id=cards.some(item=>item.id===id)?id:cards[0].id;const c=card(id);openDialog(`<h2 tabindex="-1" autofocus>${initial?t('Registrer eksisterende udlån'):t(fromBox&&folderEnabled()?'Udlever fra kassen':'Udlever kort')+' '+esc(c.number)}</h2><form id="issueForm" data-from-box="${fromBox}"><label>${t('Kort')}</label><select name="card_id">${issueCardOptions(cards,id)}</select>${!initial&&(!folderEnabled()||!fromBox)?`<details class="issueBatch issueBatchPicker"><summary>${ui('Udlever flere til samme forkynder?')}</summary><p class="hint issueBatchHint">${ui(folderEnabled()?'Vælg op til fire andre ledige kort fra mappen.':'Vælg op til fire andre ledige kort.')}</p><p class="hint" id="issueSelectedCount" role="status" aria-live="polite"></p><div id="issueSelectedCards" class="issueBatchSelected"></div><label for="issueCardSearch">${ui('Søg kortnummer, navn eller område')}</label><input id="issueCardSearch" type="search" autocomplete="off" aria-controls="issueExtraCard"><div id="issueExtraCard" class="publisherSuggestions issueBatchSuggestions" role="group" aria-label="${t('Vælg kort')}" hidden></div></details>`:''}<div id="issueTaskWarning">${taskWarning(c.id)}</div>${PublisherSearch.field()}<p id="issuePublisherGuidance" class="hint" role="status" aria-live="polite" hidden></p><label>${t('Udleveringsdato')}</label><input name="date" type="date" value="${state.today}" max="${state.today}" required>${initial?'<input type="hidden" name="initial" value="yes">':''}${formEnd('Registrer udlevering')}</form>`,I18n.language());PublisherSearch.attach(el('issuePublisherName'),state.publishers,p=>publisherGuidanceText(p),publisherIssueGuidance);
  const form=el('issueForm'),search=el('issueCardSearch');
  const frequency=new Map();
  for(const loan of state.loans)frequency.set(loan.publisher_id,(frequency.get(loan.publisher_id)||0)+1);
@@ -1111,6 +1194,8 @@ case 'approve-printed':PrintApprovals.open();break;
 case 'confirm-printed':await PrintApprovals.confirm();break;
 case 'print-defaults':{const f=el('printForm');printOptions(f.dataset.id,f.dataset.side,JSON.parse(f.dataset.ids),true);break;}
 case 'issue':issue(d.id);break;
+case 'issue-queue-retry':IssueQueue.retry(Number(d.id));break;
+case 'issue-queue-dismiss':IssueQueue.dismiss(Number(d.id));break;
 case 'initial-loan':issue('',true);break;
 case 'return':finish(d.id,false);break;
 case 'complete':finish(d.id,true);break;
@@ -1196,7 +1281,9 @@ document.addEventListener('submit',async e=>{const form=e.target;if(!['cardForm'
 case 'cardForm':clearTimeout(autosaveTimer);await saveCard(true);break;
 case 'issueForm':{
  const extra=fd.getAll('additional_card_id');
- await mutate('loan.issue',{card_id:fields.card_id,publisher_name:fields.publisher_name,date:fields.date,initial:fd.has('initial'),from_box:form.dataset.fromBox==='true',...(extra.length?{additional_card_ids:extra}:{})},{message:I18n.text('Udlevering gemt')});
+ const data={card_id:fields.card_id,publisher_name:fields.publisher_name,date:fields.date,initial:fd.has('initial'),from_box:form.dataset.fromBox==='true',...(extra.length?{additional_card_ids:extra}:{})};
+ if(page==='Udlevering'&&!data.initial)IssueQueue.submit(data);
+ else await mutate('loan.issue',data,{message:I18n.text('Udlevering gemt')});
  break;
 }
 case 'finishForm':{
@@ -1223,7 +1310,7 @@ case 'completionForm':await mutate('completion.record',{card_id:form.dataset.id,
 }if(form.id!=='cardForm'&&confirmedSignature!==null)FormDrafts.forms.get(form).confirmed=confirmedSignature;if(settingsSignature!==null)SettingsViewDrafts.baselines.set(form,settingsSignature);}catch(e){const err=el('formError');if(err&&generation===openDialog.generation&&page===origin&&form.isConnected!==false)I18n.errorContent(err,e);else toast(e);failed(e);}finally{delete form.dataset.saving;if(submitButton)submitButton.disabled=false;}});
 el('dialog').addEventListener('keydown',e=>DialogFocus.keydown(e,el('dialog')));
 el('dialog').addEventListener('cancel',e=>{e.preventDefault();closeRequested();});
-window.addEventListener('beforeunload',e=>{if(dialogDirty||PendingSaves.count||PendingSaves.protectedDraft()||WriteGuard.uncertain||WriteGuard.needsReview){e.preventDefault();e.returnValue='';}});
+window.addEventListener('beforeunload',e=>{if(dialogDirty||IssueQueue.entries.size||PendingSaves.count||PendingSaves.protectedDraft()||WriteGuard.uncertain||WriteGuard.needsReview){e.preventDefault();e.returnValue='';}});
 // Login recap is modal-only. A visible recap remains unread until explicitly confirmed.
 const SinceLogin={
  key:null,data:null,status:'idle',request:0,opening:null,ownerId:null,rendered:null,
