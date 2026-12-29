@@ -13,14 +13,34 @@ name="ltm13-${GITHUB_RUN_ID}"
 store=/mnt/supervisor/apps/local/ltm-test
 image=ghcr.io/home-assistant/devcontainer@sha256:5f035ed098b61fc4ea2a9f8da476b09f701c4a12aec3b99cc93d37d80398ed04
 cleanup() { docker rm -fv "$name" >/dev/null 2>&1 || true; }
-trap cleanup EXIT
+phase=preparation
+finish() {
+  local rc=$?
+  if ((rc!=0)); then
+    echo "::error::Upgrade test stopped at ${phase} (exit ${rc})"
+    if docker inspect "$name" >/dev/null 2>&1; then
+      docker exec "$name" docker ps -a --format '{{.Names}} {{.Status}}' || true
+      docker exec "$name" bash -c 'tail -100 /tmp/ltm-supervisor-bootstrap.log' || true
+      for id in local_distrikt_beta local_ltm_portal_fixture_preview; do
+        timeout 10 docker exec "$name" ha apps logs "$id" 2>&1 | tail -70 || true
+      done
+    fi
+  fi
+  cleanup
+}
+trap finish EXIT
 git fetch --no-tags --depth=1 origin "$d" "$p"
 git worktree add --detach "$temp/source" "$d"
 test "$(sha256sum scripts/beta13-qa-candidate.patch | cut -d' ' -f1)" = 4e096b1cf4c428f8e646ed3500493eb1e43f0342448ca682c883478cd4f7f0cb
 git -C "$temp/source" -c user.name='LTM QA' -c user.email='qa@example.invalid' am "$PWD/scripts/beta13-qa-candidate.patch"
-git -C "$temp/source" apply "$PWD/scripts/beta13-operator-upgrade.patch"
-git -C "$temp/source" add distrikt/operator_legacy_import.py
-git -C "$temp/source" -c user.name='LTM QA' -c user.email='qa@example.invalid' commit -m 'Retain exact beta 12 import proof'
+qa=6f588e4d84ffd9ca07e957c9bab72ae09ae13e66
+git fetch --no-tags --depth=1 origin "$qa"
+for path in beta13-acknowledged-account beta13-existing-loan-append beta13-active-addressed-claim beta13-ack-active-loan beta13-normal-issue-route; do
+  git show "$qa:scripts/$path.patch" > "$temp/$path.patch"
+  git -C "$temp/source" apply "$temp/$path.patch"
+done
+git -C "$temp/source" add distrikt
+git -C "$temp/source" -c user.name='LTM QA' -c user.email='qa@example.invalid' commit -m 'Stage exact paired candidate already tested on GitHub'
 
 for stage in old new; do mkdir "$temp/$stage"; done
 git archive "$d" distrikt | tar -xf - -C "$temp/old"
@@ -45,6 +65,7 @@ for filename in changes:
     after=new/'ltm_portal_fixture_preview'/portal_rel
     if before.exists():
         assert before.read_bytes()==(old/filename).read_bytes(), filename
+    after.parent.mkdir(exist_ok=True,parents=True)
     after.write_bytes((src/filename).read_bytes())
 for name in ('distrikt/Dockerfile','distrikt/config.yaml','distrikt/app/server.py',
              'distrikt/normal_private_beta.py','ltm_portal_fixture_preview/Dockerfile',
@@ -53,6 +74,9 @@ for name in ('distrikt/Dockerfile','distrikt/config.yaml','distrikt/app/server.p
     s=p.read_text()
     assert '2.0.0-beta.12' in s
     p.write_text(s.replace('2.0.0-beta.12','2.0.0-beta.13'))
+for name in ('distrikt/Dockerfile','ltm_portal_fixture_preview/Dockerfile'):
+    p=new/name
+    p.write_text(p.read_text()+'\nENV LTM_CONGREGATION_CARD_REHEARSAL=1\n')
 candidate=subprocess.check_output(['git','-C',str(src),'rev-parse','HEAD']).decode().strip()
 (new/'distrikt/source-commit.txt').write_text(candidate+'\n')
 for name in ('distrikt/Dockerfile','ltm_portal_fixture_preview/Dockerfile'):
@@ -62,6 +86,8 @@ for name in ('distrikt/Dockerfile','ltm_portal_fixture_preview/Dockerfile'):
                         'org.opencontainers.image.revision="'+candidate+'"',p.read_text()))
 PY
 # Scope guard: only the official nested daemon on this disposable hosted runner.
+phase=supervisor-bootstrap
+echo "== $phase =="
 outer=$(docker info --format '{{.ID}}')
 docker run -d --name "$name" --privileged --env SUPERVISOR_CHANNEL=stable \
   --env WORKSPACE_DIRECTORY="$store" --volume /var/lib/docker \
@@ -69,7 +95,10 @@ docker run -d --name "$name" --privileged --env SUPERVISOR_CHANNEL=stable \
 ha(){ timeout 300 docker exec "$name" ha "$@"; }
 wait_for(){
   local end=$((SECONDS+$1)); shift
-  until "$@"; do ((SECONDS < end)) || return 1; sleep 5; done
+  until "$@"; do
+    if ((SECONDS >= end)); then echo "Timed out: $*" >&2; return 1; fi
+    sleep 5
+  done
 }
 inner(){
   local other
@@ -79,7 +108,7 @@ inner(){
 ready(){ timeout 12 docker exec "$name" ha supervisor info --raw-json 2>/dev/null | jq -e '.result=="ok"' >/dev/null; }
 offers(){
   timeout 12 docker exec "$name" ha store apps --raw-json 2>/dev/null |
-    jq -e --arg id "$1" --arg v "$2" 'any((.data.addons // .data.apps // [])[];.slug==$id and (.version // .version_latest)==$v)' >/dev/null
+    jq -e --arg id "$1" --arg v "$2" 'any((.data.addons // .data.apps // .data // [])[]; .slug==$id and ((.version_latest // .version)==$v))' >/dev/null
 }
 started(){
   timeout 12 docker exec "$name" ha apps info "$1" --raw-json 2>/dev/null |
@@ -95,7 +124,8 @@ reload(){
 }
 inside_app(){
   local id=$1; shift
-  for c in "app_$id" "addon_$id"; do
+  local c
+  for c in "app_$id" "addon_$id" $(docker exec "$name" docker ps --format '{{.Names}}' | grep -E "(^|_)${id}$" || true); do
     if docker exec "$name" docker inspect -f '{{.State.Running}}' "$c" 2>/dev/null | grep -Fxq true; then
       docker exec "$name" docker exec "$c" "$@"; return
     fi
@@ -112,12 +142,16 @@ docker exec "$name" mkdir -p "$store"
 
 d_id=local_distrikt_beta
 p_id=local_ltm_portal_fixture_preview
+phase=baseline-store
 for slug in distrikt ltm_portal_fixture_preview; do docker cp "$temp/old/$slug" "$name:$store/"; done
 reload
+docker exec "$name" ha store apps --raw-json | jq -c '{result,data_keys:(.data|keys),apps:[(.data.apps // .data.addons // [])[]|select(.slug|startswith("local_"))|{slug,version,version_latest}]}'
 for id in "$d_id" "$p_id"; do
-  wait_for 60 offers "$id" "$old"
+  phase="install-beta12-$id"; echo "== $phase =="
+  wait_for 75 offers "$id" "$old"
   ha apps install "$id"
 done
+phase=baseline-options; echo "== $phase =="
 # This is a throwaway password in the nested test app only.
 docker exec "$name" docker exec hassio_cli sh -ec '
     test -n "$SUPERVISOR_TOKEN"
@@ -125,7 +159,12 @@ docker exec "$name" docker exec hassio_cli sh -ec '
       --post-data "{\"options\":{\"password\":\"Fictional-CI-only-2456\",\"congregation_peer_transport\":false,\"private_pc_browser\":false,\"access_host\":\"homeassistant.local\",\"drift_status\":false}}" \
       http://supervisor/addons/local_distrikt_beta/options
 ' | jq -e '.result=="ok"' >/dev/null
-for id in "$d_id" "$p_id"; do ha apps start "$id"; wait_for 90 started "$id" "$old"; done
+for id in "$d_id" "$p_id"; do
+  phase="start-beta12-$id"; echo "== $phase =="
+  ha apps start "$id"
+  wait_for 90 started "$id" "$old"
+done
+phase=baseline-health; echo "== $phase =="
 health(){ inside_app "$1" python -c 'import urllib.request,sys; assert urllib.request.urlopen(sys.argv[1],timeout=5).status==200' "$2"; }
 wait_for 45 health "$d_id" http://127.0.0.1:8788/api/ping
 wait_for 45 health "$p_id" http://127.0.0.1:8099/health
@@ -139,15 +178,19 @@ for slug in distrikt ltm_portal_fixture_preview; do
   docker cp "$temp/new/$slug" "$name:/tmp/"
   docker exec "$name" sh -ec 'test -d "$1/$2"; rm -rf "$1/$2"; mv "/tmp/$2" "$1/$2"' sh "$store" "$slug"
 done
+phase=upgrade-store; echo "== $phase =="
 reload
 for id in "$d_id" "$p_id"; do
-  wait_for 60 offers "$id" "$new"
+  phase="upgrade-beta13-$id"; echo "== $phase =="
+  wait_for 75 offers "$id" "$new"
   ha apps update "$id"
   ha apps start "$id"
   wait_for 90 started "$id" "$new"
 done
+phase=candidate-health; echo "== $phase =="
 wait_for 45 health "$d_id" http://127.0.0.1:8788/api/ping
 wait_for 45 health "$p_id" http://127.0.0.1:8099/health
+phase=verify-persistence; echo "== $phase =="
 for id in "$d_id" "$p_id"; do
   if [[ "$id" == "$d_id" ]]; then marker=/data/ltm-2.0-beta-fictional/.beta13-upgrade-ci; else marker=/data/ltm2-private-home/.beta13-upgrade-ci; fi
   inside_app "$id" python -c 'from pathlib import Path; import sys; assert Path(sys.argv[1]).read_text()=="fictional-beta12-persistence"' "$marker"
