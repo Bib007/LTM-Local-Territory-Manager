@@ -74,7 +74,9 @@ _ADMITTED = "verified_baseline"
 
 @contextmanager
 def _browser_card_checkpoint(phase):
-    require(phase in ("peer-and-key", "version-comparison", "offer-read"))
+    require(phase in ("peer-and-key", "version-comparison", "offer-read",
+                      "empty-scope-validation", "catalog-reader-validation",
+                      "card-snapshot-read", "reader-validation", "reader-publication"))
     try:
         yield
     except (OSError, ValueError, TypeError, RuntimeError, sqlite3.Error):
@@ -566,45 +568,54 @@ class _CardCheck(socketserver.BaseRequestHandler):
 
                 if offer in (CATALOG_OWNED_V3_BROWSER_READ,CATALOG_OWNED_V3_BROWSER_CLAIM):
                     claim = offer == CATALOG_OWNED_V3_BROWSER_CLAIM
-                    _serve_owned_v3_browser_read(link,server=server,scope=scope,serve=serve,marker=marker,
-                        witness_key=key,authorize=authorize,deadline=deadline,claim=claim,**inputs)
+                    with _browser_card_checkpoint("catalog-reader-validation"):
+                        _serve_owned_v3_browser_read(link,server=server,scope=scope,serve=serve,marker=marker,
+                            witness_key=key,authorize=authorize,deadline=deadline,claim=claim,**inputs)
                     return
                 if offer in (CATALOG_SHARED_V3_BROWSER_READ,CATALOG_SHARED_V3_BROWSER_CLAIM):
-                    _serve_owned_v3_browser_read(link,server=server,scope=scope,serve=serve,marker=marker,
-                        witness_key=key,authorize=authorize,deadline=deadline,shared=True,
+                    with _browser_card_checkpoint("catalog-reader-validation"):
+                        _serve_owned_v3_browser_read(link,server=server,scope=scope,serve=serve,marker=marker,
+                            witness_key=key,authorize=authorize,deadline=deadline,shared=True,
                         claim=offer==CATALOG_SHARED_V3_BROWSER_CLAIM,**inputs)
                     return
                 if offer in (CATALOG_V3_ACK_BROWSER,CATALOG_V3_PROGRESS_BROWSER):
-                    _serve_v3_ack_catalog_reader(link, server=server, scope=scope, serve=serve, marker=marker,
-                        witness_key=key, authorize=authorize, deadline=deadline,
+                    with _browser_card_checkpoint("catalog-reader-validation"):
+                        _serve_v3_ack_catalog_reader(link, server=server, scope=scope, serve=serve, marker=marker,
+                            witness_key=key, authorize=authorize, deadline=deadline,
                         scoped_progress=offer==CATALOG_V3_PROGRESS_BROWSER, **inputs)
                     return
                 if offer==CATALOG_ACK_BROWSER:
                     require(catalog_read)
-                    _serve_ack_catalog_reader(link,scope=scope,serve=serve,marker=marker,witness_key=key,
-                        authorize=authorize,deadline=deadline,
+                    with _browser_card_checkpoint("catalog-reader-validation"):
+                        _serve_ack_catalog_reader(link,scope=scope,serve=serve,marker=marker,witness_key=key,
+                            authorize=authorize,deadline=deadline,
                         writable=getattr(server,"_fictional_catalog_ack_member_write",False) is True,**inputs)
                     return
                 if offer in (_EMPTY_BROWSER_OFFER,_FIRST_ACCOUNT_EMPTY_OFFER):
-                    reader = open_empty_browser_read(marker, connection=link,
-                        first_account=offer==_FIRST_ACCOUNT_EMPTY_OFFER,
-                        read_live_scope=scope, deadline=deadline, **inputs)
-                    serve(reader)
+                    with _browser_card_checkpoint("empty-scope-validation"):
+                        reader = open_empty_browser_read(marker, connection=link,
+                            first_account=offer==_FIRST_ACCOUNT_EMPTY_OFFER,
+                            read_live_scope=scope, deadline=deadline, **inputs)
+                    with _browser_card_checkpoint("reader-publication"):
+                        serve(reader)
                     authorize()
                     link.sendall(b"1")
                     return
-                snapshot = _frame(link,b"O",MAX_SYNC,deadline)
+                with _browser_card_checkpoint("card-snapshot-read"):
+                    snapshot = _frame(link,b"O",MAX_SYNC,deadline)
                 import json
                 from .haos_shared_browser_read import open_shared_browser_read
 
-                kind = json.loads(offer).get("kind")
-                shared = kind == "haos-beta-shared-group-offer-1"
-                opener = open_shared_browser_read if shared else open_reviewed_browser_read
-                extras = {"allow_return":True} if shared else {}
-                reader = opener(snapshot,offer,connection=link,witness_key=key,
-                    read_live_scope=scope,deadline=deadline,**inputs,**extras)
-                return_actor = scope().account_id if shared else None
-                serve(reader)
+                with _browser_card_checkpoint("reader-validation"):
+                    kind = json.loads(offer).get("kind")
+                    shared = kind == "haos-beta-shared-group-offer-1"
+                    opener = open_shared_browser_read if shared else open_reviewed_browser_read
+                    extras = {"allow_return":True} if shared else {}
+                    reader = opener(snapshot,offer,connection=link,witness_key=key,
+                        read_live_scope=scope,deadline=deadline,**inputs,**extras)
+                    return_actor = scope().account_id if shared else None
+                with _browser_card_checkpoint("reader-publication"):
+                    serve(reader)
                 authorize()
                 # A hint over the already matched private link is not
                 # the receipt; Desktop independently fetches that proof.

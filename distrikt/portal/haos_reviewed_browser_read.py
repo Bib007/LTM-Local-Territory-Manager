@@ -247,11 +247,27 @@ def open_empty_browser_read(marker, *, registry, binding, credential_id, tls, co
             require((observed["state"]["revision"],observed["state"]["watermark"]) == expected[1:])
             if first_account:
                 require(initial.role=="publisher")
-                require(db.execute("""SELECT 1 FROM accounts a
+                matched = db.execute("""SELECT 1 FROM accounts a
                     JOIN account_authorization x USING(account_id) JOIN publishers p USING(publisher_id)
                     WHERE a.account_id=? AND a.publisher_id=? AND a.enabled=1 AND x.local_deny=0
                       AND x.role='publisher' AND x.state='active' AND x.group_id=? AND p.group_id=?""",(
-                    initial.account_id,initial.publisher_id,initial.group_id,initial.group_id)).fetchone()==(1,))
+                    initial.account_id,initial.publisher_id,initial.group_id,initial.group_id)).fetchone()
+                if matched != (1,):
+                    # An already authenticated publisher may not yet be in the
+                    # separate card journal. A known conflicting/denied card
+                    # identity must still fail; only an absent identity can see
+                    # an exactly witnessed, entirely empty card scope.
+                    from .peer_pairing import Binding
+                    require(db.execute("SELECT 1 FROM accounts WHERE account_id=? OR publisher_id=? LIMIT 1",
+                                       (initial.account_id,initial.publisher_id)).fetchone() is None
+                            and db.execute("SELECT 1 FROM publishers WHERE publisher_id=? LIMIT 1",
+                                           (initial.publisher_id,)).fetchone() is None
+                            and type(initial.binding) is Binding and type(binding) is Binding)
+                    login_pair = initial.binding.checked()
+                    require(login_pair.contract_version == V1
+                            and (login_pair.identity()[:3],login_pair.desktop_pin,login_pair.portal_pin)
+                                == (binding.identity()[:3],binding.desktop_pin,binding.portal_pin)
+                            and (initial.installation_id,initial.epoch_id) == binding.identity()[1:3])
                 require(all(db.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone() is None
                             for table in ("cards","assignments","c64_reservations")))
             require(marker.participant("portal")("verify",None,observed) is True)
