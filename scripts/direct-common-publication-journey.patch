@@ -1,0 +1,97 @@
+diff --git a/tests/test_haos_congregation_paired_wire.py b/tests/test_haos_congregation_paired_wire.py
+index b385157..23a7438 100644
+--- a/tests/test_haos_congregation_paired_wire.py
++++ b/tests/test_haos_congregation_paired_wire.py
+@@ -63,7 +63,11 @@ class PairedCommonCardTest(unittest.TestCase):
+     def test_lost_first_receipt_resumes_to_one_common_loan(self):
+         self._paired_history(addressed=False, check_pending_preview=True)
+ 
+-    def _paired_history(self, *, addressed, check_pending_preview=False):
++    @patch.dict(os.environ,{"LTM_CONGREGATION_CARD_REHEARSAL":"1"})
++    def test_direct_publication_reaches_common_list_and_only_one_borrower(self):
++        self._paired_history(addressed=False,check_pending_preview=True,direct_publication=True)
++
++    def _paired_history(self, *, addressed, check_pending_preview=False, direct_publication=False):
+         with (TemporaryDirectory() as work, TemporaryDirectory(dir="/tmp") as witness, disposable_certificates() as certs):
+             root = Path(work)
+             desk_root, portal_root = root/"desk",root/"portal"
+@@ -195,7 +199,8 @@ class PairedCommonCardTest(unittest.TestCase):
+                                 **args,deadline=monotonic()+5)
+                         self.assertEqual(examine(),before)
+                         def probe_pending_receipt():
+-                            from distrikt.app.haos_congregation_card_sender import check_congregation_first_offer_pair
++                            from distrikt.app.haos_congregation_card_sender import (
++                                check_congregation_first_offer_pair,choose_congregation_publication_member)
+                             from distrikt.app.desktop_outbox import OutboxQuarantined as ProbeRejected
+                             from portal.haos_card_startup import _CardCheck
+                             from contextlib import contextmanager
+@@ -212,7 +217,7 @@ class PairedCommonCardTest(unittest.TestCase):
+                             portal_handler.server = SimpleNamespace(tls=tls,registry=normal,pair=lambda:(binding,cred),
+                                 runtime=object(),_fictional_congregation_card_rehearsal=True)
+ 
+-                            def check(candidate):
++                            def check(candidate, *, choose=False):
+                                 end = monotonic()+6
+                                 @contextmanager
+                                 def open_fixture_link(connection, *, peers, credential_id, deadline):
+@@ -226,14 +231,20 @@ class PairedCommonCardTest(unittest.TestCase):
+                                     yield store
+                                 with patch("distrikt.app.haos_card_workspace._open_haos_desktop_card_store",
+                                            side_effect=open_fixture_link):
+-                                    future = pool.submit(check_congregation_first_offer_pair,client,peers=desktop,
+-                                        credential_id=cred,witness_key=key,deadline=end,reviewed_actor=candidate)
++                                    action = choose_congregation_publication_member if choose else check_congregation_first_offer_pair
++                                    options = {"approved":candidate,"appending":False} if choose else {"reviewed_actor":candidate}
++                                    future = pool.submit(action,client,peers=desktop,
++                                        credential_id=cred,witness_key=key,deadline=end,**options)
+                                     portal_handler._handle_authenticated_link(server,binding,cred)
+                                     return future.result(timeout=6)
+ 
+                             with self.assertRaises(ProbeRejected):
+                                 check((str(uuid4()),publisher,group,authorize))
+                             self.assertEqual(check((account,publisher,group,authorize)),"account_receipt_pending")
++                            if direct_publication:
++                                self.assertEqual(check((str(uuid4()),person),choose=True),person)
++                                with self.assertRaises(ProbeRejected):
++                                    check((str(uuid4()),),choose=True)
+                             self.assertEqual(examine(),before)
+                             self.assertEqual(delivery_high(store.db),0)
+                             self.assertFalse((desk_root/"paper-handoff.json").exists())
+@@ -283,13 +294,13 @@ class PairedCommonCardTest(unittest.TestCase):
+                             profile.put("cards",dict(original,geo_polygon=[[9.75,55.55],[9.752,55.55],[9.752,55.553]]))
+                         with profile.transaction():
+                             config = profile.require("settings","config")
+-                            profile.put("settings",dict(config,haos_portal_card_plan=[card]))
++                            profile.put("settings",dict(config,haos_portal_card_plan=[] if direct_publication else [card]))
+                         expected_offer = inspect_card_offer(profile,credentials,journal_writer,operator,
+                                                              card_id=card,publisher_id=person)
+                         status = freeze_fictional_desktop_card(store,profile,credentials,journal_writer,operator,
+                             publisher_id=person,expected=expected_offer,paper_removed=True,gate=gate,
+                             portal_pointer=pointer,deadline=monotonic()+5,
+-                            congregation=not addressed)
++                            congregation=not addressed,direct_common=direct_publication)
+                         self.assertEqual(status,"awaiting_card_receipt")
+                         self.assertEqual(store._desktop_outbox.verify()["stream_sequence"],4)
+                         from distrikt.app.assignment_sync import _accept_committed_ack
+@@ -638,6 +649,12 @@ class PairedCommonCardTest(unittest.TestCase):
+                             self.assertTrue(claim["loan_id"])
+                         with browser_lease(scope) as reader:
+                             self.assertEqual(available(scope,reader),[])
++                            if direct_publication:
++                                contender,retry = browser_request(scope,"cards.claim",
++                                    {**body,"idempotency_key":str(uuid4())})
++                                with self.assertRaises(AccessDenied):
++                                    reader._apply_committed_browser_action(contender,retry,
++                                        reauthorize=lambda:datetime.now(timezone.utc)+timedelta(seconds=5))
+                         with browser_lease(second_scope) as reader:
+                             mine = reader.browser_read(*browser_request(second_scope,"cards.mine",{}))
+                             mine.final_check()
+@@ -692,7 +709,7 @@ class PairedCommonCardTest(unittest.TestCase):
+                         self.assertEqual(check_claim_receipt()["contiguous_sequence"],1)
+                         self.assertEqual(check_claim_receipt()["contiguous_sequence"],1)
+                         self.assertEqual(store.db.execute("SELECT COUNT(*) FROM d23_inbox").fetchone()[0],1)
+-                        if check_pending_preview:
++                        if check_pending_preview or direct_publication:
+                             with closing(sqlite3.connect(target)) as db:
+                                 self.assertEqual(db.execute("SELECT loan_id FROM c64_loans WHERE active=1").fetchall(),
+                                                  [(claim["loan_id"],)])
