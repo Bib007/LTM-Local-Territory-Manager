@@ -1,0 +1,17 @@
+name: Beta 12 to 13 Supervisor upgrade
+on:
+  push:
+    branches: ['test/beta13-supervisor-upgrade']
+permissions:
+  contents: read
+jobs:
+  supervisor:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Install beta 12, update both apps in place, and verify persisted state
+        run: bash scripts/beta13-supervisor-upgrade.sh
