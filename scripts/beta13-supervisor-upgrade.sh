@@ -102,6 +102,8 @@ inside_app(){
   done
   return 1
 }
+wait_for 120 inner
+docker exec "$name" mkdir -p "$store"
 docker exec "$name" bash devcontainer_bootstrap
 docker exec -d "$name" bash -c 'supervisor_run >/tmp/ltm-supervisor-bootstrap.log 2>&1'
 wait_for 120 inner
