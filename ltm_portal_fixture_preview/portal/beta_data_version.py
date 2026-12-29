@@ -9,6 +9,9 @@ from pathlib import Path
 import re
 import ssl
 import stat
+from time import monotonic
+
+from .card_diagnostics import emit_card_event
 from urllib.parse import urlsplit
 
 _HOST = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+")
@@ -155,13 +158,27 @@ class BetaDataVersion:
         if op != "verify" and (request["side"] != self.role or type(request["ticket"]) is not str
                                or not _TICKET.fullmatch(request["ticket"])):
             return False
-        def unconfirmed(reason):
-            # Operator log only. Never include a URL, response body, token, or pointer.
+        started = monotonic()
+        def record(reason, status=None):
+            if self.channel == "cards" and (reason != "ok" or op != "verify"):
+                emit_card_event(self.role, {"verify":"LTM-CARD-101", "prepare":"LTM-CARD-102",
+                                           "finish":"LTM-CARD-103"}[op], reason,
+                                desktop=pair["desktop"]["revision"], portal=pair["portal"]["revision"],
+                                elapsed_ms=int((monotonic()-started)*1000), http_status=status)
+
+        def unconfirmed(reason, status=None):
+            record(reason, status)
+            # Preserve the established operator log code and Desktop status mapping.
             if self.channel == "cards" and op == "verify":
-                print(f"LTM-CARD-VERSION {self.role} {reason}", flush=True)
+                legacy = ("witness-connection-failed" if reason in ("witness-timeout", "witness-tls-failed")
+                          else reason)
+                try:
+                    print(f"LTM-CARD-VERSION {self.role} {legacy}", flush=True)
+                except Exception:
+                    pass
                 codes = _card_check.get()
                 if self.role == "desktop" and codes is not None and not codes:
-                    codes.append(reason)
+                    codes.append(legacy)
             return False
 
         body = json.dumps(request, separators=(",", ":"), ensure_ascii=True).encode("ascii")
@@ -178,17 +195,22 @@ class BetaDataVersion:
                     reason = {401: "witness-access-refused", 403: "witness-access-refused",
                               404: "witness-route-missing", 409: "witness-pair-conflict",
                               429: "witness-rate-limit"}.get(response.status,"witness-http-unconfirmed")
-                    return unconfirmed(reason)
+                    return unconfirmed(reason, response.status)
                 if response.getheader("Content-Type") != "application/json":
-                    return unconfirmed("witness-response-format")
+                    return unconfirmed("witness-response-format", response.status)
                 raw = response.read(129)
                 if len(raw) > 128:
-                    return unconfirmed("witness-response-format")
+                    return unconfirmed("witness-response-format", response.status)
                 if json.loads(raw) != {"state": _EXPECTED[op]}:
-                    return unconfirmed("witness-state-unconfirmed")
+                    return unconfirmed("witness-state-unconfirmed", response.status)
+                record("ok", response.status)
                 return True
         except ValueError:
             return unconfirmed("witness-response-format")
+        except ssl.SSLError:
+            return unconfirmed("witness-tls-failed")
+        except TimeoutError:
+            return unconfirmed("witness-timeout")
         except (OSError, HTTPException):
             return unconfirmed("witness-connection-failed")
         finally:

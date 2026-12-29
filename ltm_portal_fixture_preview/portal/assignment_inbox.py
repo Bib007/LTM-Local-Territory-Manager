@@ -32,6 +32,7 @@ from .targeted_sync import TargetedInboxMixin
 from .haos_targeted_reservation import decode_targeted_offer
 from .ib import IBChanges, OPS as IB_OPERATIONS
 from .access_policy import AccessPolicy
+from .card_diagnostics import emit_card_event
 from .domain_guard import _verified_scope, marked, require_domain
 from .peer_tls import BoundPortalTLS
 from .storage import DB_NAME, _check_files, _existing_header, _private, _slot_lock, _validate, _scripts, SCHEMA_VERSION
@@ -423,6 +424,22 @@ class SyntheticInbox(TargetedInboxMixin):
             # Give the fixture transport a copy, never access to the DB/writer.
             require(self._fixture_marker(op, commit_id, json.loads(_pack(mark))) is True)
 
+    def _card_commit_event(self, code, mark, result="ok"):
+        if self._haos_fictional_slot:
+            emit_card_event("portal", code, result, revision=mark["state"]["revision"])
+
+    def _finish_card_guard(self, db, mark, commit_id):
+        self._card_commit_event("LTM-CARD-201", mark)
+        try:
+            _write_guard(self.guard, mark)
+            require(_mark(db) == mark and _read_guard(self.guard) == mark)
+        except Exception:
+            self._card_commit_event("LTM-CARD-203", mark, "not-confirmed")
+            raise
+        self._card_commit_event("LTM-CARD-202", mark)
+        self._independent_fixture_marker("finish", commit_id, mark)
+        _clear_pending(self.pending)
+
     def _publish_check(self, db, mark, connection, source, window, deadline, *, domain=False):
         # Revalidate committed guard and live credential at the response
         # linearization point under the same writer lock. No domain callback
@@ -575,15 +592,15 @@ class SyntheticInbox(TargetedInboxMixin):
                 except BaseException:
                     if db.in_transaction:
                         db.rollback()
+                    if attempted:
+                        self._card_commit_event("LTM-CARD-204", mark, "not-confirmed")
                     if not attempted and _mark(db) == old:
                         _write_guard(self.guard,old)
                         _clear_pending(self.pending)
+                        self._card_commit_event("LTM-CARD-205", old, "not-confirmed")
                     raise
                 # A failed/uncertain guard commit leaves no usable ACK.
-                _write_guard(self.guard,mark)
-                require(_mark(db) == mark and _read_guard(self.guard) == mark)
-                self._independent_fixture_marker("finish", commit_id, mark)
-                _clear_pending(self.pending)
+                self._finish_card_guard(db, mark, commit_id)
                 self._publish_check(db,mark,connection,source,window,deadline)
                 if local_ready:
                     self._capture_local_window(db,message,mark,connection,source,window,deadline)
@@ -762,15 +779,15 @@ class SyntheticInbox(TargetedInboxMixin):
                 except BaseException:
                     if db.in_transaction:
                         db.rollback()
+                    if attempted:
+                        self._card_commit_event("LTM-CARD-204", mark, "not-confirmed")
                     if write and not attempted and _mark(db) == old:
                         _write_guard(self.guard,old)
                         _clear_pending(self.pending)
+                        self._card_commit_event("LTM-CARD-205", old, "not-confirmed")
                     raise
                 if write:
-                    _write_guard(self.guard,mark)
-                    require(_mark(db) == mark and _read_guard(self.guard) == mark)
-                    self._independent_fixture_marker("finish", commit_id, mark)
-                    _clear_pending(self.pending)
+                    self._finish_card_guard(db, mark, commit_id)
                 if owner is not None:
                     self._check_owned_writer(owner)
                 self._publish_check(db,mark,connection,source,window,deadline,domain=True)

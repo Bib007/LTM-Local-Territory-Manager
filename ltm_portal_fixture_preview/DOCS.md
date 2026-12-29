@@ -8,7 +8,9 @@ LTM Portal er den mobile del af Local Territory Manager. Brug den sammen med **D
 - Se, tag, gennemgå og aflever fiktive distriktskort. Brug forsiden og den godkendte bagside af S-12.
 - Se grupper og menighedsstatistik, og send forslag eller fiktive IB-forslag, som distriktstjeneren kan behandle i Desktop.
 
-## Kendt begrænsning i 2.0.0-beta.10
+## Kendt begrænsning i 2.0.0-beta.11
+
+I Desktop: **Portal → Kopiér kortdiagnostik**. Rapporten indeholder ikke kortdata eller nøgler.
 
 Efter bekræftet login kan **Mine distrikter** og **Ledige kort** stadig fejle på nogle eksisterende installationer. Behold din adgangsnøgle, og brug Desktop til kortarbejde imens. Opret ikke en ny invitation som løsning på denne fejl.
 
