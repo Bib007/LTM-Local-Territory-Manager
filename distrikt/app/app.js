@@ -2505,7 +2505,11 @@ function portalSetupSettings(cfg,{location='legacy'}={}){
  ${setup.can_test_connection===true?`<button type="button" data-portal-connection-test aria-describedby="portalConnectionTestScope">${ui('Test forbindelsen mellem Desktop og Portal')}</button>
  <p id="portalConnectionTestScope" class="hint">${ui('Testen tjekker kun forbindelsen mellem appsene. Den tjekker ikke invitationer, login eller om Portal kan hente Mine distrikter, Ledige kort eller Min gruppe.')}</p>
  ${onPortal&&setup.can_test_card_connection===true?`<button type="button" data-portal-connection-test data-portal-check-cards aria-describedby="portalCardCheckScope">${ui('Kontrollér kortforbindelsen nu')}</button>
- <p id="portalCardCheckScope" class="hint">${ui('Kontrollerer de gemte kortversioner i begge apps uden genstart. Ingen kort eller lån ændres.')}</p>`:''}
+ <p id="portalCardCheckScope" class="hint">${ui('Kontrollerer de gemte kortversioner i begge apps uden genstart. Ingen kort eller lån ændres.')}</p>
+ <button type="button" data-portal-copy-diagnostics aria-describedby="portalDiagnosticsHelp">${ui('Kopiér kortdiagnostik')}</button>
+ <p id="portalDiagnosticsHelp" class="hint">${ui('Kun teknisk status fra Desktop, ingen kortdata eller nøgler.')}</p>
+ <p class="hint" role="status" data-portal-diagnostics-status></p>
+ <textarea data-portal-diagnostics-report readonly hidden rows="7" aria-label="${ui('Kortdiagnostik')}"></textarea>`:''}
  ${onPortal&&setup.can_test_account_connection===true?`<button type="button" data-portal-connection-test data-portal-check-accounts aria-describedby="portalAccountCheckScope">${ui('Kontrollér kontoversionerne nu')}</button>
  <p id="portalAccountCheckScope" class="hint">${ui('Kontrollerer de gemte kontoversioner i begge apps. Den åbner ikke Portal eller frigiver kort.')}</p>`:''}
  <p class="hint" role="status" data-portal-connection-result>${last}</p>`:''}${!onPortal&&setup.can_preview_publisher===true?portalPublisherPreview(setup):''}`;
@@ -2607,7 +2611,43 @@ function useProvisionedPortalOrigin(button){
  syncPortalConnectionAddress(address);
  form.requestSubmit();
 }
+async function copyPortalCardDiagnostics(button){
+ if(page!=='Portal'||!ProfilesUI.pageAllowed('Portal')||button.disabled)return;
+ const panel=button.closest('#settings-portal');
+ const output=panel?.querySelector('[data-portal-diagnostics-status]');
+ const field=panel?.querySelector('[data-portal-diagnostics-report]');
+ if(!output||!field)return;
+ button.disabled=true;
+ field.hidden=true;field.value='';
+ const labels=new Map([
+  ['confirmed','Seneste kortændring er bekræftet'],
+  ['local-only','Gemt lokalt, ikke bekræftet'],
+  ['unknown','Ukendt resultat'],
+ ]);
+ try{
+  const result=await (await api('/api/portal/connection-test',{card_diagnostics:true})).json();
+  if(!button.isConnected)return;
+  const report=result?.diagnostics;
+  if(result?.ok!==true||!labels.has(report?.status))throw Error();
+  const status=I18n.text(labels.get(report.status));
+  const content=`${I18n.text('Kortdiagnostik')}: ${status}\n${JSON.stringify(report,null,2)}`;
+  field.value=content;
+  try{
+   await navigator.clipboard.writeText(content);
+   if(button.isConnected)output.textContent=`${status}. ${I18n.text('Kortdiagnostik kopieret.')}`;
+  }catch{
+   if(button.isConnected){
+    field.hidden=false;field.focus();field.select();
+    output.textContent=`${status}. ${I18n.text('Kopiér teksten fra feltet nedenfor.')}`;
+   }
+  }
+ }catch{
+  if(button.isConnected)output.textContent=I18n.text('Kortdiagnostik kunne ikke hentes.');
+ }finally{if(button.isConnected)button.disabled=false;}
+}
 document.addEventListener('click',event=>{
+ const diagnostics=event.target.closest?.('[data-portal-copy-diagnostics]');
+ if(diagnostics){event.preventDefault();void copyPortalCardDiagnostics(diagnostics);return;}
  const pairedAddress=event.target.closest?.('[data-use-provisioned-portal-origin]');
  if(pairedAddress){event.preventDefault();useProvisionedPortalOrigin(pairedAddress);return;}
  const button=event.target.closest?.('[data-portal-connection-test]');

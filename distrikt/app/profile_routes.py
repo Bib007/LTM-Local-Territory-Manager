@@ -378,6 +378,13 @@ class ProfileRoutes:
         return (self.server.haos_account_connection_probe if self.server.haos_pairing_state == 'paired' else None)
 
     def prepare_portal_probe(self,data):
+        if type(data) is dict and data.keys()=={'card_diagnostics'} and data['card_diagnostics'] is True:
+            from portal.card_diagnostics import desktop_card_report
+            with self.server.store.lock:
+                request=self._portal_probe_input()
+                if not request[1] or request[3] is None or not callable(self._portal_card_probe()):
+                    raise PermissionError()
+            return self.send({'ok':True,'diagnostics':desktop_card_report()})
         if type(data) is not dict or data not in ({},{'check_cards':True},{'check_accounts':True}) or any(value is not True for value in data.values()):
             raise ValueError('Ugyldige data.')
         with self.server.store.lock:

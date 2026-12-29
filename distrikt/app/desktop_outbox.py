@@ -1300,8 +1300,15 @@ class _Ticket:
         require(self.phase == "prepared" and self.attempted and not self.denied
                 and self.db.in_transaction)
         self._assignment_deadline()
-        self._control("COMMIT", "committing", self.db.commit)
-        require(not self.db.in_transaction)
+        try:
+            self._control("COMMIT", "committing", self.db.commit)
+            require(not self.db.in_transaction)
+        except Exception:
+            if getattr(self.owner, "_haos_card_marker_observation", None) is not None:
+                from portal.card_diagnostics import emit_card_event
+                emit_card_event("desktop", "LTM-CARD-204", "not-confirmed",
+                                revision=self.next.get("guard_revision"))
+            raise
         self.phase = "db_committed"
 
     def _rollback(self):
@@ -1864,16 +1871,37 @@ class _Ticket:
 
             _finish_isolated_desktop_v3(self)
             return
-        require(self.phase == "db_committed" and self.attempted and not self.denied
-                and not self.db.in_transaction and state(self.db) == self.next)
-        require(registry_hash(self.db) == self.next["registry_sha256"])
-        require(journal_head(self.db, self.next, self.owner.contracts) == self.next["journal_head_sha256"])
-        require(domain_hash(self.db) == self.next["domain_sha256"])
-        durable_replace(self.owner.path, {"status": "committed", "state": self.next})
-        require(external_snapshot(self.db) == self.owner.external)
-        self.owner.last_verified = self.next
+        from portal.card_diagnostics import emit_card_event, remember_desktop_finish
+
+        diagnosed = getattr(self.owner, "_haos_card_marker_observation", None) is not None
+        def event(code, result="ok"):
+            if diagnosed:
+                emit_card_event("desktop", code, result, revision=self.next.get("guard_revision"))
+
+        event("LTM-CARD-201")
+        try:
+            require(self.phase == "db_committed" and self.attempted and not self.denied
+                    and not self.db.in_transaction and state(self.db) == self.next)
+            require(registry_hash(self.db) == self.next["registry_sha256"])
+            require(journal_head(self.db, self.next, self.owner.contracts) == self.next["journal_head_sha256"])
+            require(domain_hash(self.db) == self.next["domain_sha256"])
+            durable_replace(self.owner.path, {"status": "committed", "state": self.next})
+            require(external_snapshot(self.db) == self.owner.external)
+            self.owner.last_verified = self.next
+            if self.owner._fixture_marker is not None:
+                require(self.owner.verify() == self.next)
+        except Exception:
+            event("LTM-CARD-203", "not-confirmed")
+            raise
+        event("LTM-CARD-202")
         if self.owner._fixture_marker is not None:
-            require(self.owner.verify() == self.next)
-            require(self.owner._fixture_marker("finish", self.commit_id, dict(self.next)) is True)
+            try:
+                require(self.owner._fixture_marker("finish", self.commit_id, dict(self.next)) is True)
+            except Exception:
+                if diagnosed:
+                    remember_desktop_finish(self.next, confirmed=False)
+                raise
+            if diagnosed:
+                remember_desktop_finish(self.next, confirmed=True)
         self.finished = True
         self.phase = "finished"
