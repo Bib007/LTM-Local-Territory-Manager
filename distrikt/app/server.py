@@ -44,7 +44,7 @@ from update_notice import UpdateChecker
 from connection_backup import export as export_connections,restore as restore_connections
 
 APP=app_dir()
-VERSION='2.0.0-beta.9'
+VERSION='2.0.0-beta.10'
 # Preview installers can share a version number. Do not reuse an older
 # server after any shipped application-code or UI change.
 IMPORT_BUILD=desktop_build_id(APP) if '-beta.' in VERSION else None
@@ -82,7 +82,10 @@ class Server(ThreadingHTTPServer):
         self.haos_transport_at_startup=None
         self.haos_data_version_at_startup=None
         self.haos_invitation_at_startup=None
+        self.haos_card_connection_probe=None
+        self.haos_account_connection_probe=None
         self.haos_card_startup=None
+        self.haos_card_startup_reason=None
         self.haos_publisher_preview=None
         self.haos_publisher_confirm=None
         self.haos_publisher_confirm_queued=None
@@ -216,6 +219,8 @@ class Server(ThreadingHTTPServer):
                         scoped['haos_invitation_at_startup']=self.haos_invitation_at_startup
                     if self.haos_card_startup is not None and not user['desk_only'] and required <= user['permissions']:
                         scoped['haos_card_startup']=self.haos_card_startup
+                        if self.haos_card_startup == 'unverified' and self.haos_card_startup_reason is not None:
+                            scoped['haos_card_startup_reason']=self.haos_card_startup_reason
                     if (self.store._desktop_outbox is not None
                             and not user['desk_only'] and required <= user['permissions']):
                         statuses=self.store._desktop_outbox.targeted_delivery_status()

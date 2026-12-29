@@ -650,11 +650,14 @@ def open_haos_account_runtime(store, gate, *, read_desktop, verify_desktop_decis
 
 @contextmanager
 def serve_owned_peer_transport(runtime, *, scope_broker=None, origin_policy_control=None,
-                               device_invitations=False):
+                               device_invitations=None):
     """Mount only the one owned account worker, not a standalone writer."""
     from .haos_peer_transport import portal_transport_service
 
-    require(type(runtime) is HAOSAccountRuntime and type(device_invitations) is bool)
+    require(type(runtime) is HAOSAccountRuntime and
+            (device_invitations is None or type(device_invitations) is bool))
+    if device_invitations is None:
+        device_invitations = runtime._login._device_invitation_browser
     if scope_broker is None:
         scope_broker = runtime._scope_broker
     if scope_broker is not None:
@@ -695,7 +698,8 @@ def serve_owned_peer_transport(runtime, *, scope_broker=None, origin_policy_cont
 def open_existing_haos_beta_login(*, fictional_session=False, _isolated_sink=None,
                                   _isolated_card_lease=None, _isolated_card_actions=False, _normal_sink=None,
                                   _reviewed_transfer_browser=False,_transfer_handoff_sink=None,
-                                  _transfer_mail_handoff=False,_reviewed_device_invitation_browser=False):
+                                  _transfer_mail_handoff=False,_reviewed_device_invitation_browser=False,
+                                  _normal_device_invitations=False):
     """Own the paired store for existing accounts without an invitation publisher.
 
     A staged operator or rehearsal can supply its private origin separately.
@@ -731,6 +735,13 @@ def open_existing_haos_beta_login(*, fictional_session=False, _isolated_sink=Non
     except (OSError,ValueError,TypeError):
         use_cards = False  # A card configuration error must not break account login.
     reviewed_read_lease = HAOSReviewedBrowserLease() if use_cards else None
+    # A missing card configuration must not break established sign-in. Only
+    # the normal paired owner can mount the extra-device flow automatically.
+    require(type(_normal_device_invitations) is bool
+            and (not _normal_device_invitations or _normal_sink is not None))
+    allow_device_invitation = (_reviewed_device_invitation_browser if not _normal_device_invitations
+                               else reviewed_read_lease is not None)
+
     from .beta_data_version import BetaDataVersion
     try:
         use_statistics = (use_cards and _normal_sink is not None
@@ -752,7 +763,7 @@ def open_existing_haos_beta_login(*, fictional_session=False, _isolated_sink=Non
                 _card_actions=_isolated_card_actions,reviewed_read_lease=reviewed_read_lease,
                 directory_statistics=use_statistics,_reviewed_transfer_browser=_reviewed_transfer_browser,
                 _transfer_handoff_sink=_transfer_handoff_sink,_transfer_mail_handoff=_transfer_mail_handoff,
-                _reviewed_device_invitation_browser=_reviewed_device_invitation_browser) as runtime:
+                _reviewed_device_invitation_browser=allow_device_invitation) as runtime:
             yield runtime
     finally:
         broker.close()

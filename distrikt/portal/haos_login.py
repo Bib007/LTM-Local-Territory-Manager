@@ -28,6 +28,7 @@ _FICTIONAL_SESSION_CEILING = timedelta(hours=24)
 _HAOS_BROWSER_CONTEXT_CEILING = timedelta(minutes=10)
 _OWNED_CARD_READS = frozenset(("cards.available","cards.mine","cards.detail"))
 _OWNED_CARD_ACTIONS = frozenset(("cards.claim","loans.return"))
+_OWN_PASSKEYS = frozenset(("passkeys.mine","passkeys.rename","passkeys.remove"))
 _TRANSFER_PREAUTH = frozenset(("auth.transfer.redeem","auth.transfer.register"))
 
 
@@ -264,6 +265,9 @@ class _VersionedLogin(_HAOSLoginTransport):
         if m["operation"] == "auth.complete":
             row = self._db.execute("SELECT account_id FROM temp.b12_challenges WHERE session_id=?",
                                    (ctx.session_id,)).fetchone()
+        elif m["operation"] in _OWN_PASSKEYS:
+            require(ctx.kind=="authenticated" and self._allows_device_invitation())
+            return uuid(ctx.account_id)
         elif m["operation"] in ("session.rotate","session.logout"):
             return uuid(ctx.account_id)
         elif (self._uses_reviewed_reads(m["operation"])
@@ -394,8 +398,8 @@ class _VersionedLogin(_HAOSLoginTransport):
                 and (self._scope_broker is None or ctx.kind != "authenticated")):
             return super()._dispatch(m, *args)
         require(self._db.in_transaction and self._pending_write is None)
-        if m["operation"] in DEVICE_AUTH:
-            require(self._allows_device_invitation() and self._scope_broker is not None)
+        if m["operation"] in DEVICE_AUTH | _OWN_PASSKEYS:
+            require(self._allows_device_invitation() and self._scope_broker is not None and not self._fictional_session)
         if self._scope_broker is not None:
             self._open_live_scope(m,ctx,binding,request,final_checks,evidence=evidence)
         before = self._pair()
@@ -433,6 +437,15 @@ class _VersionedLogin(_HAOSLoginTransport):
             action=(self._passkeys.start_invited_device if m["operation"]==DEVICE_INVITATION
                     else self._passkeys.complete_invited_device)
             result=action(ctx,evidence,ledger),None
+        elif m["operation"] in _OWN_PASSKEYS:
+            self._journal.reserve(m)
+            if m["operation"] != "passkeys.mine":
+                self._journal.bootstrap(m)
+            decision = self._require_live_scope()[0]
+            require((ctx.account_id,ctx.publisher_id,ctx.revision)
+                    == (decision.account_id,decision.publisher_id,decision.revision))
+            view = self._passkeys.manage_own_passkeys(ctx,evidence,m["operation"])
+            result = view,self._clear_session_cookie() if m["operation"]=="passkeys.remove" else None
         else:
             result = super()._dispatch(m, *args)
         require(self._db.in_transaction)
@@ -443,7 +456,7 @@ class _VersionedLogin(_HAOSLoginTransport):
         if _pointer(self._db) != before[1]:
             # Invalid codes and failed signatures have already raised. Do not
             # reserve for these denials, rate limiting, or ephemeral sessions.
-            require(m["operation"] in DEVICE_AUTH | {"auth.invitation.verify", "auth.complete", "auth.recover"})
+            require(m["operation"] in DEVICE_AUTH | {"auth.invitation.verify", "auth.complete", "auth.recover","passkeys.rename","passkeys.remove"})
             self._blocked = True
             ticket = self._gate.begin_write(before, deadline=self._deadline)
             self._db.execute("UPDATE haos_account_version SET revision=revision+1 WHERE singleton=1")

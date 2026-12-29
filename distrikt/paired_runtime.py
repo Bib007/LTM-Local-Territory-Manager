@@ -614,6 +614,9 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
                 mail_root = deployment_root / "invite-mail"
                 server.haos_beta_invitation_settings = InviteMailSettings(
                     mail_root,legacy_mailer=BetaInviteMail.from_options(mail_root,options))
+                # The mail action still needs a permitted fictional publisher,
+                # Desktop-owned mail and an independently verified peer receipt.
+                server.haos_beta_extra_device_invitations = True
                 from haos_origin_admin import bind_origin_admin
                 bind_origin_admin(server)
             bind_haos_publisher_selection(server, deployment_root)
@@ -727,6 +730,40 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
                 lambda:answer_portal_access_once(store),ready_for_scope,server.portal_probe_lock,
                 after_answer=follow_card_read)
 
+            def inspect_card_connection(*, current=False):
+                # This same read-only check supports startup and a deliberate
+                # operator recheck. It never writes a baseline or issues a card.
+                from sqlite3 import Error as SQLiteError
+                from portal.haos_card_startup import probe_current_desktop_card_versions, probe_desktop_card_startup
+                from portal.beta_data_version import observe_desktop_card_version_check
+                from haos_normal_catalog_issue import _V3_ACK11_REOPEN, probe_normal_catalog_boot_recovery
+
+                candidate = (normal_private_beta and same_profile
+                    and getattr(store,"_haos_approved_existing_profile",False) is True
+                    and os.path.lexists(deployment_root/"card-journal"/_V3_ACK11_REOPEN))
+                with observe_desktop_card_version_check() as reasons:
+                    try:
+                        if candidate:
+                            checked = probe_normal_catalog_boot_recovery()
+                            if checked.get("status") != "verified_read_only":
+                                raise ValueError("Unconfirmed catalog restart")
+                            return "verified_read_only", None, candidate
+                        probe = probe_current_desktop_card_versions if current else probe_desktop_card_startup
+                        return probe(), None, candidate
+                    except (ValueError, OSError, TypeError, RuntimeError, SQLiteError):
+                        return "unverified", reasons[0] if reasons else None, candidate
+
+            if normal_private_beta and not isolated_owned_login_image():
+                def inspect_card_connection_for_operator():
+                    if not ready_for_scope():
+                        return "not_checked", None
+                    status,reason,_ = inspect_card_connection(current=True)
+                    return status,reason
+                server.haos_card_connection_probe = inspect_card_connection_for_operator
+                def inspect_account_connection_for_operator():
+                    return probe_portal_transport(verify_version=True) == "verified"
+                server.haos_account_connection_probe = inspect_account_connection_for_operator
+
             def observe_peer():
                 with server.portal_probe_lock:
                     if normal_private_beta and not background_portal_contact_allowed(store):
@@ -742,38 +779,21 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
                             read_verified_enrollment_pointer() is not None else "unverified")
 
                     if not isolated_owned_login_image():
-                        from sqlite3 import Error as SQLiteError
-                        from portal.haos_card_startup import probe_desktop_card_startup
-
-                        from haos_normal_catalog_issue import _V3_ACK11_REOPEN, probe_normal_catalog_boot_recovery
-                        candidate = (normal_private_beta and same_profile
-                            and getattr(store,"_haos_approved_existing_profile",False) is True
-                            and os.path.lexists(deployment_root/"card-journal"/_V3_ACK11_REOPEN))
-                        server.haos_catalog_cold_recovery = "not_configured"
-                        try:
-                            if candidate:
-                                checked = probe_normal_catalog_boot_recovery()
-                                if checked.get("status") != "verified_read_only":
-                                    raise ValueError("Unconfirmed catalog restart")
-                                server.haos_catalog_cold_recovery = "verified_read_only"
-                                server.haos_card_startup = "verified_read_only"
-                                print("LTM-CATALOG-COLD-RECOVERY verified-read-only",flush=True)
-                                return
-                            status = probe_desktop_card_startup()
-                        except (ValueError, OSError, TypeError, RuntimeError, SQLiteError):
-                            if candidate:
-                                server.haos_catalog_cold_recovery = "unverified"
-                                print("LTM-CATALOG-COLD-RECOVERY unverified",flush=True)
-                            server.haos_card_startup = "unverified"
-                            print("Kortlagrenes startversion kunne ikke bekræftes. Login fortsætter.", flush=True)
-                        else:
-                            if status == "verified_baseline":
-                                server.haos_card_startup = "verified_baseline"
-                                print("Begge kortlagres startversion er bekræftet. Kort synkroniseres ikke endnu.",
-                                      flush=True)
-                            elif status == "not_configured" and normal_private_beta:
-                                server.haos_card_startup = "not_configured"
-                                print("LTM-CARD-STARTUP not-configured",flush=True)
+                        status,reason,candidate = inspect_card_connection()
+                        server.haos_catalog_cold_recovery = status if candidate else "not_configured"
+                        server.haos_card_startup_reason = reason
+                        if status in ("verified_baseline","verified_read_only","unverified") or (
+                                status == "not_configured" and normal_private_beta):
+                            server.haos_card_startup = status
+                        if candidate:
+                            print("LTM-CATALOG-COLD-RECOVERY "+("verified-read-only" if
+                                status == "verified_read_only" else "unverified"),flush=True)
+                        if status == "unverified":
+                            print("Kortlagrenes startversion kunne ikke bekræftes. Login fortsætter.",flush=True)
+                        elif status == "verified_baseline":
+                            print("Begge kortlagres startversion er bekræftet. Kort synkroniseres ikke endnu.",flush=True)
+                        elif status == "not_configured" and normal_private_beta:
+                            print("LTM-CARD-STARTUP not-configured",flush=True)
 
             server.haos_transport_at_startup = "checking"
             threading.Thread(target=observe_peer, name="ltm-haos-startup-probe", daemon=True).start()

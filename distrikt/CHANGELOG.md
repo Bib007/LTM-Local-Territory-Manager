@@ -1,4 +1,89 @@
-# Ændringslog · Distrikt Beta til Home Assistant
+# Ændringslog for LTM 2.0 HAOS Beta / LTM 2.0 HAOS Beta changelog
+
+## 2.0.0-beta.10
+
+### Dansk
+- Desktop skjuler Portalens opstartsadvarsler, når Portal er slået fra lokalt (F35).
+- Portalstatus viser ventende invitationsforsøg uden at påstå, at mailen er sendt (F35).
+- Du kan kontrollere en registreret tilbagekaldelse mod de aktuelle dataversioner for begge apps. Det er ikke en kontrol af gamle sessioner eller mail (F35).
+- Desktop kan kontrollere de aktuelle kortversioner i begge apps uden genstart, også efter at kortlagrene er taget i brug. Resultatet skelner mellem en almindelig forbindelsestest og bekræftede kortversioner. Testen ændrer ingen kort eller lån (F35).
+- Når en anden forkynder har den eneste adresserede reservation, viser Portal dine lister som tomme, efter at begge kortlagre har bekræftet, at du ingen egne kort har.
+- Portal viser, når den valgte kortliste venter på en igangværende hentning.
+- Portal henter kun den valgte kortliste ved første åbning, ikke begge i baggrunden.
+- Den åbne kortliste prøves én gang igen efter et browserudfald, uden nyt login eller gentagelse af udlevering.
+- Portalens kortlog skelner mellem fejl i privat forbindelse, versionskontrol og læsning af korttilbud uden at logge persondata.
+- Desktop skelner mellem overtaget privat adgang, uafklarede HA-felter og den offentlige forbindelse.
+- En ældre parret Portal kan starte med standardindstillingerne i Home Assistant, når Desktop allerede har overtaget privat adgang. Portal beholder den gemte adgangstilstand.
+- En gammel HA-indstilling for lokal Portal-adgang tilsidesætter ikke længere en allerede godkendt Desktop-opsætning.
+- Desktop behøver ikke længere engangsnøglen fra første parring for at starte med en eksisterende, gemt forbindelse.
+- Begge apps kan genbruge den allerede gemte versionsadresse, hvis den gamle adresse fjernes fra HA-indstillingerne (Portalopsætning).
+- Portal kan genoptage en aktiv session, når du genindlæser samme fane inden for 15 minutter efter login eller sidste vellykkede genoptagelse. Logout, udløb eller tilbagekaldt adgang kræver nyt login.
+- Under et gruppeskift kan du sætte nye kort- og IB-anmodninger på pause i ét trin. Desktop kontrollerer derefter begge apps for åbne sager. Du bekræfter lukning af den gamle adgang én gang. Desktop viser, om Portal også har bekræftet lukningen. Når begge apps har bekræftet spærringen, vises den gemte målgruppe uden at vælge forkynderen igen. Godkendelse klargør målgruppen. Når den nye nøgle er registreret, kan begge apps klargøres i ét trin. Åbning af Portal-adgang kræver stadig sin egen bekræftelse.
+- Når en Portal-bruger skifter gruppe fra forkynderoversigten, åbner Gem en gennemgang af flytningen. Desktop åbner det gemte flytteønske direkte i Portal uden at sende en invitation eller ændre gruppe og adgang.
+- Hvis hjemmeskærmsappen åbner uden browserens opsætning, kan du kopiere dit startlink fra Portal, indsætte det i appen og logge ind med din eksisterende adgangsnøgle. Det skal stadig prøves på en fysisk telefon.
+- Begge HAOS-pakker kontrolleres for uventede rettigheder, porte og monteringer under bygning (G42).
+- Den lokale adgangsoversigt tæller gemte konti, nøgler og invitationsposter uden at åbne Portal (F36).
+- En lokal operatør kan slå den gemte browseradgang fra som led i genåbningen, uden at ophæve nødstoppet (F36).
+- Efter en lokal afbrydelse kan en administrator kontrollere kontoversionerne fra Desktop, mens Portal-login er lukket (F36).
+- En lokal operatør kan stoppe Portal Beta uden at frigive kort. Efter stoppet springer almindelig genstart klargøring af Portalens databaser og lyttere over (F36).
+- Lokale operatører kan kontrollere adgang til Portalens nødstop uden at aktivere det (F36).
+- Daglig brug viser, hvor mange kort der er spærret for papirudlån, og åbner den filtrerede liste (F36).
+- Kort, der stadig er reserveret digitalt, kan ikke vælges til papirudlån, heller ikke ved udlevering af flere kort (F36).
+- Portal skriver faste driftsmeldinger om adgangsnøgler, kortlister og utilgængelig forbindelse i Home Assistant-loggen, uden navne, kortdata eller adgangsoplysninger (G39).
+- En Portaladministrator kan flytte en eksisterende mailopsætning direkte fra invitationsguiden og derefter indtaste modtagerens adresse. Flytningen sender ingen mail.
+- Under Min konto kan du se og navngive aktive adgangsnøgler. Navnet gemmes i Portal uden at ændre selve nøglen. Du kan fjerne en enkelt nøgle, men ikke den sidste. Fjernelse logger dig ud på alle enheder.
+- Når distriktskortet roteres ved normal zoom, tilpasses kortet til visningen, så hele afgrænsningen kan ses uden at nulstille (E67).
+- Ved et udløbet IB-valg bliver den indtastede dato bevaret, når den samme adresse kan genfindes entydigt, også hvis første genindlæsning fejler (E68). Portal sender ikke automatisk en anmodning.
+- Hvis kortversionen afvises ved opstart, viser Portal-menuen i Desktop nu den kendte årsag, fx afvist adgang, afvist versionspar eller manglende svar. Desktop skelner også mellem uventede svar og kortversioner, der ikke kunne bekræftes. Det løser ikke i sig selv fejlen i kortlisterne (F35).
+- Opsætningen i Desktop viser parring, seneste bekræftede gennemgang eller aflevering og kort med ubekræftet status separat (F35).
+- Søgning og filtre på Min gruppe kan ryddes samlet uden at ændre menighedsstatistikken (E69).
+- Det normale parrede invitationsflow åbner et særskilt ekstra-nøgleforløb, når Portal er klargjort og Desktop styrer invitationsmail. Den eksisterende nøgle tilbagekaldes ikke. Samlet test i de installerede apps afventes.
+
+**Kendte begrænsninger:** Den oprindelige kortlistefejl på eksisterende HAOS-installationer kan stadig forekomme. Fuld offentlig Portalopsætning og kontrolleret genåbning efter nødstop mangler. E70 kommer efter beta.10.
+
+**Prøv på HAOS:** Opdatér begge beta-apps til samme version. Brug den eksisterende adgangsnøgle, og kontrollér et eksisterende lån samt Mine distrikter og Ledige kort. Prøv hjemmeskærmslink og genindlæsning på mobil. Prøv udlevering og aflevering med et fiktivt kort.
+
+### English
+- Desktop hides Portal startup warnings while Portal setup is disabled locally (F35).
+- Portal status shows waiting invitation attempts without claiming that email was sent (F35).
+- Check a recorded access withdrawal against both apps’ current data versions. This does not confirm the state of old sessions or email (F35).
+- Desktop can check current territory versions in both apps without restarting, including journals that already contain activity. The result distinguishes basic reachability from confirmed territory versions. No territories or loans are changed (F35).
+- When the only addressed reservation belongs to another publisher, Portal shows your lists as empty after both card journals confirm that you have no cards of your own.
+- Portal shows when the selected card list is waiting for another read to finish.
+- Portal loads only the selected card list on first opening rather than preloading both.
+- The visible card list retries once after the browser reconnects, without signing in again or repeating an issue.
+- Portal card logs distinguish private peer setup, version verification, and offer reading failures without logging personal data.
+- Desktop distinguishes confirmed private access management, unresolved legacy HA settings, and the public connection.
+- An older paired Portal can start with Home Assistant defaults once Desktop has taken over private access. Portal preserves the saved access mode.
+- A legacy HA local Portal setting no longer overrides an already approved Desktop-managed policy.
+- Desktop no longer depends on the one-time pairing setup key when restarting with an existing installed connection.
+- Both apps can use the installed version-check address when its old duplicate is removed from HA settings (Portal setup).
+- Portal can resume an active session when you refresh the same tab within 15 minutes of sign-in or the last successful resume. Signing out, expiry or revoked access requires a new sign-in.
+- Desktop distinguishes unexpected version-check replies from unconfirmed territory versions, without treating either as a passkey error (F35).
+- During a group move, pause new territory and DNC requests in one step. Desktop then checks both apps for open cases. Confirm closing previous access once. Desktop shows whether Portal also confirmed the closure. Once both apps confirm the block, the saved destination group is shown without selecting the publisher again. Approval prepares the destination group. After the new key is registered, prepare both apps in one step. Opening Portal access still requires its own confirmation.
+- When editing a Portal member’s group from the publisher list, Save opens a review of the move. Desktop opens the saved request directly in Portal without sending an invitation or changing membership or access.
+- If the home-screen app opens without browser setup, copy your Portal start link into the app and sign in with your existing passkey. Physical phone testing is still needed.
+- Both HAOS packages are checked for unexpected privileges, ports and mounts during packaging (G42).
+- A local access inventory counts saved accounts, keys and invitation records without opening Portal (F36).
+- A local operator can turn off saved browser access during recovery without lifting the emergency stop (F36).
+- After a local interruption, an administrator can check account versions from Desktop while Portal sign-in remains closed (F36).
+- A local operator can stop Portal Beta without releasing territories. Normal restart after the stop skips preparing Portal databases and listeners (F36).
+- Local operators can check the Portal emergency-stop prerequisites without activating it (F36).
+- Daily Use shows how many territories are blocked from paper loans and opens their filtered list (F36).
+- Territories that are still reserved digitally are no longer selectable for paper issue, including batch issue (F36).
+- Portal reports fixed passkey, territory-list and connection outcomes in the Home Assistant log without names, territory data, or credentials (G39).
+- A Portal administrator can migrate the existing mail setup directly from the invitation wizard and then enter the recipient address. Moving the setup does not send an email.
+- In My account, view and name active passkeys. The name is saved in Portal without changing the passkey itself. You can remove an individual passkey but not the last one. Removal signs you out on all devices.
+- Rotating a territory map at its default zoom fits the entire boundary within the view without needing a reset (E67).
+- If an IB edit expires, refreshing keeps the entered date when the same address can be identified unambiguously, even if the first refresh fails (E68). No request is sent automatically.
+- If the card version check fails at startup, Desktop’s Portal menu shows the known reason, such as access refusal, an unaccepted version pair, or no reply. This does not itself fix the card lists (F35).
+- Desktop setup separates pairing, the latest confirmed completion or return, and territories with unconfirmed status (F35).
+- Clear search and filters together in My group without changing congregation-wide totals (E69).
+- The normal paired invitation flow mounts separate extra-passkey enrollment when Portal is configured and Desktop manages invitation mail. The existing passkey is not revoked. Installed end-to-end verification is pending.
+
+**Known limitations:** The original card-list failure may still occur on existing HAOS installations. Full public Portal setup and controlled reopening after an emergency stop are pending. E70 follows beta.10.
+
+**Check on HAOS:** Update both beta apps to the same version. Use your existing passkey and check an existing loan, My territories and Available cards. Try opening the home-screen shortcut and reloading on mobile. Try issuing and returning a fictional card.
 
 ## 2.0.0-beta.9 · 2026-12-28
 
@@ -73,30 +158,3 @@
 - Desktop’s Portal settings explain when public access has been provisioned and how to adopt existing mail settings.
 
 **Known issue:** My territories and Available cards can still fail after sign-in on an existing installation. Keep your passkey and use Desktop for territory work in the meantime. Physical mobile checks for E67, E68 and E69 follow publication.
-
-## 2.0.0-beta.4
-
-- **Portalinvitationer:** Desktop og Portal bruger samme gyldighed for mailinvitationer. En e-mailet engangsinvitation gælder i op til 10 minutter, mens selve den kontrollerede overførsel fortsat skal ske inden for ét minut.
-- **Portal-indstillinger:** Den separate LTM Portal-fane vises nu også for godkendte brugerprofiler i HAOS-betaen.
-- Eksisterende betadata og lokale HAOS-app-id’er genbruges.
-
-## 2.0.0-beta.3
-
-- **Portalinvitationer:** Åbn Indstillinger → LTM Portal → Invitationer. Når betamail er konfigureret, kan en administrator sende et personligt startlink med en tydelig knap til en tilladt testmailadresse. Engangskoden vises separat.
-- **Opgradering:** En godkendt Beta 10-kopi, som allerede bruges i Beta 2, genbruges uden ny import.
-
-## 2.0.0-beta.2
-
-- **Opgradering fra Beta 10:** Importen forbereder en separat 2.0-kopi fra en godkendt fiktiv Beta 10-backup og kontrollerer, at posterne stemmer. Den oprindelige Beta 10-profil og Stable overskrives ikke.
-
-## 2.0.0-beta.1 · 24. december 2026
-
-- **Desktop og Portal:** Brug Desktop i en pc-browser til at invitere en fiktiv bruger, udlevere kort og se kvitteringen efter aflevering i Portal.
-- **Kort og IB:** Den parrede Portal kan tage og aflevere kort, vise begge sider af S-12 og sende fiktive IB-forslag til behandling i Desktop.
-- **Overblik:** Gruppevisning, menighedsstatistik og Forslag er med. Kort, der er reserveret digitalt, kan ikke udleveres igen på papir; andre papirudlån kan fortsætte med Portal slukket.
-- **Kendt opstartsproblem:** En almindelig opdatering fra Beta 10 kan stoppe, fordi den eksisterende testprofil ikke er klargjort til 2.0. Afinstallér ikke for at løse fejlen. Den almindelige Home Assistant-backup omfatter ikke Beta 10's datalager.
-- **Afgrænsning:** Kun HAOS og fiktive data. Stable, normal Portal og produktionsdata er ikke del af denne beta.
-
-## 1.16.0-beta.10 · 17. december 2026
-
-- LTM-logoet blev gjort større på brede skærme. Nyhedsvinduet viser versionsnavnet uden gentagelse.

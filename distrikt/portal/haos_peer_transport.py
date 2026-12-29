@@ -698,6 +698,9 @@ class _TransportHandler(socketserver.BaseRequestHandler):
             request = bytes(_read(link, len(REQUEST), deadline))
             require(request in (REQUEST, VERSION_REQUEST, *_ENROLL, *_ENROLL_STATUS, ACCOUNT_SCOPE_REQUEST, ORIGIN_POLICY_REQUEST, CATALOG_OWNER_REQUEST, ACCOUNT_ACTIVITY_REQUEST,GROUP_INTENT_WAKE_REQUEST,GROUP_IB_FENCE_REQUEST,GROUP_IB_SCOPE_REQUEST,GROUP_RETIRED_SCOPE,*_GROUP_POST_RETIRE))
 
+            if getattr(self.server, "stop_review_only", False):
+                require(request in (REQUEST, VERSION_REQUEST))
+
             def authorize():
                 return self.server.registry.authorize_transport_status(link, local_pin=self.server.local_pin)
 
@@ -883,8 +886,15 @@ class _TransportHandler(socketserver.BaseRequestHandler):
 @contextmanager
 def portal_transport_service(*, enrollment_received=None, enrollment_rechecked=None, account_pointer=None,
                              account_scope_requested=None, account_scope_pointer=None,
-                             enrollment_handoff=None, origin_policy_control=None, account_activity=None, catalog_owner_control=None, group_intent_wake=None, group_ib_fence=None, group_ib_fence_receipt=None,post_retirement=None,post_retirement_receipt=None,staged_key_offer=None,device_enrollment_rechecked=None,device_enrollment_handoff=None):
+                             enrollment_handoff=None, origin_policy_control=None, account_activity=None, catalog_owner_control=None, group_intent_wake=None, group_ib_fence=None, group_ib_fence_receipt=None,post_retirement=None,post_retirement_receipt=None,staged_key_offer=None,device_enrollment_rechecked=None,device_enrollment_handoff=None,stop_review_only=False):
     """Optional private receiver must still use its own guarded transaction."""
+    require(type(stop_review_only) is bool)
+    if stop_review_only:
+        require(all(callback is None for callback in (
+            enrollment_received,enrollment_rechecked,account_pointer,account_scope_requested,account_scope_pointer,
+            enrollment_handoff,origin_policy_control,account_activity,catalog_owner_control,group_intent_wake,
+            group_ib_fence,group_ib_fence_receipt,post_retirement,post_retirement_receipt,staged_key_offer,
+            device_enrollment_rechecked,device_enrollment_handoff)))
     require(account_pointer is None or callable(account_pointer))
     require((device_enrollment_rechecked is None and device_enrollment_handoff is None)
             or (callable(device_enrollment_rechecked) and callable(device_enrollment_handoff)
@@ -918,6 +928,7 @@ def portal_transport_service(*, enrollment_received=None, enrollment_rechecked=N
     leaf = x509.load_pem_x509_certificate(paths["cert_file"].read_bytes())
     with _TransportServer((portal, PORT), _TransportHandler) as server:
         server.desktop_ip, server.registry = desktop, registry
+        server.stop_review_only = stop_review_only
         server.enrollment_received = enrollment_received
         server.enrollment_rechecked = enrollment_rechecked
         server.device_enrollment_rechecked=device_enrollment_rechecked

@@ -17,6 +17,7 @@ _TABLES = ("instance", "haos_installation", "groups", "publishers", "accounts",
 
 def _digest(db, key):
     from .invitations import device_invitation_table
+    from .haos_account_store import passkey_labels_table
 
     value = hmac.new(key, b"ltm-haos-account-version-v1\0", "sha256")
     for name in (_TABLES + (("haos_last_sign_in",) if last_sign_in_table(db) else ())
@@ -25,7 +26,8 @@ def _digest(db, key):
                  + (("haos_group_recovery_ticket",) if group_recovery_ticket_table(db) else ())
                  + (("haos_group_registration",) if group_registration_table(db) else ())
                   + (("haos_group_pending_remap",) if group_pending_remap_table(db) else ())
-                 + (("device_invitations",) if device_invitation_table(db) else ())):
+                 + (("device_invitations",) if device_invitation_table(db) else ())
+                 + (("haos_passkey_labels",) if passkey_labels_table(db) else ())):
         value.update(name.encode("ascii") + b"\0")
         # Additive invitations share an account, so order by their full key.
         order="account_id,sequence" if name=="device_invitations" else "1"

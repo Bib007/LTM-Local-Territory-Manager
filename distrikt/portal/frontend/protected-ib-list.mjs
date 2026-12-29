@@ -3,14 +3,14 @@
 const text = {
   da: {change:'Anmod om datoændring',remove:'Anmod om sletning',date:'Ny dato',current:'Registreret dato:',
        confirm:'Send anmodning om sletning af denne IB-adresse?',pending:'Sender…',
-       sent:'Anmodning modtaget. Afventer afgørelse.',expired:'Redigeringsvalget er udløbet. Hent adresserne igen, før du sender.',failed:'Anmodningen kunne ikke bekræftes. Hent listen igen.',
+       sent:'Anmodning modtaget. Afventer afgørelse.',expired:'Redigeringsvalget er udløbet. Hent adresserne igen, og kontrollér datoen før du sender.',failed:'Anmodningen kunne ikke bekræftes. Hent listen igen.',
        title:'Administrér IB', load:'Vis godkendte adresser', reload:'Hent adresser igen', hide:'Skjul IB',
        loading:'Henter godkendte IB-adresser…', empty:'Ingen godkendte IB-adresser.',
        unavailable:'IB-listen er ikke tilgængelig. Prøv igen efter synkronisering.',
        error:'IB-listen kunne ikke hentes sikkert.', retry:'Prøv igen'},
   en: {change:'Request date change',remove:'Request deletion',date:'New date',current:'Recorded date:',
        confirm:'Request deletion of this IB address?',pending:'Submitting…',
-       sent:'Request received. Awaiting decision.',expired:'This edit option has expired. Reload approved addresses before submitting.',failed:'Request not confirmed. Reload the list.',
+       sent:'Request received. Awaiting decision.',expired:'This edit option has expired. Reload approved addresses and check the date before submitting.',failed:'Request not confirmed. Reload the list.',
        title:'Manage IB', load:'Show approved addresses', reload:'Reload approved addresses', hide:'Hide IB',
        loading:'Loading approved IB addresses…', empty:'No approved IB addresses.',
        unavailable:'The IB list is unavailable. Try again after synchronization.',
@@ -55,6 +55,7 @@ export function mountProtectedIbList(root, {read, edit=null, language='da', allo
   let generation = 0, pending = null, binding = null, state = '', rows = [], disposed = false;
 
   let blocked = false, updateRows = [], editUntil = null, expired = false;
+  let expiredDrafts = new Map();
 
   function updateControls() {
     load.disabled = !binding || state === 'loading' || blocked;
@@ -151,6 +152,7 @@ export function mountProtectedIbList(root, {read, edit=null, language='da', allo
     pending = null;
     rows = [];
     editUntil=null;expired=false;
+    expiredDrafts.clear();
     state = '';
     paint();
   }
@@ -159,6 +161,13 @@ export function mountProtectedIbList(root, {read, edit=null, language='da', allo
     const expected = binding, generationAtStart = ++generation, controller = new AbortController();
     const live = () => !disposed && binding === expected && generation === generationAtStart;
     pending = controller;
+    // A refresh after expiry may renew a choice, but must never copy the
+    // old reference, submit a request, or restore a draft on another card.
+    const draftKey = entry => JSON.stringify([entry.address,entry.date]);
+    if (expired) for (const entry of rows) {
+      const key = draftKey(entry);
+      expiredDrafts.set(key,expiredDrafts.has(key)||!entry.ref||entry.state ? null : entry.draft);
+    }
     // Use elapsed time since the read started, without trusting the device’s wall clock.
     editUntil=edit && editAgeLimitMs!==null ? clock()+editAgeLimitMs : null;
     expired=false;
@@ -174,8 +183,17 @@ export function mountProtectedIbList(root, {read, edit=null, language='da', allo
       if (result.state === 'unavailable') state = 'unavailable';
       else {
         rows = result.entries;
+        if(expiredDrafts.size) {
+          const counts = new Map();
+          for(const row of rows) counts.set(draftKey(row),(counts.get(draftKey(row))??0)+1);
+          for(const row of rows) {
+            const key=draftKey(row),draft=expiredDrafts.get(key);
+            if(row.ref&&counts.get(key)===1&&/^\d{4}-\d{2}-\d{2}$/.test(draft??'')) row.draft=draft;
+          }
+        }
         state = rows.length ? 'ready' : 'empty';
       }
+      expiredDrafts.clear();
     } catch { if (live()) state = 'error'; }
     finally {
       clearTimeout(timeout);

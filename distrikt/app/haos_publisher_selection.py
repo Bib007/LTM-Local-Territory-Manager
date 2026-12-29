@@ -433,8 +433,39 @@ def _record_checked_publisher_access(journal, store, accounts, token, *, expecte
         enable=enable,gate=gate,read_portal=lambda:pointer,deadline=time.monotonic()+6)
 
 
+def check_publisher_withdrawal(journal,store,accounts,token,*,expected,lock):
+    """Recheck the saved Desktop deny against the current independently verified pair."""
+    from portal.haos_peer_transport import read_verified_portal_pointer
+    from portal.haos_version_gate import HAOSVersionGate, VersionPointer
+    from portal.access_policy import AccessDenied
+    from sqlite3 import Error as SQLiteError
+
+    with _available_portal_lock(lock):
+        saved=journal.local_withdrawal_evidence(store,accounts,token,expected=expected)
+        if saved is None:
+            return {"status":"withdrawal_not_recorded"}
+        try:
+            gate=HAOSVersionGate.load(journal.root,role="desktop")
+            pointer=read_verified_portal_pointer()
+            if type(pointer) is not VersionPointer or pointer.role!="portal":
+                return {"status":"withdrawal_unconfirmed"}
+            observed=journal.read_portal_access(store,account_id=saved[0],gate=gate,
+                                             read_portal=lambda:pointer,deadline=time.monotonic()+6)
+        except (AccessDenied,OSError,ValueError,TypeError,RuntimeError,SQLiteError):
+            return {"status":"withdrawal_unconfirmed"}
+        current=journal.local_withdrawal_evidence(store,accounts,token,expected=expected)
+        if (current!=saved or observed is None or observed.enabled is not False
+                or (observed.account_id,observed.publisher_id,observed.group_id,observed.revision)!=saved):
+            return {"status":"withdrawal_unconfirmed"}
+        return {"status":"withdrawal_witnessed"}
+
+
 def guarded_publisher_access(journal, store, accounts, token, request, *, lock):
-    """Manual access decision, including withdrawal, with the same guarded writer."""
+    """Manual access decision or a separate, read-only recheck of a saved withdrawal."""
+    if (type(request) is dict and request.keys()=={"publisher_id","check_withdrawal"}
+            and request["check_withdrawal"] is True):
+        selected=select_publisher(store,accounts,token,journal.settings,{"publisher_id":request["publisher_id"]})
+        return check_publisher_withdrawal(journal,store,accounts,token,expected=selected,lock=lock)
     if (type(request) is not dict or set(request) != {"publisher_id","enabled"}
             or type(request["enabled"]) is not bool):
         raise ValueError("Vælg én forkynder og en adgangshandling.")
@@ -760,6 +791,10 @@ def bind_haos_publisher_selection(server, deployment_root):
                     with verified_selection(store,accounts,token,settings,{"publisher_id":selected.publisher_id},
                                             extra_rights=frozenset(("publishers.manage",))) as owner:
                         if owner==selected:
+                            pending = journal.pending_group_intent_label(store,accounts,token,
+                                                                         local_id=owner.publisher_id)
+                            if pending is not None:
+                                result["group_transfer_pending_target"] = pending
                             result["group_transfer_intent_targets"]=sorted({row["group"] for row in store.all("publishers")
                                 if _group_transfer_label(row.get("group")) and row["group"]!=owner.group
                                 and row.get("name")})[:64]

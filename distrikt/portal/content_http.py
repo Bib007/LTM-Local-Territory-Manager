@@ -1,4 +1,5 @@
-"""Explicit synthetic ASGI adapter; not installed on the normal portal app."""
+"""Shared ASGI framing; operator events are enabled only by the HAOS browser adapter."""
+from time import monotonic
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import Response
@@ -15,9 +16,33 @@ def install_content_route(app, transport, *, direct_socket=False):
     _install_checked_content_route(app, transport, direct_socket=direct_socket, use_otp=transport._otp is not None)
 
 
-def _install_checked_content_route(app, transport, *, direct_socket=False, use_otp=False, thread_safe=False):
+_AUDIT_EVENTS = frozenset({"passkey-accepted", "passkey-denied", "signed-out",
+                           "card-list-served", "card-list-denied", "transport-unavailable"})
+
+
+def _install_checked_content_route(app, transport, *, direct_socket=False, use_otp=False,
+                                   thread_safe=False, operator_log=False):
     """Shared HTTP framing. Only call after checking the exact transport type."""
+    last_event = {}
+
+    def record(reply):
+        # A fixed vocabulary only: no URLs, IPs, cookies, account or payload
+        # details. Limit repeat noise (and memory) in the Supervisor log.
+        event = "transport-unavailable" if reply.status == 503 else reply.audit_event if reply.status == 200 else None
+        if type(event) is not str or event not in _AUDIT_EVENTS:
+            return
+        now = monotonic()
+        if event in last_event and now - last_event[event] < 5:
+            return
+        last_event[event] = now
+        try:
+            print("LTM-PORTAL-EVENT " + event, flush=True)
+        except (OSError, ValueError):
+            pass  # An unavailable log sink must not change the checked reply.
+
     def response(reply):
+        if operator_log:
+            record(reply)
         headers = dict(SECURITY_HEADERS)
         if reply.cookie is not None:
             headers["Set-Cookie"] = reply.cookie

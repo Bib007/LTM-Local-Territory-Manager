@@ -1,4 +1,5 @@
-import {createContentClient} from '/device-content.mjs';
+import * as deviceContent from '/device-content.mjs';
+const {createContentClient,clearPortalReload} = deviceContent;
 import {mountPortalLogin,mountReviewedTransferRecovery} from '/portal-login.mjs';
 import {renderS12Front} from '/s12-front.mjs';
 
@@ -57,18 +58,111 @@ try {
 const params = new URLSearchParams(location.hash.slice(1));
 const extraDevice = [...params.keys()].length===3 && params.get('setup')==='extra-device'
   && root.hasAttribute('data-reviewed-device-invitations');
+const managePasskeys = root.hasAttribute('data-reviewed-device-invitations');
 const fromLink = [...params.keys()].length === (extraDevice ? 3 : 2) && params.has('account') && params.has('device-key')
   ? [params.get('account'),params.get('device-key')] : [];
 // A broken invitation never silently opens a different saved account.
 const [accountId, fingerprint] = hasInvitation ? fromLink : saved ?? [];
 let entryState = valid(accountId,fingerprint) ? 'checking' : (hasInvitation ? 'invalid' : 'missing');
 let mounted = false;
+// Standalone presentation never supplies account linkage or changes access.
+const homeScreenWindow = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+
+function ordinaryStartLink(account, pin) {
+  const url = new URL('/', location.origin);
+  url.hash = new URLSearchParams({account, 'device-key':pin}).toString();
+  return url.href;
+}
+function checkedPastedStartLink(value) {
+  if (typeof value !== 'string' || value.length > 512) return null;
+  try {
+    const url = new URL(value.trim());
+    if (url.protocol !== 'https:' || url.origin !== location.origin ||
+        url.username || url.password || url.pathname !== '/' || url.search) return null;
+    const items = new URLSearchParams(url.hash.slice(1));
+    if ([...items].length !== 2 || !valid(items.get('account'),items.get('device-key'))) return null;
+    return ordinaryStartLink(items.get('account'),items.get('device-key'));
+  } catch { return null; }
+}
+
+const recovery = document.createElement('form');
+const recoveryLabel = document.createElement('label');
+const recoveryCaption = document.createElement('span');
+const recoveryInput = document.createElement('input');
+const recoverySubmit = document.createElement('button');
+const recoveryStatus = document.createElement('p');
+recovery.className = 'haos-home-recovery';
+recoveryInput.type = 'text';
+recoveryInput.inputMode = 'url';
+recoveryInput.autocomplete = 'off';
+recoveryInput.autocapitalize = 'none';
+recoveryInput.spellcheck = false;
+recoveryInput.required = true;
+recoveryInput.maxLength = 512;
+recoverySubmit.type = 'submit';
+recoveryStatus.setAttribute('role','status');
+recoveryLabel.append(recoveryCaption,recoveryInput);
+recovery.append(recoveryLabel,recoverySubmit,recoveryStatus);
+message.after(recovery);
+recovery.addEventListener('submit',event=>{
+  event.preventDefault();
+  if (recovery.hidden || root.dataset.authState==='confirmed') return;
+  const next = checkedPastedStartLink(recoveryInput.value);
+  recoveryInput.value = '';
+  if (!next) {
+    recoveryStatus.textContent = entryCopy[language.value==='en'?'en':'da'].invalidStart;
+    return;
+  }
+  // Load a new page in this standalone context. It still verifies the
+  // pinned descriptor and asks for the existing passkey. No session is moved.
+  history.replaceState(null, "", next);
+  location.reload();
+});
+
+const share = document.createElement('details');
+const shareSummary = document.createElement('summary');
+const shareCopy = document.createElement('p');
+const shareField = document.createElement('input');
+const shareButton = document.createElement('button');
+const shareStatus = document.createElement('p');
+share.className = 'haos-shortcut haos-home-recovery';
+shareField.type = 'text';
+shareField.readOnly = true;
+shareButton.type = 'button';
+shareStatus.setAttribute('role','status');
+share.append(shareSummary,shareCopy,shareField,shareButton,shareStatus);
+shortcut.after(share);
+share.addEventListener('toggle',()=>{
+  const ready = share.open && root.dataset.authState==='confirmed' && valid(accountId,fingerprint);
+  shareField.value = ready ? ordinaryStartLink(accountId,fingerprint) : '';
+  shareStatus.textContent = '';
+});
+shareButton.addEventListener('click',async ()=>{
+  if (!share.open || root.dataset.authState!=='confirmed' || !shareField.value) return;
+  const text = shareField.value;
+  try {
+    await navigator.clipboard.writeText(text);
+    if (share.open && root.dataset.authState==='confirmed' && shareField.value===text)
+      shareStatus.textContent = entryCopy[language.value==='en'?'en':'da'].copiedStart;
+  } catch {
+    if (!share.open || root.dataset.authState!=='confirmed' || shareField.value!==text) return;
+    shareField.focus();
+    shareField.select();
+    shareStatus.textContent = entryCopy[language.value==='en'?'en':'da'].manualCopyStart;
+  }
+});
 const entryCopy = {
   da:{language:'Sprog', access:'ADGANG TIL PORTALEN', eyebrow:'DIT DISTRIKTSOVERBLIK', welcome:'Velkommen til LTM Portal',
     intro:'Find dine distrikter, åbn kortet, og meld distriktet gennemgået, når du er klar.',
     footer:'LTM Portal Beta · Kun fiktive testdata', forget:'Glem denne browser',
     missingTitle:'Du har ikke adgang',
     missing:'Prøv at åbne dit personlige startlink fra invitationen i den browser, du brugte, da du satte Portal op.',
+    standaloneMissing:'Denne hjemmeskærmsapp kan ikke se den Portal-opsætning, du allerede har i browseren. Åbn dit personlige startlink i den browser, hvor Portal virker. På iPhone kan du vælge en browsergenvej ved at slå Åbn som webapp fra, hvis valget vises.',
+    pasteStart:'Indsæt dit personlige startlink', openStart:'Åbn startlink',
+    invalidStart:'Brug det almindelige startlink til denne Portal. Indsæt ikke en engangskode.',
+    shareStart:'Brug Portal fra hjemmeskærmen',
+    shareSteps:'Kopiér startlinket her. Åbn Portal fra hjemmeskærmen, indsæt linket, og log ind med din eksisterende adgangsnøgle.',
+    copyStart:'Kopiér startlink', copiedStart:'Startlinket er kopieret.', manualCopyStart:'Markér og kopiér startlinket.',
     missingHelpTitle:'Har du stadig brug for hjælp?',
     missingHelp:'Spørg gerne din menigheds distriktstjener om hjælp.',
     checkingTitle:'Gør login klar', checking:'Kontrollerer den gemte Portal-forbindelse…',
@@ -79,6 +173,12 @@ const entryCopy = {
     footer:'LTM Portal Beta · Fictional test data only', forget:'Forget this browser',
     missingTitle:'You don’t have access',
     missing:'Try opening the personal start link from your invitation in the browser you used to set up Portal.',
+    standaloneMissing:'This home screen app cannot see the Portal setup in your browser. Open your personal start link in the browser where Portal works. On iPhone, if the option is shown, turn off Open as Web App when adding a browser shortcut.',
+    pasteStart:'Paste your personal start link', openStart:'Open start link',
+    invalidStart:'Use the regular start link for this Portal. Do not paste a one-time code.',
+    shareStart:'Use Portal from your home screen',
+    shareSteps:'Copy the start link here. Open Portal from your home screen, paste the link, and sign in with your existing passkey.',
+    copyStart:'Copy start link', copiedStart:'The start link was copied.', manualCopyStart:'Select and copy the start link.',
     missingHelpTitle:'Still need a hand?',
     missingHelp:'Please ask your congregation’s territory servant for help.',
     checkingTitle:'Preparing sign-in', checking:'Checking the saved Portal connection…',
@@ -93,10 +193,20 @@ function paint(notify = true) {
   language.setAttribute('aria-label', t.language);
   const copyState = entryState === 'invalid' ? 'missing' : entryState;
   document.querySelector('#entry-title').textContent = t[copyState+'Title'];
-  message.textContent = t[copyState];
+  message.textContent = homeScreenWindow && entryState === 'missing' ? t.standaloneMissing : t[copyState];
   document.querySelector('#login-next-help').hidden = copyState !== 'missing';
   forget.textContent = t.forget;
   const signedIn = root.dataset.authState === 'confirmed';
+  recovery.hidden = !homeScreenWindow || !['missing','invalid'].includes(entryState) || !isSecureContext || signedIn;
+  recoveryCaption.textContent = t.pasteStart;
+  recoverySubmit.textContent = t.openStart;
+  recoveryStatus.textContent = '';
+  share.hidden = !signedIn || !valid(accountId,fingerprint);
+  if (share.hidden) { share.open = false; shareField.value = ''; shareStatus.textContent = ''; }
+  shareSummary.textContent = t.shareStart;
+  shareCopy.textContent = t.shareSteps;
+  shareField.setAttribute('aria-label',t.pasteStart);
+  shareButton.textContent = t.copyStart;
   forget.hidden = !saved || signedIn;
   hint.hidden = !mounted || signedIn || !saved;
   hint.textContent = t.hint;
@@ -107,6 +217,7 @@ function paint(notify = true) {
 }
 forget.addEventListener('click', () => {
   if (root.dataset.authState === 'confirmed') return;
+  void clearPortalReload?.();
   try { localStorage.removeItem(BROWSER_LINK); } catch { return; }
   location.replace(location.pathname);
 });
@@ -155,7 +266,8 @@ if (globalThis.isSecureContext && valid(accountId,fingerprint)) {
     const response = await fetch('/haos-sign-in', {cache:'no-store', credentials:'omit', redirect:'error'});
     if (!response.ok) throw new Error('Unavailable');
     const {descriptor} = await response.json();
-    const makeClient = () => createContentClient(descriptor,fingerprint,{reviewedDeviceInvitation:extraDevice});
+    const reloadAccount = !extraDevice && root.hasAttribute('data-primary-haos-sign-in') ? accountId : null;
+    const makeClient = () => createContentClient(descriptor,fingerprint,{reviewedDeviceInvitation:extraDevice,reloadAccount});
     // Never use a pin reported by the endpoint itself.
     (await makeClient()).discard();
     const reviewedCards = root.hasAttribute('data-reviewed-card-reads');
@@ -189,7 +301,14 @@ if (globalThis.isSecureContext && valid(accountId,fingerprint)) {
       if (current.state !== 'ready') throw new Error('Unconfirmed S-12 back');
       return current.entries;
     } : null;
-    mountPortalLogin(root, {accountId,deviceInvitation:extraDevice,onDeviceAdded:()=>{
+    let restoredClient = null;
+    if (reloadAccount && typeof clearPortalReload==='function' &&
+        performance.getEntriesByType('navigation')[0]?.type==='reload') {
+      try { restoredClient = await createContentClient(descriptor,fingerprint,{reloadAccount,restore:true}); }
+      catch { void clearPortalReload(); }
+    }
+    mountPortalLogin(root, {accountId,managePasskeys,restoredClient,
+      onForgetSession:()=>{void clearPortalReload?.();},deviceInvitation:extraDevice,onDeviceAdded:()=>{
       params.delete('setup');
       history.replaceState(null,'','#'+params.toString());
     },showMine:protectedCards,showAvailable:protectedCards,

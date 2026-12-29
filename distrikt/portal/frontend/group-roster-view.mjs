@@ -2,7 +2,7 @@ import {mountPublisherProposal} from './group-publisher-proposal.mjs';
 
 const COPY = {
   da: {
-    title: 'Min gruppe', search: 'Søg efter navn eller kortnummer', filter: 'Vis',
+    clearFilters: 'Ryd søgning og filter', title: 'Min gruppe', search: 'Søg efter navn eller kortnummer', filter: 'Vis',
     all: 'Alle', overdue: 'Overskredet', physical: 'Papir', digital: 'Digitalt',
     'no-loans': 'Uden kort', members: 'Medlemmer', empty: 'Der er ingen medlemmer i gruppen.',
     'no-results': 'Ingen passer til søgningen eller filteret.', unavailable: 'Gruppeoversigten er ikke tilgængelig.',
@@ -11,7 +11,7 @@ const COPY = {
     days: n => n === 1 ? '1 dag' : n + ' dage',
   },
   en: {
-    title: 'My group', search: 'Search by name or card number', filter: 'Show',
+    clearFilters: 'Clear search and filter', title: 'My group', search: 'Search by name or card number', filter: 'Show',
     all: 'All', overdue: 'Overdue', physical: 'Paper', digital: 'Digital',
     'no-loans': 'No cards', members: 'Members', empty: 'There are no members in this group.',
     'no-results': 'No matches for this search or filter.', unavailable: 'The group overview is unavailable.',
@@ -34,7 +34,7 @@ export function mountGroupRoster(root, onFilter, {syntheticProposalSender=null, 
     return node;
   };
   const title = make('h2'), toolbar = make('div'), status = make('p');
-  const search = make('input'), filter = make('select');
+  const search = make('input'), filter = make('select'), clearFilters = make('button');
   const searchLabel = make('label'), filterLabel = make('label');
   const searchText = make('span'), filterText = make('span');
   const totals = make('dl'), list = make('ul');
@@ -47,7 +47,9 @@ export function mountGroupRoster(root, onFilter, {syntheticProposalSender=null, 
   status.setAttribute('role', 'status');
   searchLabel.append(searchText, search);
   filterLabel.append(filterText, filter);
-  toolbar.append(searchLabel, filterLabel);
+  clearFilters.type = 'button';
+  clearFilters.hidden = true;
+  toolbar.append(searchLabel, filterLabel, clearFilters);
   for (const key of FILTERS) {
     const option = make('option');
     option.value = key;
@@ -79,6 +81,14 @@ export function mountGroupRoster(root, onFilter, {syntheticProposalSender=null, 
   const changed = () => onFilter({query: search.value, filter: filter.value});
   search.addEventListener('input', changed);
   filter.addEventListener('change', changed);
+  const reset = () => {
+    if (clearFilters.hidden) return;
+    search.value = '';
+    filter.value = 'all';
+    changed();
+    search.focus?.();
+  };
+  clearFilters.addEventListener('click', reset);
 
   // The host supplies only the minimized display model. Clearing also drops
   // search input (which may itself include a member name) and the DOM subtree.
@@ -87,6 +97,7 @@ export function mountGroupRoster(root, onFilter, {syntheticProposalSender=null, 
     search.value = '';
     filter.value = 'all';
     toolbar.hidden = true;
+    clearFilters.hidden = true;
     status.textContent = '';
     totals.replaceChildren();
     list.replaceChildren();
@@ -110,6 +121,8 @@ export function mountGroupRoster(root, onFilter, {syntheticProposalSender=null, 
     totals.hidden = !available;
     list.hidden = view.status !== 'ready';
     const filtered = search.value.trim() !== '' || filter.value !== 'all';
+    clearFilters.textContent = copy.clearFilters;
+    clearFilters.hidden = !available || !filtered;
     const message = view.status === 'ready' && filtered
       ? copy.matches(view.rows.length, format.format(view.rows.length))
       : copy[view.status === 'ready' ? 'current' : view.status] || copy.unavailable;
@@ -146,6 +159,7 @@ export function mountGroupRoster(root, onFilter, {syntheticProposalSender=null, 
     clear();
     search.removeEventListener('input', changed);
     filter.removeEventListener('change', changed);
+    clearFilters.removeEventListener('click', reset);
     root.replaceChildren();
   }};
 }

@@ -94,6 +94,18 @@ def group_pending_remap_table(db):
     return entry is not None
 
 
+_PASSKEY_LABELS = """CREATE TABLE haos_passkey_labels (
+    credential_id BLOB PRIMARY KEY NOT NULL REFERENCES b12_credentials(credential_id) ON DELETE CASCADE,
+    label TEXT NOT NULL CHECK(length(label) BETWEEN 1 AND 48)
+) STRICT"""
+
+
+def passkey_labels_table(db):
+    info = db.execute("SELECT sql FROM sqlite_schema WHERE name='haos_passkey_labels'").fetchone()
+    require(info is None or info == (_PASSKEY_LABELS,))
+    return info is not None
+
+
 def last_sign_in_table(db):
     info = db.execute("SELECT sql FROM sqlite_schema WHERE name='haos_last_sign_in' AND type='table'").fetchone()
     require(info is None or info == (_LAST_SIGN_IN,))
@@ -164,41 +176,66 @@ class HAOSAccountStore:
         identity = self.peers.installation_identity()
         _safe_ancestors(self.folder)
         _private(self.folder, directory=True)
-        with _slot_lock(self.folder):
-            _check_files(self.path, startup=True)
-            with self.path.open("rb") as source:
-                header = source.read(100)
-            require(len(header) == 100 and header[:16] == b"SQLite format 3\x00"
-                    and int.from_bytes(header[68:72], "big") == APPLICATION_ID
-                    and int.from_bytes(header[60:64], "big") == SCHEMA_VERSION)
-            scripts = _scripts()
-            with closing(self._connect()) as db, closing(sqlite3.connect(":memory:")) as expected:
-                _schema_for(expected, scripts)
-                from .invitations import (DEVICE_ATTEMPTS_SCHEMA, DEVICE_INVITATION_SCHEMA,
-                                          device_attempt_table, device_invitation_table)
+        with _slot_lock(self.folder), self._validated_connection(identity) as db:
+            yield db
 
-                if device_invitation_table(db):
-                    expected.execute(DEVICE_INVITATION_SCHEMA)
-                if device_attempt_table(db):
-                    require(device_invitation_table(db))
-                    expected.execute(DEVICE_ATTEMPTS_SCHEMA)
-                if last_sign_in_table(db):
-                    expected.execute(_LAST_SIGN_IN)
-                if group_quarantine_table(db):
-                    expected.execute(_GROUP_QUARANTINE)
-                if group_target_ready_table(db):
-                    expected.execute(_GROUP_TARGET_READY)
-                if group_recovery_ticket_table(db):
-                    expected.execute(_GROUP_RECOVERY_TICKET)
-                if group_registration_table(db):
-                    expected.execute(_GROUP_REGISTRATION)
-                if group_pending_remap_table(db):
-                    expected.execute(_GROUP_PENDING_REMAP)
-                require(_schema(db) == _schema(expected)
-                        and db.execute("SELECT version,checksum FROM schema_migrations ORDER BY version"
-                                       ).fetchall() == _journal(scripts, SCHEMA_VERSION)
-                        and db.execute("SELECT installation_id FROM haos_installation").fetchall()
-                        == [(self.peers.deployment.installation,)]
-                        and db.execute("SELECT installation_id,epoch_id,ib_enabled FROM instance").fetchall()
-                        == [(*identity, 0)])
+    @contextmanager
+    def _local_stop_snapshot(self):
+        """Private local stop adapter only; must never yield a writable connection."""
+        identity = self.peers.installation_identity()
+        with self._validated_connection(identity, stop_review=True) as db:
+            try:
                 yield db
+            finally:
+                db.rollback()
+
+    @contextmanager
+    def _validated_connection(self, identity, *, stop_review=False):
+        _safe_ancestors(self.folder)
+        _private(self.folder, directory=True)
+        _check_files(self.path, startup=not stop_review)
+        with self.path.open("rb") as source:
+            header = source.read(100)
+        require(len(header) == 100 and header[:16] == b"SQLite format 3\x00"
+                and int.from_bytes(header[68:72], "big") == APPLICATION_ID
+                and int.from_bytes(header[60:64], "big") == SCHEMA_VERSION)
+        scripts = _scripts()
+        with closing(self._connect()) as db, closing(sqlite3.connect(":memory:")) as expected:
+            if stop_review:
+                # The live account worker owns the slot lock for its whole
+                # lifetime. Reserve the SQLite writer instead. This exact
+                # transaction never writes account data; it serializes the
+                # check and separate stop marker against role changes.
+                db.execute("BEGIN IMMEDIATE")
+                db.execute("PRAGMA query_only=ON")
+            _schema_for(expected, scripts)
+            from .invitations import (DEVICE_ATTEMPTS_SCHEMA, DEVICE_INVITATION_SCHEMA,
+                                      device_attempt_table, device_invitation_table)
+
+            if device_invitation_table(db):
+                expected.execute(DEVICE_INVITATION_SCHEMA)
+            if device_attempt_table(db):
+                require(device_invitation_table(db))
+                expected.execute(DEVICE_ATTEMPTS_SCHEMA)
+            if passkey_labels_table(db):
+                expected.execute(_PASSKEY_LABELS)
+            if last_sign_in_table(db):
+                expected.execute(_LAST_SIGN_IN)
+            if group_quarantine_table(db):
+                expected.execute(_GROUP_QUARANTINE)
+            if group_target_ready_table(db):
+                expected.execute(_GROUP_TARGET_READY)
+            if group_recovery_ticket_table(db):
+                expected.execute(_GROUP_RECOVERY_TICKET)
+            if group_registration_table(db):
+                expected.execute(_GROUP_REGISTRATION)
+            if group_pending_remap_table(db):
+                expected.execute(_GROUP_PENDING_REMAP)
+            require(_schema(db) == _schema(expected)
+                    and db.execute("SELECT version,checksum FROM schema_migrations ORDER BY version"
+                                   ).fetchall() == _journal(scripts, SCHEMA_VERSION)
+                    and db.execute("SELECT installation_id FROM haos_installation").fetchall()
+                    == [(self.peers.deployment.installation,)]
+                    and db.execute("SELECT installation_id,epoch_id,ib_enabled FROM instance").fetchall()
+                    == [(*identity, 0)])
+            yield db

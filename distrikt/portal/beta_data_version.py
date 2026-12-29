@@ -1,4 +1,6 @@
 """HAOS beta transport for the independent G41 marker, not a pairing grant."""
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from http.client import HTTPSConnection, HTTPException
 import json
@@ -23,6 +25,19 @@ _CHANNELS = {
 
 
 LOCAL_TEST_WITNESS = "ltm-beta-version.test"
+_card_check = ContextVar("desktop_card_version_check", default=None)
+
+
+@contextmanager
+def observe_desktop_card_version_check():
+    """Capture only the fixed result code for this synchronous startup check."""
+    codes = []
+    token = _card_check.set(codes)
+    try:
+        yield codes
+    finally:
+        _card_check.reset(token)
+
 
 
 def marker_tls(directory, host):
@@ -144,6 +159,9 @@ class BetaDataVersion:
             # Operator log only. Never include a URL, response body, token, or pointer.
             if self.channel == "cards" and op == "verify":
                 print(f"LTM-CARD-VERSION {self.role} {reason}", flush=True)
+                codes = _card_check.get()
+                if self.role == "desktop" and codes is not None and not codes:
+                    codes.append(reason)
             return False
 
         body = json.dumps(request, separators=(",", ":"), ensure_ascii=True).encode("ascii")
