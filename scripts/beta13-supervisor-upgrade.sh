@@ -14,7 +14,7 @@ store=/mnt/supervisor/apps/local/ltm-test
 image=ghcr.io/home-assistant/devcontainer@sha256:5f035ed098b61fc4ea2a9f8da476b09f701c4a12aec3b99cc93d37d80398ed04
 cleanup() { docker rm -fv "$name" >/dev/null 2>&1 || true; }
 trap cleanup EXIT
-git fetch --no-tags --depth=1 origin "$p"
+git fetch --no-tags --depth=1 origin "$d" "$p"
 git worktree add --detach "$temp/source" "$d"
 test "$(sha256sum scripts/beta13-qa-candidate.patch | cut -d' ' -f1)" = 4e096b1cf4c428f8e646ed3500493eb1e43f0342448ca682c883478cd4f7f0cb
 git -C "$temp/source" -c user.name='LTM QA' -c user.email='qa@example.invalid' am "$PWD/scripts/beta13-qa-candidate.patch"
