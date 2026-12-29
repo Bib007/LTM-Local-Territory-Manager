@@ -19,6 +19,7 @@ jobs:
           set -euo pipefail
           [[ $RUNNER_ENVIRONMENT == github-hosted && $GITHUB_REF == refs/heads/test/beta13-existing-records ]]
           base=37fd4e06676931ab8356ae17b51e62a0a13f959b
+          git fetch --no-tags --depth=1 origin "$base"
           old="$RUNNER_TEMP/desktop12"
           new="$RUNNER_TEMP/desktop13"
           git worktree add --detach "$old" "$base"
