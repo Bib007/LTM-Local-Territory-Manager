@@ -4,10 +4,10 @@ set -euo pipefail
 umask 077
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted &&
    ${GITHUB_REF:-} == refs/heads/test/beta13-supervisor-upgrade ]] || exit 64
-d=fad68f9059f669f53e8baa2c42d34613cabb86a7
-p=f43e3dd4ca0717b4065151336e20b204a93be87d
-old=2.0.0-beta.13
-new=2.0.0-beta.14
+d=3c5a8864bddc4816e1a872d6bfa37b63a93a3657
+p=b1030b3067fb2591638a0fa9949e87100aaef117
+old=2.0.0-beta.14
+new=2.0.0-beta.15
 temp=$(mktemp -d "$RUNNER_TEMP/ltm-upgrade.XXXXXX")
 name="ltm13-${GITHUB_RUN_ID}"
 store=/mnt/supervisor/apps/local/ltm-test
@@ -31,11 +31,11 @@ finish() {
 trap finish EXIT
 git fetch --no-tags --depth=1 origin "$d" "$p"
 git worktree add --detach "$temp/source" "$d"
-test "$(sha256sum scripts/beta14-release-source.patch | cut -d' ' -f1)" = 077cce41073f65a5fd5db845bdf963682207e08b990c1164b402bbe1ac847573
+test "$(sha256sum scripts/beta14-release-source.patch | cut -d' ' -f1)" = 99dea0f62a054a5460486ceb1a9c99688af32abacf4bebf148d14d1079fb567b
 git -C "$temp/source" apply "$PWD/scripts/beta14-release-source.patch"
 (
   cd "$temp/source"
-  PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.:distrikt:distrikt/app:tests python3 -m unittest test_beta14_protected_profile
+  node --test tests/test_portal_publish_button.cjs
 )
 
 for stage in old new; do mkdir "$temp/$stage"; done
@@ -49,7 +49,7 @@ temp=Path(sys.argv[1])
 src=temp/'source'
 old,new=temp/'old',temp/'new'
 changes=subprocess.check_output(['git','-C',str(src),'diff','--name-only',
-    'fad68f9059f669f53e8baa2c42d34613cabb86a7']).decode().splitlines()
+    '3c5a8864bddc4816e1a872d6bfa37b63a93a3657']).decode().splitlines()
 for filename in changes:
     if not filename.startswith('distrikt/'):
         continue
@@ -68,9 +68,9 @@ for name in ('distrikt/Dockerfile','distrikt/config.yaml','distrikt/app/server.p
              'ltm_portal_fixture_preview/config.json'):
     p=new/name
     s=p.read_text()
-    assert '2.0.0-beta.13' in s
-    p.write_text(s.replace('2.0.0-beta.13','2.0.0-beta.14'))
-candidate='00ed12ad0ca11febaa4dbb14a013695bbf4ad6d7'
+    assert '2.0.0-beta.14' in s
+    p.write_text(s.replace('2.0.0-beta.14','2.0.0-beta.15'))
+candidate='7ec35ce9450ed748133bffc5da91b3bd2e16deef'
 (new/'distrikt/source-commit.txt').write_text(candidate+'\n')
 for name in ('distrikt/Dockerfile','ltm_portal_fixture_preview/Dockerfile'):
     import re
@@ -149,7 +149,7 @@ for slug in distrikt ltm_portal_fixture_preview; do docker cp "$temp/old/$slug" 
 reload
 docker exec "$name" ha store apps --raw-json | jq -c '{result,data_keys:(.data|keys),apps:[(.data.apps // .data.addons // [])[]|select(.slug|startswith("local_"))|{slug,version,version_latest}]}'
 for id in "$d_id" "$p_id"; do
-  phase="install-beta13-$id"; echo "== $phase =="
+  phase="install-beta14-$id"; echo "== $phase =="
   wait_for 75 offers "$id" "$old"
   ha apps install "$id"
 done
@@ -162,7 +162,7 @@ docker exec "$name" docker exec hassio_cli sh -ec '
       http://supervisor/addons/local_distrikt_beta/options
 ' | jq -e '.result=="ok"' >/dev/null
 for id in "$d_id" "$p_id"; do
-  phase="start-beta13-$id"; echo "== $phase =="
+  phase="start-beta14-$id"; echo "== $phase =="
   ha apps start "$id"
   wait_for 90 started "$id" "$old"
 done
@@ -236,7 +236,7 @@ docker exec "$name" docker exec hassio_cli sh -ec '
     wget -qO- --header "Authorization: Bearer $SUPERVISOR_TOKEN" --header "Content-Type: application/json" \
       --post-data "$1" http://supervisor/addons/local_distrikt_beta/options
 ' sh "$opts" | jq -e '.result=="ok"' >/dev/null
-phase=verify-protected-beta13; echo "== $phase =="
+phase=verify-protected-beta14; echo "== $phase =="
 ha apps start "$d_id"
 wait_for 90 started "$d_id" "$old"
 wait_for 45 health "$d_id" http://127.0.0.1:8788/api/ping
@@ -271,7 +271,7 @@ original_profile=$(protected_fingerprint "$old")
 [[ "$original_profile" =~ ^[0-9a-f]{64}$ ]]
 inside_app "$p_id" python -c 'from pathlib import Path; Path("/data/ltm2-private-home/.beta13-upgrade-ci").write_text("fictional-beta12-persistence")'
 for id in "$d_id" "$p_id"; do ha apps stop "$id"; done
-phase=stage-beta14-source; echo "== $phase =="
+phase=stage-beta15-source; echo "== $phase =="
 # docker cp does not reliably stage files into a running container's tmpfs.
 # Use the disposable Supervisor volume, outside the local Store scan roots.
 incoming="/mnt/supervisor/ltm13-staging-$GITHUB_RUN_ID"
@@ -290,7 +290,7 @@ done
 phase=upgrade-store; echo "== $phase =="
 reload
 for id in "$d_id" "$p_id"; do
-  phase="upgrade-beta14-$id"; echo "== $phase =="
+  phase="upgrade-beta15-$id"; echo "== $phase =="
   wait_for 75 offers "$id" "$new"
   ha apps update "$id"
   ha apps start "$id"
@@ -306,4 +306,4 @@ ha apps restart "$d_id"
 wait_for 90 started "$d_id" "$new"
 wait_for 45 health "$d_id" http://127.0.0.1:8788/api/ping
 [[ $(protected_fingerprint "$new") == "$original_profile" ]]
-echo "Both apps upgraded in place. Beta 14 Desktop reopened the exact protected Beta 12 approval, old login and active loan after restart."
+echo "Both apps upgraded in place. Beta 15 Desktop reopened the exact protected Beta 12 approval, old login and active loan after restart."
