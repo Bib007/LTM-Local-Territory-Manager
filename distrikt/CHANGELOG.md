@@ -1,5 +1,18 @@
 # Ændringslog for LTM 2.0 HAOS Beta / LTM 2.0 HAOS Beta changelog
 
+## 2.0.0-beta.11
+
+### Dansk
+- **Desktop → Portal → Kopiér kortdiagnostik** samler de seneste tekniske hændelser fra Desktop, med tidspunkt, trin og revisionsnumre, uden persondata, kortindhold eller nøgler.
+- Desktop og Portal logger særskilt reservation, lokal gemning og afsluttende svar. Desktop viser kun **Gemt lokalt, ikke bekræftet**, når den aktuelle journal stemmer med den observerede lokale gemning. Ellers er resultatet ukendt.
+- Denne fejlfindingsbeta nulstiller ikke parringen, gentager ikke kortudlevering og afstemmer ikke en uafsluttet kortændring. Hvis fejlen opstår, kopiér rapporten under Portal i Desktop. Behold din adgangsnøgle og eksisterende lån.
+
+### English
+- **Desktop → Portal → Copy territory diagnostics** copies recent Desktop diagnostics with timestamps, stages and revision numbers, without personal data, territory contents or credentials.
+- Desktop and Portal log reservation, local commit and witness confirmation separately. Desktop reports **Saved locally, not confirmed** only when the current journal matches the observed local commit. Without that evidence the result is unknown.
+- This diagnostic beta does not reset pairing, retry territory issuance or reconcile pending changes. If affected, copy the report from Desktop's Portal settings. Keep your existing passkey and loans.
+
+
 ## 2.0.0-beta.10
 
 ### Dansk
