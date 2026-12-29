@@ -83,12 +83,6 @@ for name in ('distrikt/Dockerfile','distrikt/config.yaml','distrikt/app/server.p
 for name in ('distrikt/Dockerfile','ltm_portal_fixture_preview/Dockerfile'):
     p=new/name
     p.write_text(p.read_text()+'\nENV LTM_CONGREGATION_CARD_REHEARSAL=1\n')
-# Test-only trace for the published predecessor, not shipped in either package.
-diagnostic=old/'distrikt/normal_private_beta.py'
-text=diagnostic.read_text()
-marker='    except (ValueError, TypeError, KeyError, OSError, RuntimeError):\n'
-assert text.count(marker)==1
-diagnostic.write_text(text.replace(marker,marker+'        import traceback; traceback.print_exc()\n'))
 candidate='cca068092e423dfb159569427cb2dff742f860e1'
 (new/'distrikt/source-commit.txt').write_text(candidate+'\n')
 for name in ('distrikt/Dockerfile','ltm_portal_fixture_preview/Dockerfile'):
@@ -197,10 +191,12 @@ from pathlib import Path
 from contextlib import closing
 from zipfile import ZipFile
 import os,json
-from paired_runtime import TRACK,BETA10,RECEIPT,inventory
+from paired_runtime import TRACK,BETA10,RECEIPT,inventory,paired_existing_profile
 from access import Access
 from store import Store
-volume=Path("/data")
+owned=Path("/data")
+volume=owned/".beta12-admission-fixture"
+volume.mkdir(mode=0o700)
 root,deploy=volume/TRACK,volume/"ltm-deployment"
 root.mkdir(mode=0o700)
 deploy.mkdir(mode=0o700,exist_ok=True)
@@ -219,8 +215,31 @@ receipt=volume/RECEIPT
 receipt.write_text(json.dumps({"private_fictional":True,"source":BETA10,"candidate":"8fe2157002799452d608603c3bc0ea5ce72d30cb",
   "profile":inventory(root),"backup_sha256":sha256(backup.read_bytes()).hexdigest(),
   "rollback":"beta10-identical-record-digest"}))
-for f in [root,deploy,backup,receipt,*root.iterdir()]:
+for f in [volume,root,deploy,backup,receipt,*root.iterdir()]:
   os.chown(f,10002,10002)
+
+# Let the original Beta 12 code complete the original admission inside an
+# app-owned test directory. Then move the already-admitted fixture into the
+# disposable add-on volume; do not make /data writable by the runtime user.
+pid=os.fork()
+if pid==0:
+  os.setgroups([])
+  os.setgid(10002)
+  os.setuid(10002)
+  assert paired_existing_profile(volume,"8fe2157002799452d608603c3bc0ea5ce72d30cb")==root
+  os._exit(0)
+assert os.waitstatus_to_exitcode(os.waitpid(pid,0)[1])==0
+assert not receipt.exists()
+dest=owned/"ltm-deployment"
+dest.mkdir(mode=0o700,exist_ok=True)
+os.chown(dest,10002,10002)
+proof=deploy/"paired-existing-profile.json"
+for old,new in ((root,owned/TRACK),(backup,owned/backup.name),(proof,dest/proof.name)):
+  assert not os.path.lexists(new)
+  old.rename(new)
+deploy.rmdir()
+volume.rmdir()
+
 '
 ha apps stop "$d_id"
 opts=$(jq -cn '{options:{password:"Fictional-CI-only-2456", congregation_peer_transport:true,
