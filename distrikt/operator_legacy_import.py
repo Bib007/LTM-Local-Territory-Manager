@@ -157,6 +157,7 @@ def _matches_operator_proof(stored, record):
         "2.0.0-beta.11":"d8c3e4aff440d90cf6919e0042d466d03ab51185",
         "2.0.0-beta.12":"8fe2157002799452d608603c3bc0ea5ce72d30cb",
         "2.0.0-beta.13":"cca068092e423dfb159569427cb2dff742f860e1",
+        "2.0.0-beta.14":"00ed12ad0ca11febaa4dbb14a013695bbf4ad6d7",
     }
     allowed = {
         "2.0.0-beta.3":("2.0.0-beta.2",),
@@ -171,7 +172,8 @@ def _matches_operator_proof(stored, record):
         "2.0.0-beta.11":tuple(v for v in prior if v != "2.0.0-beta.11"),
         "2.0.0-beta.12":tuple(v for v in prior if v != "2.0.0-beta.12"),
         "2.0.0-beta.13":tuple(v for v in prior if v != "2.0.0-beta.13"),
-        "2.0.0-beta.14":tuple(prior),
+        "2.0.0-beta.14":tuple(v for v in prior if v != "2.0.0-beta.14"),
+        "2.0.0-beta.15":tuple(prior),
     }.get(record["target"], ())
     return any(stored == dict(record,target=target,revision=prior[target]) for target in allowed)
 

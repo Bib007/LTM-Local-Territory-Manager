@@ -174,6 +174,7 @@ class ProfileRuntime:
                     {"settings.manage","users.manage","roles.manage","cards.view","loans.view","loans.issue"}
                     <= permissions)
                 catalog_publication = getattr(self.server.store,"_haos_catalog_publication_state",None)
+                common_publication = getattr(self.server.store,"_haos_common_card_publication",None)
                 progress = getattr(self.server.store,"_haos_portal_progress_state",None)
                 for card in result.get("cards",[]):
                     if card["id"] in held:
@@ -181,6 +182,11 @@ class ProfileRuntime:
                     if not portal_operator:
                         continue
                     audience = publication[1] if publication and card["id"] == publication[0] else None
+                    if audience is None and callable(common_publication) and card["id"] in held:
+                        try:
+                            audience = common_publication(card["id"])
+                        except (OSError,ValueError,TypeError,RuntimeError):
+                            pass
                     if audience is None and callable(catalog_publication) and card["id"] in held:
                         try:
                             audience = catalog_publication(card["id"])
@@ -237,6 +243,9 @@ class ProfileRuntime:
                     and {'settings.manage','users.manage','roles.manage','cards.view','loans.view','loans.issue'}
                     <= set(user['permissions'])):
                 setup['planned_portal_cards'] = plan()
+                common = getattr(self.server,'haos_common_publication_available',None)
+                if not user['desk_only'] and callable(common) and common():
+                    setup['can_publish_common_card'] = True
             if (setup and setup['state']=='setup' and pairing=='paired' and not user['desk_only']
                     and {'settings.manage','users.manage','roles.manage'} <= user['permissions']
                     and callable(self.server.haos_publisher_confirm_queued)):

@@ -1,5 +1,15 @@
 # Ændringslog for LTM 2.0 HAOS Beta / LTM 2.0 HAOS Beta changelog
 
+## 2.0.0-beta.15
+
+### Dansk
+- **Gør ledigt i Portal** lægger et kort på den fælles liste uden valg af forkynder. Bekræft, at papirkortet er taget ud af omløb; Desktop viser først kortet som ledigt, når Portal har kvitteret.
+- Opdatér både Desktop og Portal til Beta 15. Til betatest med fiktive data.
+
+### English
+- **Make available in Portal** adds a card to the shared list without choosing a publisher. Confirm that the paper card is out of circulation; Desktop only shows the card as available after Portal acknowledges it.
+- Update both Desktop and Portal to Beta 15. For beta testing with fictional data.
+
 ## 2.0.0-beta.14
 
 ### Dansk

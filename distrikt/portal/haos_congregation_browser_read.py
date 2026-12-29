@@ -135,6 +135,7 @@ class _CongregationClaimInbox(_CongregationIntake):
     def __init__(self, *, marker, **kwargs):
         self._marker = marker
         self._member = ContextVar("ltm_common_browser_member",default=None)
+        self._claim_evidence = ContextVar("ltm_common_claim_evidence",default=None)
         super().__init__(marker=marker,trusted_recipient=lambda *_:None,**kwargs)
 
     def receive(self,*args,**kwargs):
@@ -153,6 +154,7 @@ class _CongregationClaimInbox(_CongregationIntake):
                 and (session.account_id,session.publisher_id,session.installation_id,session.epoch_id)
                     == (scope.account_id,scope.publisher_id,scope.installation_id,scope.epoch_id))
         token = self._member.set((source,session,recheck,connection,operation))
+        evidence_token = self._claim_evidence.set(evidence if operation=="claim" else None)
         try:
             recheck()
             with self._guarded_transaction(connection=connection,source=source,write=operation=="claim") as (db,checks):
@@ -173,7 +175,33 @@ class _CongregationClaimInbox(_CongregationIntake):
             recheck()
             return action.published()
         finally:
+            self._claim_evidence.reset(evidence_token)
             self._member.reset(token)
+
+    def _before_guarded_domain_write(self, db, source):
+        """Reject a stale second borrower before opening a witnessed write."""
+        from .paired_beta_local_action import PairedBetaLocalAction
+
+        scoped,session,recheck,_,operation = self._member.get()
+        evidence = self._claim_evidence.get()
+        require(source is scoped and operation=="claim" and type(evidence) is PairedBetaLocalAction)
+        fields = Reservations._claim_body(evidence.body)
+        active = source.audience
+        require(tuple(fields[k] for k in ("card_id","generation","card_revision","projection_revision")) ==
+                (active.card_id,active.generation,active.card_revision,active.projection_revision))
+        recheck()
+        row = db.execute("""SELECT state FROM c64_reservations
+            WHERE card_id=? AND generation=? AND handover_id=? AND card_revision=? AND projection_revision=?""",
+            (active.card_id,active.generation,active.handover_id,active.card_revision,active.projection_revision)).fetchone()
+        if row == ("digital_ready",):
+            return
+        # The winning account can still repeat its exact original request.
+        # The ordinary locked C64 claim will check all receipt and loan details.
+        require(row==("digital_issued",) and db.execute("""SELECT 1 FROM c64_receipts
+            WHERE account_id=? AND epoch_id=? AND request_id=? AND operation_id=?
+              AND idempotency_key=? AND payload_sha256=?""",
+            (session.account_id,session.epoch_id,evidence.request_id,evidence.operation_id,
+             fields["idempotency_key"],evidence.payload_sha256)).fetchone()==(1,))
 
     def _check_member(self,db,source,session):
         require(_member_revision(db,source.scope) == session.auth_revision)
