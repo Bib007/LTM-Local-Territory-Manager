@@ -44,6 +44,9 @@ jobs:
           receipt="$GITHUB_WORKSPACE/scripts/beta13-ack-active-loan.patch"
           test "$(sha256sum "$receipt" | cut -d' ' -f1)" = 46ffc788a9d756ef40608073b8118b561e4fe1efa310dd9b1b0bfea09ab92a3c
           git apply "$receipt"
+          route="$GITHUB_WORKSPACE/scripts/beta13-normal-issue-route.patch"
+          test "$(sha256sum "$route" | cut -d' ' -f1)" = f0a3ae49d0a5cce9e1f3c9da062f28f1dacd38f73d4b684325bafdbada254830
+          git apply "$route"
           mkdir "$RUNNER_TEMP/fixtures"
           git archive "$fixture" tests/integration distrikt/tests scripts/g41-fictional-marker packaging/haos-beta1/desktop.json packaging/haos-beta1/portal.json |tar -xf - -C "$RUNNER_TEMP/fixtures"
           ln -s "$RUNNER_TEMP/ltm/distrikt/shared" "$RUNNER_TEMP/fixtures/shared"

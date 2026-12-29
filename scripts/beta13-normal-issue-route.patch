@@ -1,0 +1,341 @@
+diff --git a/distrikt/app/haos_congregation_card_sender.py b/distrikt/app/haos_congregation_card_sender.py
+index 05a3bd8..71f1573 100644
+--- a/distrikt/app/haos_congregation_card_sender.py
++++ b/distrikt/app/haos_congregation_card_sender.py
+@@ -161,8 +161,41 @@ def rehearse_first_congregation_offer(store,accounts,journal,token,*,publisher_i
+ 
+ 
+ 
++def check_congregation_append_pair(link, *, peers, credential_id, witness_key, deadline,
++                                    expected, predecessor, recheck):
++    """Read both current journals before asking the operator to remove any paper card."""
++    import os
++    from .haos_card_workspace import _open_haos_desktop_card_store
++    from .desktop_outbox import _targeted_journal_offer
++    from portal.haos_congregation_card_transport import CONGREGATION_APPEND_CAPABILITY
++    from portal.haos_peer_transport import _read
++    from portal.haos_targeted_reservation import decode_targeted_offer
++
++    require(os.environ.get("LTM_CONGREGATION_CARD_REHEARSAL")=="1"
++            and callable(recheck) and monotonic()<deadline)
++    before = peers.authorize_transport(link,credential_id)
++    link.settimeout(min(deadline-monotonic(),3))
++    link.sendall(CONGREGATION_APPEND_CAPABILITY)
++    with _open_haos_desktop_card_store(link,peers=peers,credential_id=credential_id,deadline=deadline) as cards:
++        require(_read(link,1,deadline)==b"1" and peers.authorize_transport(link,credential_id)==before)
++        outbox = cards._desktop_outbox
++        with outbox.lock:
++            current = outbox.verify()
++            require(current["stream_sequence"]==delivery_high(outbox.db)==4)
++            target,_ = decode_targeted_offer(_targeted_journal_offer(outbox.db,current,2))
++            old = outbox.db.execute("SELECT local_id FROM d20_cards WHERE card_id=? AND ownership='reserved'",
++                                     (target.card_id,)).fetchone()
++            require(old is not None and (predecessor is None or old[0]==predecessor) and old[0]!=expected.card_id
++                    and (target.account_id,target.publisher_id,target.group_id)==
++                        (expected.account_id,expected.publisher_id,expected.group_id))
++            require(outbox.verify()==current)
++        recheck()
++        require(monotonic()<deadline and peers.authorize_transport(link,credential_id)==before)
++    return True
++
++
+ def rehearse_append_congregation_offer(store,accounts,journal,token,*,publisher_id,expected,
+-                                      paper_removed,gate,portal_pointer,deadline):
++                                      paper_removed,gate,portal_pointer,deadline,predecessor=None):
+     """Private fixture only. Append one new card to the prior addressed loan."""
+     import os
+     from .haos_reviewed_card_sender import _run_pending_exchange
+@@ -173,28 +206,11 @@ def rehearse_append_congregation_offer(store,accounts,journal,token,*,publisher_
+     args = dict(publisher_id=publisher_id,gate=gate,portal_pointer=portal_pointer)
+ 
+     def verify_legacy(link,**wire):
+-        from .haos_card_workspace import _open_haos_desktop_card_store
+-        from .desktop_outbox import _common_append_predecessor
+-        from portal.haos_congregation_card_transport import CONGREGATION_APPEND_CAPABILITY
+-        from portal.haos_peer_transport import _read
+-
+-        link.sendall(CONGREGATION_APPEND_CAPABILITY)
+-        with _open_haos_desktop_card_store(link,peers=wire["peers"],credential_id=wire["credential_id"],
+-                                          deadline=wire["deadline"]) as cards:
+-            _read_ready = _read(link,1,wire["deadline"])
+-            require(_read_ready == b"1")
+-            outbox = cards._desktop_outbox
+-            with journal.checked_live_card_target(store,accounts,token,deadline=wire["deadline"],**args) as (access,verify):
+-                with outbox.lock:
+-                    current = outbox.verify()
+-                    require(current["stream_sequence"] == delivery_high(outbox.db) == 4)
+-                    before,local,_ = _common_append_predecessor(outbox.db,current)
+-                    require((access.account_id,access.publisher_id,access.group_id) ==
+-                            (before.account_id,before.publisher_id,before.group_id)
+-                            == (expected.account_id,expected.publisher_id,expected.group_id)
+-                            and expected.card_id != local and store.revision == expected.workspace_revision)
+-                    verify()
+-        return True
++        with journal.checked_live_card_target(store,accounts,token,deadline=wire["deadline"],**args) as (access,verify):
++            require((access.account_id,access.publisher_id,access.group_id)==recipient
++                    and store.revision==expected.workspace_revision)
++            return check_congregation_append_pair(link,**wire,expected=expected,
++                predecessor=predecessor,recheck=verify)
+ 
+     def append(link,**wire):
+         return send_committed_congregation(link,**wire,_prepare=lambda checked:freeze_fictional_desktop_card(
+@@ -212,7 +228,7 @@ def rehearse_append_congregation_offer(store,accounts,journal,token,*,publisher_
+ 
+     recipient = (expected.account_id,expected.publisher_id,expected.group_id)
+     opts = dict(active_claim=True,expected=recipient,recheck=current_recipient)
+-    current_recipient()
++    require(_run_pending_exchange(verify_legacy,deadline=deadline) is True)
+     imported = _run_pending_exchange(partial(pull_reviewed_card_return,**opts),deadline=deadline)
+     require(imported["contiguous_sequence"]==1)
+     require(_run_pending_exchange(partial(send_reviewed_return_ack,**opts),deadline=deadline) is True)
+diff --git a/distrikt/app/haos_normal_desktop_issue.py b/distrikt/app/haos_normal_desktop_issue.py
+index e74a968..531b0e6 100644
+--- a/distrikt/app/haos_normal_desktop_issue.py
++++ b/distrikt/app/haos_normal_desktop_issue.py
+@@ -676,10 +676,36 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
+         except (OSError,ValueError,TypeError,RuntimeError):
+             return None
+ 
+-    def available():
++    def first_available():
+         import os
+         return not os.path.lexists(deployment_root/"paper-handoff.json")
+ 
++    def append_predecessor():
++        if not common_rehearsal or first_available():
++            return None
++        # The sidecar only chooses which read-only preflight to run.
++        # It never authorizes or reserves a card by itself.
++        from portal.storage import _private, _safe_ancestors
++
++        try:
++            selected = _portal_publication_state(deployment_root)
++            if selected is None or selected[1]!="personal":
++                return None
++            folder = deployment_root/_PAPER_HOLDS_V1
++            if folder.exists() or folder.is_symlink():
++                _safe_ancestors(folder)
++                _private(folder,directory=True)
++                if any(p.name!=_card_hold_name(selected[0]) for p in folder.iterdir()):
++                    return None
++            return selected[0]
++        except (OSError,ValueError,TypeError,RuntimeError):
++            return None
++
++    def available():
++        return first_available() or append_predecessor() is not None
++
++    append_mode = object()
++
+     setup_pending = {}
+ 
+     shared_reviews = {}
+@@ -891,10 +917,12 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
+         catalog = "catalog_followup" in request
+         prepared_catalog = catalog_ready() if catalog else None
+         require((catalog and request["catalog_followup"] is True and prepared_catalog is not None)
+-                or expand or (not catalog and available()))
++                or expand or (not catalog and (first_available() or
++                    ("second_publisher_id" not in request and append_predecessor() is not None))))
+         shared = "second_publisher_id" in request
+         second = request.get("second_publisher_id")
+         common = common_rehearsal and not (shared or catalog or expand)
++        predecessor = append_predecessor() if common else None
+         if shared and (type(second) is not str or second == request["publisher_id"]):
+             raise ValueError("Vælg to forskellige brugere fra samme gruppe.")
+         target = inspect_card_offer(store,accounts,journal,token,card_id=request["card_id"],
+@@ -929,7 +957,8 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
+             # Do not ask the operator to remove the paper card before the
+             # paired Portal has proved readiness. Sending checks it again.
+             if common:
+-                from distrikt.app.haos_congregation_card_sender import check_congregation_first_offer_pair
++                from distrikt.app.haos_congregation_card_sender import (
++                    check_congregation_append_pair,check_congregation_first_offer_pair)
+ 
+             unavailable = ("Portal er ikke klar til det fælles kort. Behold papirkortet i omløb."
+                            if common else "Portal er ikke klar til gruppekort. Behold papirkortet i omløb.")
+@@ -947,18 +976,21 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
+                                 deadline=wire["deadline"]) as (access,verify):
+                             require((access.account_id,access.publisher_id,access.group_id,store.revision) ==
+                                     (target.account_id,target.publisher_id,target.group_id,target.workspace_revision))
++                            if predecessor is not None:
++                                return check_congregation_append_pair(link,**wire,expected=target,
++                                                                      predecessor=predecessor,recheck=verify)
+                             return check_congregation_first_offer_pair(link,**wire,
+                                 reviewed_actor=(access.account_id,access.publisher_id,access.group_id,verify))
+ 
+-                    require(_run_pending_exchange(check_common,deadline=monotonic()+7)
+-                            in ("empty","account_acknowledged"))
++                    observed = _run_pending_exchange(check_common,deadline=monotonic()+7)
++                    require(observed is True if predecessor is not None else observed in ("empty","account_acknowledged"))
+                 else:
+                     require(_run_pending_exchange(check_empty_shared_group_pair,deadline=monotonic()+7) is True)
+             except (OSError,ValueError,TypeError,RuntimeError) as error:
+                 raise ValueError(unavailable) from error
+             finally:
+                 active.release()
+-        preview = None
++        preview = (append_mode,predecessor) if predecessor is not None else None
+         if expand:
+             require(active.acquire(blocking=False))
+             try:
+@@ -999,7 +1031,7 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
+                 require(delivered=={"status":"desktop-adopted","acknowledged":11})
+                 record_catalog_publication(deployment_root,target.card_id)
+                 return {"status":"received"}
+-            if type(preview) is tuple:
++            if type(preview) is tuple and preview[0] is not append_mode:
+                 worker,reviewed = preview
+                 phase = "owned-reviewed-issue"
+                 require(type(worker) is DesktopReviewedCatalogIssueWorker
+@@ -1010,7 +1042,8 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
+                 require(delivered=={"status":"desktop-adopted","acknowledged":11})
+                 record_catalog_publication(deployment_root,target.card_id)
+                 return {"status":"received"}
+-            if preview is not None:
++            appending = type(preview) is tuple and preview[0] is append_mode
++            if preview is not None and not appending:
+                 from haos_normal_catalog_issue import issue_provisioned_v3_catalog
+ 
+                 phase = "catalog-expansion"
+@@ -1026,7 +1059,7 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
+                 arm.issue(ready,token=token,publisher_id=publisher_id,expected=target)
+                 record_catalog_publication(deployment_root,target.card_id)
+                 return {"status":"received"}
+-            require(available())
++            require((appending and append_predecessor()==preview[1]) or (not appending and first_available()))
+             phase = "version-settings"
+             gate = HAOSVersionGate.load(deployment_root,role="desktop")
+             phase = "account-pointer"
+@@ -1039,6 +1072,16 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
+             phase = "card-delivery"
+             args = dict(publisher_id=publisher_id,expected=target,paper_removed=True,gate=gate,portal_pointer=pointer)
+             common = common_rehearsal and second is None
++            if appending:
++                from distrikt.app.haos_congregation_card_sender import rehearse_append_congregation_offer
++
++                require(common and second is None)
++                result = rehearse_append_congregation_offer(store,accounts,journal,token,
++                    deadline=monotonic()+29,predecessor=preview[1],**args)
++                require(result["contiguous_sequence"]==7)
++                # The original publication sidecar remains the original personal card.
++                require(_paper_fence(deployment_root,target.card_id))
++                return {"status":"received","members_pending":True}
+             if common:
+                 from distrikt.app.haos_congregation_card_sender import rehearse_first_congregation_offer
+ 
+diff --git a/distrikt/portal/haos_card_startup.py b/distrikt/portal/haos_card_startup.py
+index d8ea775..face3b1 100644
+--- a/distrikt/portal/haos_card_startup.py
++++ b/distrikt/portal/haos_card_startup.py
+@@ -716,6 +716,10 @@ class _CardCheck(socketserver.BaseRequestHandler):
+                 require(db.execute("PRAGMA user_version").fetchone()[0] >= 27
+                         and observed["state"]["watermark"] in allowed)
+                 if request == CONGREGATION_APPEND_CAPABILITY:
++                    from .assignment_inbox import portal_outbox_high
++
++                    slot = observed["state"]
++                    require(portal_outbox_high(db,binding,slot["portal_stream"])==1)
+                     require(db.execute("""SELECT count(*) FROM c64_loans l JOIN c64_reservation_recipients r
+                          USING(card_id,generation) WHERE l.active=1 AND l.account_id=r.account_id
+                            AND l.publisher_id=r.publisher_id""").fetchone() == (1,))
+diff --git a/tests/COMMON-CARDS-REHEARSAL.md b/tests/COMMON-CARDS-REHEARSAL.md
+index cd20a33..2a3e4d8 100644
+--- a/tests/COMMON-CARDS-REHEARSAL.md
++++ b/tests/COMMON-CARDS-REHEARSAL.md
+@@ -59,3 +59,11 @@ delivery preserves one ACK for the same commit. Only then can Portal
+ accept the next common offer. The paired test checks the new available card
+ and the original loan under Mine kort, with both paper holds preserved.
+ This is not a Supervisor/HAOS-installed check.
++
++In the explicitly opted-in paired test, the normal Desktop digital-issue
++preview/confirmation selects the append path when the personal paper hold
++is already present. Both peers must pass read-only preflight before preview;
++confirmation revalidates the operator and account, imports and acknowledges
++the old claim, and then reserves the selected planned card. No paper hold
++is removed by this workflow. The normal confirmation and the paired wire
++are covered by separate automated tests.
+diff --git a/tests/test_haos_common_desktop_issue.py b/tests/test_haos_common_desktop_issue.py
+index 807084f..be20fed 100644
+--- a/tests/test_haos_common_desktop_issue.py
++++ b/tests/test_haos_common_desktop_issue.py
+@@ -68,6 +68,79 @@ class CommonDesktopIssueTests(unittest.TestCase):
+                     server.haos_card_offer_issue("token",confirm)
+                 publish.assert_called_once()
+ 
++    def test_normal_confirmation_routes_around_an_existing_personal_hold(self):
++        from datetime import datetime, timedelta, timezone
++        from contextlib import nullcontext
++        from uuid import uuid4
++        from haos_normal_desktop_issue import _hold_common_append_paper, _remember_confirmed_publication, _paper_fence
++
++        with TemporaryDirectory() as work:
++            folder = Path(work)
++            for name in ("beta-card-data-version.json","card-startup-receipt.key"):
++                (folder/name).touch()
++            old_id,old_hold,new_id,new_hold = [str(uuid4()) for _ in range(4)]
++            _persist_paper_fence(folder,old_id,old_hold)
++            _remember_confirmed_publication(folder,old_id,group=False)
++            old_files = [(folder/name,(folder/name).read_bytes())
++                         for name in ("paper-handoff.json","portal-card-publication.json")]
++            card = {"id":new_id,"number":"701","name":"Fictional"}
++            profiles = {("settings","config"):{"haos_portal_card_plan":[new_id]},
++                        ("cards",new_id):card,("publishers","actor"):{"name":"Fictional","group":"A"}}
++            store = SimpleNamespace(lock=RLock(),revision=3,require=lambda *key:profiles[key],
++                                    get=lambda *key:profiles.get(key),transaction=nullcontext,
++                                    put=lambda name,row:profiles.update({(name,row["id"]):row}))
++            server = SimpleNamespace(store=store,accounts=object(),portal_probe_lock=RLock())
++            target = SimpleNamespace(card_id=new_id,workspace_revision=3)
++            pointer = VersionPointer("portal",1,"a"*64)
++
++            def send(*args, **kwargs):
++                self.assertIs(kwargs["paper_removed"], True)
++                self.assertEqual(kwargs["expected"],target)
++                self.assertEqual(kwargs["predecessor"],old_id)
++                _hold_common_append_paper(store,folder,new_id,predecessor=old_id,handoff_id=new_hold,
++                                         expires=datetime.now(timezone.utc)+timedelta(seconds=5))
++                return {"contiguous_sequence":7}
++
++            with (patch("haos_normal_desktop_issue.bind_fictional_paper_fence",return_value=True),
++                  patch("haos_normal_desktop_issue._check_first_card_content"),
++                  patch("haos_normal_desktop_issue._snapshot",return_value=(card.copy(),card.copy())),
++                  patch("haos_publisher_approvals.DesktopPublisherApprovals"),
++                  patch("haos_normal_catalog_issue.bind_provisioned_catalog_issue_arm"),
++                  patch("haos_card_offer.inspect_card_offer",return_value=target),
++                  patch("portal.haos_version_gate.HAOSVersionGate.load"),
++                  patch("portal.haos_peer_transport.read_verified_portal_pointer",return_value=pointer),
++                  patch("distrikt.app.haos_reviewed_card_sender._run_pending_exchange",return_value=False) as probe,
++                  patch(SENDER+"rehearse_append_congregation_offer",side_effect=send) as publish,
++                  patch(SENDER+"rehearse_first_congregation_offer") as first,
++                  patch(SENDER+"rehearse_sync_congregation_members") as sync):
++                payload = {"card_id":new_id,"publisher_id":"actor"}
++                bind_fictional_card_issue(server,folder)
++                self.assertFalse(server.haos_card_offer_available())
++                with self.assertRaises(OutboxQuarantined):
++                    server.haos_card_offer_preview("token",payload)
++                bind_fictional_card_issue(server,folder,common_rehearsal=True)
++                self.assertTrue(server.haos_card_offer_available())
++                with self.assertRaises(ValueError):
++                    server.haos_card_offer_preview("token",payload)
++                self.assertFalse(_paper_fence(folder,new_id))
++                probe.return_value = True
++                preview = server.haos_card_offer_preview("token",payload)
++                self.assertEqual((preview["publisher"],preview["audience"]),("Fictional","congregation"))
++                with self.assertRaises(OutboxQuarantined):
++                    server.haos_card_offer_issue("other",{"confirmation":preview["confirmation"],"paper_removed":True})
++                self.assertFalse(_paper_fence(folder,new_id))
++                confirmed = {"confirmation":preview["confirmation"],"paper_removed":True}
++                self.assertEqual(server.haos_card_offer_issue("token",confirmed),
++                                 {"status":"received","members_pending":True})
++                with self.assertRaises(OutboxQuarantined):
++                    server.haos_card_offer_issue("token",confirmed)
++                self.assertTrue(_paper_fence(folder,new_id))
++                self.assertFalse(server.haos_card_offer_available())
++                self.assertEqual([path.read_bytes() for path,_ in old_files],[raw for _,raw in old_files])
++                publish.assert_called_once()
++                first.assert_not_called()
++                sync.assert_not_called()
++
+     def test_existing_first_approval_is_rechecked_before_enabling_common_offer(self):
+         from contextlib import nullcontext
+         from time import monotonic
