@@ -597,7 +597,8 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
    <div data-task-frequency="dates" ${frequency==='dates'?'':'hidden'}><label>${ui('Faste datoer (ÅÅÅÅ-MM-DD, én pr. linje)')}<textarea name="repeat_dates" rows="3">${esc((r.dates||[]).join('\n'))}</textarea></label></div>${this.taskSchedule(n)}`;
  },
 
- actionableTasks(){return (state?.notes||[]).filter(n=>!n.resolved&&n.entity!=='activity'&&(!n.recurrence||n.recurrence.next_due<=state.today));},
+ taskIsOpen(note){return !note.resolved&&note.entity!=='activity'&&(!note.recurrence?.next_due||note.recurrence.next_due<=state.today);},
+ actionableTasks(){return (state?.notes||[]).filter(note=>this.taskIsOpen(note));},
  myOpenTasks(){return state?.profile&&ProfilesUI.pageAllowed('Opgaver')?this.actionableTasks().filter(n=>n.assignee_self===true&&!n.ignored&&n.task!==false):[];},
  myTasksWelcome(count=this.myOpenTasks().length){
   if(!state?.profile||!ProfilesUI.pageAllowed('Opgaver')||!Number.isInteger(count)||count<=0)return '';
@@ -664,7 +665,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   const lastDay=state.backup_status?.last_day||state.backup_last_day||(Number.isFinite(last)?new Date(last).toISOString().slice(0,10):null);
   const age=lastDay?Math.floor((today-Date.parse(lastDay+'T00:00:00Z'))/86400000):null;
   if((state.backup_status?.snoozed_until||config.backup_snoozed_until)>state.today||(age!==null&&age<14))return '';
-  return `<section id="backupReminder" class="panel notice"><h3>${ui('Tid til en privat sikkerhedskopi')}</h3><p>${age===null?ui('Ingen backupoverførsel er registreret endnu.'):ui('Der er gået mindst 14 dage siden sidste registrerede backupoverførsel.')}</p><p class="hint">${ui('Browserdownload bekræfter ikke, at filen ligger på disken. Kontrollér filen. Ingen automatisk backup eller upload.')}</p>${typeof ProfilesUI==='undefined'||ProfilesUI.has('backup.export','cards.view','publishers.view','loans.view','ib.view','notes.view','history.view','geo.view','activity.view','settings.manage')?`<div class="actions"><button class="primary" data-action="backup">${ui('Hent sikkerhedskopi nu')}</button><button data-action="backup-snooze">${ui('Udsæt til i morgen')}</button></div>`:`<p class="hint">Bed en administrator med backupadgang om at hente og kontrollere sikkerhedskopien.</p>`}</section>`;
+  return `<section id="backupReminder" class="panel notice"><h3>${ui('Tid til en privat sikkerhedskopi')}</h3><p>${age===null?ui('Ingen backupoverførsel er registreret endnu.'):ui('Der er gået mindst 14 dage siden sidste registrerede backupoverførsel.')}</p><p class="hint">${ui('Browserdownload bekræfter ikke, at filen ligger på disken. Kontrollér filen. Ingen automatisk backup eller upload.')}</p>${typeof ProfilesUI==='undefined'||ProfilesUI.has('backup.export','cards.view','publishers.view','loans.view','ib.view','notes.view','history.view','geo.view','activity.view','settings.manage')?`<div class="actions"><button class="primary" data-action="backup">${ui('Hent sikkerhedskopi nu')}</button><button data-action="backup-snooze">${ui('Udsæt til i morgen')}</button><button data-work="backup-settings">${ui('Åbn indstillinger for sikkerhedskopi')}</button></div>`:`<p class="hint">Bed en administrator med backupadgang om at hente og kontrollere sikkerhedskopien.</p>`}</section>`;
  },
  backupHistory(){
   const labels={created:'ZIP oprettet · overførsel ikke bekræftet',download_started:'Browserdownload startet · kontrollér filen',file_saved:'Filskrivning bekræftet af filvælgeren'};
@@ -874,6 +875,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
       ${this.dashboardFact('Aktuelle distrikter',s.territories)}
     </div>
     ${this.dashboardStatsActions()}
+    ${typeof DeskScheduleUI!=='undefined'?DeskScheduleUI.upcomingPanel():''}
     ${this.backupReminder()}
    </div>`;
  },
@@ -961,7 +963,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
     ${!total?`<section class="dashboardStart panel"><div><h3>${ui('Begynd med dit første kort')}</h3><p class="hint">${ui('Et kortnummer er nok til at komme i gang. Adresser og grænser kan tilføjes senere.')}</p></div><button class="primary" data-action="new-card">${ui('Tilføj første kortnummer')}</button></section>`:''}
     <div class="dashboardLower"><section class="panel dashboardTrend">${this.dashboardChart(chart.start,chart.end,chart.mode)}</section>${this.followupsSummary()}</div>
     ${this.dashboardStatsActions()}
-    <div class="dashboardBelow">${typeof Onboarding!=='undefined'?Onboarding.panel():''}${this.backupReminder()}${this.recurringTasks()}${this.addressTaskPanel(true)}</div>
+    <div class="dashboardBelow">${typeof DeskScheduleUI!=='undefined'?DeskScheduleUI.upcomingPanel():''}${typeof Onboarding!=='undefined'?Onboarding.panel():''}${this.backupReminder()}${this.recurringTasks()}${this.addressTaskPanel(true)}</div>
     ${!state.profile||ProfilesUI.canAction('settings.save')?`<div class="actions"><button type="button" data-work="dashboard-goals"><span aria-hidden="true">✎</span> ${ui('Redigér forside')}</button></div>`:''}
    </div>`;
  },
@@ -982,12 +984,11 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
  tasks(){
   const q=this.taskQuery.trim().toLocaleLowerCase('da-DK');
   const items=state.notes.filter(n=>this.taskFilter==='replies'&&n.task_history?.some(entry=>entry.reply&&entry.recipient_self)
-   ||this.taskFilter==='all'||this.taskFilter==='planned'&&n.recurrence?.next_due&&!n.resolved
-   ||this.taskFilter==='done'&&n.resolved||this.taskFilter==='open'&&!n.resolved)
+   ||this.taskFilter==='all'||this.taskFilter==='planned'&&n.recurrence?.next_due>state.today&&!n.resolved
+   ||this.taskFilter==='done'&&n.resolved||this.taskFilter==='open'&&this.taskIsOpen(n))
    .filter(n=>this.taskOwnerFilter==='all'||this.taskOwnerFilter==='mine'&&n.assignee_self
     ||this.taskOwnerFilter==='unassigned'&&!n.assigned&&!n.assignee_id)
-   .filter(n=>this.taskOwnerFilter!=='mine'||this.taskFilter!=='open'||n.task!==false&&!n.ignored
-    &&n.entity!=='activity'&&(!n.recurrence||n.recurrence.next_due<=state.today))
+   .filter(n=>this.taskOwnerFilter!=='mine'||this.taskFilter!=='open'||n.task!==false&&!n.ignored)
    .filter(n=>{
     if(!q)return true;
     const c=taskCard(n.card_id),owner=(state.task_users||[]).find(u=>u.id===n.assignee_id);
@@ -1111,7 +1112,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
     if(a)add('checks',[c.id,'coordinate',review.id],'{address} · {reason}',{...extra,params:{address:[a.road,a.number,a.floor,a.door,a.postcode].filter(Boolean).join(' '),reason:I18n.text(review.reason)}});
    }
    if(c.front_revision)add('reprint',[c.id,'front'],'Kortets forside skal genprintes',{...extra,side:'front'});
-   if(c.back_revision)add('reprint',[c.id,'back'],loanFor(c.id)?'Udleveret fysisk kort · IB-bagsiden skal ajourføres':'IB-bagsiden skal genprintes',{...extra,side:'back'});
+   if(c.back_revision)add('reprint',[c.id,'back'],loanFor(c.id)?'Udleveret fysisk kort · print IB-bagsiden igen':'IB-bagsiden skal genprintes',{...extra,side:'back'});
   }
   for(const [first,second] of BoundaryOverlap.collect([...cards.values()])){
    const a=cards.get(first),b=cards.get(second);
@@ -1378,6 +1379,16 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   case 'reload-app':if(PendingSaves.count||PendingSaves.protectedDraft()){toast('Kladden er bevaret. Vent på igangværende gemninger, og afslut redigeringen, eller notér kladden et sikkert, privat sted, før du lukker den. Opdater data før et nyt gemmeforsøg. Genindlæs ikke browseren med åbne kladder.');break;}window.location.reload();break;
    case 'refresh':{const waitPage=page,waitGeneration=openDialog.generation,waitStamp=GeoUI.draftStamp?.(false),formStamp=PendingSaves.pageStamp(),sequence=PendingSaves.sequence;await saveQueue;if(page!==waitPage||openDialog.generation!==waitGeneration||GeoUI.draftStamp?.(false)!==waitStamp||PendingSaves.pageStamp()!==formStamp||PendingSaves.count||PendingSaves.sequence!==sequence)break;if(PendingSaves.protectedDraft()){toast('Kladden er bevaret. Vent på igangværende gemninger, og afslut redigeringen, eller notér kladden et sikkert, privat sted, før du lukker den. Opdater data før et nyt gemmeforsøg. Genindlæs ikke browseren med åbne kladder.');break;}const review=SaveStatus.kind==='error'||SaveStatus.kind==='review'||WriteGuard.uncertain||WriteGuard.needsReview,origin=page,generation=openDialog.generation,stamp=GeoUI.draftStamp?.();const current=()=>page===origin&&openDialog.generation===generation&&!PendingSaves.protectedDraft()&&GeoUI.draftStamp?.()===stamp&&!PendingSaves.count&&PendingSaves.sequence===sequence&&PendingSaves.pageStamp()===formStamp;if(GeoUI.loaded)await GeoUI.load();const updated=await refresh({guard:current,preserveDrafts:true});if(updated===false){toast('En nyere redigering er åbnet. Opdater igen, når du er færdig.');break;}WriteGuard.reviewed();this.connectionIssue=false;this.connectionState='connected';this.paintConnection();if(review)SaveStatus.set('review','Data opdateret · kontrollér tidligere ændring');else saved();toast('Data opdateret fra hovedsystemet');break;}
   case 'connections':if(!SettingsViewDrafts.canLeave())break;if(page==='Kortopsætning'&&!GeoUI.canLeave())break;await closeRequested();if(el('dialog').open)break;this.remember();GeoUI.dirty=false;page='Indstillinger';Navigation.settingsSection='connections';render();break;
+  case 'backup-settings':
+   if(!this.settingsTabs().some(([key])=>key==='data')||!SettingsViewDrafts.canLeave())break;
+   await closeRequested();
+   if(el('dialog').open)break;
+   this.remember();
+   page='Indstillinger';
+   Navigation.settingsSection='data';
+   render();
+   el('settings-data')?.scrollIntoView?.({block:'start'});
+   break;
   case 'settings-tab':{
    const target=d.value==='advanced'?'import':d.value;
    if(!this.settingsTabs().some(([k])=>k===target))break;

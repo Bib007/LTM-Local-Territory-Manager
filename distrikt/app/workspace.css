@@ -534,9 +534,18 @@ dialog:has(form[data-work-form="partition-edit"]){width:min(1180px,calc(100vw - 
 #partitionHouseActions[hidden]{display:none}
 @media(max-width:850px){.partitionColumns{grid-template-columns:minmax(0,1fr);gap:8px}.partitionSummary{padding-top:4px}.partitionCount{padding:2px 6px}.partitionCount b{font-size:1rem}.partitionTools button{font-size:12px;padding:7px 9px}.partitionSummary #partitionToolHint{font-size:12px}}
 
-.deskScheduleAssignment{display:flex;align-items:end;gap:.5rem;flex-wrap:wrap;margin:0}
-.deskScheduleAssignment label{margin:0}
-
+#dialog:has(#deskScheduleSetup)>.dialogClose{margin-top:0}
+.deskScheduleHeading{
+ position:sticky;top:0;z-index:5;display:flex;align-items:center;justify-content:space-between;
+ gap:.75rem;padding:.4rem 0 .75rem;margin-inline-end:2.5rem;background:var(--surface);
+}
+.deskScheduleHeading h2{margin:0;font-size:clamp(1rem,3vw,1.4rem)}
+.deskScheduleHeading button{flex:none}
+.deskSchedulePage .tablewrap,.deskUpcoming ul{margin-block:.75rem 0}
+.deskScheduleTable tbody tr:nth-child(even)>*{background:var(--surface2)}
+.deskUpcoming ul{list-style:none;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:.5rem}
+.deskUpcoming li{display:flex;align-items:baseline;gap:.45rem;flex-wrap:wrap;padding:.55rem .75rem;border:1px solid var(--line);border-radius:.5rem}
+.deskUpcoming time,.deskUpcoming li>span:not(.deskCoverFlag){color:var(--muted)}
 .deskScheduleTable th[scope="row"]{white-space:nowrap;font-weight:600}
 .deskCoverRequested{background:#ffdf75;color:#352600}
 .deskScheduleTable .deskCoverRequested>td,.deskScheduleTable .deskCoverRequested>th{background:#ffdf75;color:#352600}
@@ -639,3 +648,13 @@ html[data-theme=light] .recap{--recap-in:#216346}
 .activityCompactBody{padding:.35rem 0 0 .75rem;border-inline-start:2px solid var(--line);overflow-wrap:anywhere}
 
 .activitySummaryLines{flex:1}.activityActor{color:var(--link,#4281bd)}
+
+#headerCongregation{
+ min-width:0;margin-inline-end:auto;margin-inline-start:12px;padding-inline-start:12px;
+ border-inline-start:2px solid var(--accent,var(--link));color:var(--text);font-weight:650;
+ font-size:clamp(.875rem,2vw,1.3rem);line-height:1.2;overflow-wrap:anywhere;
+}
+@media(max-width:600px){
+ #headerCongregation{margin-inline-start:4px;padding-inline-start:6px;border-inline-start:0}
+ .betaChannel:has(#headerCongregation:not([hidden])) header .brand b{font-size:.75rem}
+}

@@ -182,7 +182,7 @@ assert.match(schedule,/<table class="deskScheduleTable"/);
 assert.match(schedule,/deskCoverRequested/);
 assert.match(schedule,/Fiktiv &lt;vagt>/);
 assert.doesNotMatch(schedule,/name="assignee"|data-desk-action="accept"|data-desk-form="weekdays"/);
-assert.match(evalJS('DeskScheduleUI.setup()'),/data-desk-form="assign"/);
+assert.match(evalJS('DeskScheduleUI.setup()'),/data-desk-form="assign_many"/);
 evalJS(`state.desk_cover={revision:'fictional',rows:state.desk_schedule.rows};state.desk_schedule=null;`);
 assert.equal(evalJS("ProfilesUI.pageAllowed('Vagtplan')"),false);
 const cover=evalJS('DeskScheduleUI.coverPanel()');

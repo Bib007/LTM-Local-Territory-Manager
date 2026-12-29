@@ -1081,6 +1081,40 @@ class ProfilesIntegrationTests(unittest.TestCase):
             self.value('/api/desk-schedule',body,reader)
         self.assertEqual(rejected.exception.code,400)
 
+    def test_desk_assign_many_is_atomic_and_uses_one_revision(self):
+        reader,_,_=self.reader([])
+        def save(action,**fields):
+            plan=self.value('/api/desk-schedule',session=self.admin)
+            return self.value('/api/desk-schedule',{'action':action,'revision':plan['revision'],**fields},self.admin)
+
+        today=self.state(self.admin)['today']
+        assignee=self.state(self.admin)['profile']['user']['id']
+        save('toggle',enabled=True)
+        save('weekdays',days=list(range(7)))
+        plan=self.value('/api/desk-schedule',session=self.admin)
+        first,second=[row['key'] for row in plan['rows'][:2]]
+        body={'action':'assign_many','revision':plan['revision']}
+        with self.assertRaises(urllib.error.HTTPError) as invalid:
+            self.value('/api/desk-schedule',{**body,'assignments':{first:assignee,second:'invalid-user'}},self.admin)
+        self.assertEqual(invalid.exception.code,400)
+        self.assertEqual(self.value('/api/desk-schedule',session=self.admin),plan)
+
+        changes={**body,'assignments':{first:assignee,second:assignee}}
+        with self.assertRaises(urllib.error.HTTPError) as forbidden:
+            self.value('/api/desk-schedule',changes,reader)
+        self.assertEqual(forbidden.exception.code,403)
+        updated=self.value('/api/desk-schedule',changes,self.admin)
+        self.assertEqual([row['assignee'] for row in updated['rows'][:2]],[assignee,assignee])
+        with self.assertRaises(urllib.error.HTTPError) as stale:
+            self.value('/api/desk-schedule',changes,self.admin)
+        self.assertEqual(stale.exception.code,400)
+
+        save('request',key=first)
+        updated=save('assign_many',assignments={second:''})
+        self.assertEqual(updated['rows'][0]['date'],today)
+        self.assertTrue(updated['rows'][0]['requested'])
+        self.assertIsNone(updated['rows'][1]['assignee'])
+
     def test_loan_manager_can_select_existing_name_but_cannot_create_publishers(self):
         publisher=self.store.mutate('publisher.save',{'name':'Fiktiv Forkynder'})['id']
         second_card=self.store.mutate('card.save',{'number':'F102','temporary':True})['id']

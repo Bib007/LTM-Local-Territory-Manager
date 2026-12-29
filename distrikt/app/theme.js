@@ -15,12 +15,14 @@ const LocalBrand={
  key:'ltm-local-brand-v1',
  scope(){const scope=document.querySelector?.('meta[name="ltm-brand-scope"]')?.content||'';return /^[0-9a-f]{32}$/.test(scope)?scope:'';},
  paint(value){
-  const node=document.getElementById('initialDataCongregation');
-  if(node){node.textContent=value;node.hidden=!value;}
+  for(const id of ['initialDataCongregation','headerCongregation']){
+   const node=document.getElementById(id);
+   if(node){node.textContent=value;node.hidden=!value;}
+  }
  },
  restore(){
   const authoritative=document.querySelector?.('meta[name="ltm-authorized-brand"]')?.content?.trim();
-  if(authoritative){this.set(authoritative);return;}
+  if(authoritative!==undefined){this.set(authoritative);return;}
   const scope=this.scope();if(!scope)return;
   try{
    const cached=localStorage.getItem(this.key+':'+scope);
