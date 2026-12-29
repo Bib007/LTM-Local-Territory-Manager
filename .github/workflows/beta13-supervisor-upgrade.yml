@@ -1,4 +1,4 @@
-name: Beta 14 to 15 Supervisor upgrade
+name: Beta 15 to 16 Supervisor upgrade
 on:
   push:
     branches: ['test/beta13-supervisor-upgrade']
@@ -13,5 +13,5 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
-      - name: Install beta 14, update both apps in place, and verify persisted state
+      - name: Install beta 15, update both apps in place, and verify persisted state
         run: bash scripts/beta14-supervisor-upgrade.sh
