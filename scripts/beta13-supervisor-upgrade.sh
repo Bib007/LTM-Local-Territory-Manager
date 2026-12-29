@@ -183,9 +183,21 @@ for id in "$d_id" "$p_id"; do
   inside_app "$id" python -c 'from pathlib import Path; import sys; Path(sys.argv[1]).write_text("fictional-beta12-persistence")' "$marker"
   ha apps stop "$id"
 done
+phase=stage-beta13-source; echo "== $phase =="
+# docker cp does not reliably stage files into a running container's tmpfs.
+# Use the disposable Supervisor volume, outside the local Store scan roots.
+incoming="/mnt/supervisor/ltm13-staging-$GITHUB_RUN_ID"
+docker exec "$name" mkdir "$incoming"
 for slug in distrikt ltm_portal_fixture_preview; do
-  docker cp "$temp/new/$slug" "$name:/tmp/"
-  docker exec "$name" sh -ec 'test -d "$1/$2"; rm -rf "$1/$2"; mv "/tmp/$2" "$1/$2"' sh "$store" "$slug"
+  docker cp "$temp/new/$slug" "$name:$incoming/"
+  docker exec "$name" sh -ec '
+    test -d "$1/$3" && test -f "$2/$3/Dockerfile"
+    mv "$1/$3" "$2/$3-before"
+    if ! mv "$2/$3" "$1/$3"; then
+      mv "$2/$3-before" "$1/$3"
+      exit 1
+    fi
+  ' sh "$store" "$incoming" "$slug"
 done
 phase=upgrade-store; echo "== $phase =="
 reload
