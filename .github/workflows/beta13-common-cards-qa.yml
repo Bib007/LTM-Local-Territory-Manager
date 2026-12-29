@@ -47,6 +47,9 @@ jobs:
           route="$GITHUB_WORKSPACE/scripts/beta13-normal-issue-route.patch"
           test "$(sha256sum "$route" | cut -d' ' -f1)" = f0a3ae49d0a5cce9e1f3c9da062f28f1dacd38f73d4b684325bafdbada254830
           git apply "$route"
+          pending="$GITHUB_WORKSPACE/scripts/beta13-resume-pending-card-account.patch"
+          test "$(sha256sum "$pending" | cut -d' ' -f1)" = 70d43e0058d42fc6a6c2783224307165457856065317f08e81cc1a0c33aa9fbd
+          git apply "$pending"
           mkdir "$RUNNER_TEMP/fixtures"
           git archive "$fixture" tests/integration distrikt/tests scripts/g41-fictional-marker packaging/haos-beta1/desktop.json packaging/haos-beta1/portal.json |tar -xf - -C "$RUNNER_TEMP/fixtures"
           ln -s "$RUNNER_TEMP/ltm/distrikt/shared" "$RUNNER_TEMP/fixtures/shared"
