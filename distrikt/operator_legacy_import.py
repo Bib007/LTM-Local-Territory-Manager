@@ -174,7 +174,10 @@ def _matches_operator_proof(stored, record):
         "2.0.0-beta.13":tuple(v for v in prior if v != "2.0.0-beta.13"),
         "2.0.0-beta.14":tuple(v for v in prior if v != "2.0.0-beta.14"),
         "2.0.0-beta.15":tuple(prior),
+        "2.0.0-beta.16":(*prior,"2.0.0-beta.15"),
     }.get(record["target"], ())
+    if record["target"] == "2.0.0-beta.16":
+        prior = dict(prior, **{"2.0.0-beta.15":"7ec35ce9450ed748133bffc5da91b3bd2e16deef"})
     return any(stored == dict(record,target=target,revision=prior[target]) for target in allowed)
 
 
