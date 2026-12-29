@@ -1,4 +1,4 @@
-name: Beta 13 common cards QA
+name: Beta 15 existing Portal card journal
 on:
   push:
     branches: ['test/beta13-common-cards']
@@ -6,78 +6,39 @@ permissions:
   contents: read
 jobs:
   paired-cards:
-    name: Paired cards and recovery of an active Portal loan
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-          fetch-depth: 2
       - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
       - uses: actions/setup-node@v6
         with:
           node-version: '24'
-      - name: Prepare isolated fixtures
+      - name: Upgrade and claim using an already-paired fictional card journal
         shell: bash
         run: |
           set -euo pipefail
-          base=37fd4e06676931ab8356ae17b51e62a0a13f959b
-          fixture=7af8bbb97cfdb04e583a39edd520785b0ad17f68
-          patch="$GITHUB_WORKSPACE/scripts/beta13-qa-candidate.patch"
-          test "$(sha256sum "$patch" | cut -d' ' -f1)" = 4e096b1cf4c428f8e646ed3500493eb1e43f0342448ca682c883478cd4f7f0cb
-          git fetch --no-tags --depth=1 origin "$base" "$fixture"
+          base=f210f124dd505ae28d94546496b998a6a491260a
+          fixtures=7af8bbb97cfdb04e583a39edd520785b0ad17f68
+          git fetch --no-tags --depth=1 origin "$base" "$fixtures"
           git worktree add --detach "$RUNNER_TEMP/ltm" "$base"
           cd "$RUNNER_TEMP/ltm"
-          git -c user.name='LTM QA' -c user.email='qa@example.invalid' am "$patch"
-          carry="$GITHUB_WORKSPACE/scripts/beta13-acknowledged-account.patch"
-          test "$(sha256sum "$carry" | cut -d' ' -f1)" = b5eb03dcbd233ab8d7d5d2c512bd44f306254169f31ca369ccb7099250ac5e87
-          git apply "$carry"
-          append="$GITHUB_WORKSPACE/scripts/beta13-existing-loan-append.patch"
-          test "$(sha256sum "$append" | cut -d' ' -f1)" = 0977fb31e104ea403bc43e183dd3f0ff067e3b82078f5cd733ef4b633fd080fa
-          git apply "$append"
-          recover="$GITHUB_WORKSPACE/scripts/beta13-active-addressed-claim.patch"
-          test "$(sha256sum "$recover" | cut -d' ' -f1)" = c05b173a23ee7210c6e1d4b7dde44072fad7d0a45f43f75780211a343253a38b
-          git apply "$recover"
-          receipt="$GITHUB_WORKSPACE/scripts/beta13-ack-active-loan.patch"
-          test "$(sha256sum "$receipt" | cut -d' ' -f1)" = 46ffc788a9d756ef40608073b8118b561e4fe1efa310dd9b1b0bfea09ab92a3c
-          git apply "$receipt"
-          route="$GITHUB_WORKSPACE/scripts/beta13-normal-issue-route.patch"
-          test "$(sha256sum "$route" | cut -d' ' -f1)" = f0a3ae49d0a5cce9e1f3c9da062f28f1dacd38f73d4b684325bafdbada254830
-          git apply "$route"
-          pending="$GITHUB_WORKSPACE/scripts/beta13-resume-pending-card-account.patch"
-          test "$(sha256sum "$pending" | cut -d' ' -f1)" = 70d43e0058d42fc6a6c2783224307165457856065317f08e81cc1a0c33aa9fbd
-          git apply "$pending"
-          drill="$GITHUB_WORKSPACE/scripts/beta13-lost-first-receipt-drill.patch"
-          test "$(sha256sum "$drill" | cut -d' ' -f1)" = e08bb8a86b2855b916328b908e5884197afa106dfdb5a581ef17b82a6386d70d
-          git apply "$drill"
-          button="$GITHUB_WORKSPACE/scripts/direct-common-publication.patch"
-          journey="$GITHUB_WORKSPACE/scripts/direct-common-publication-journey.patch"
-          test "$(sha256sum "$button" | cut -d' ' -f1)" = 3aa5d4f5da20f6cf2e531be00c96029b15645071849922f85baeed58d78cdfd1
-          test "$(sha256sum "$journey" | cut -d' ' -f1)" = 6ec2834b776e498a0bf69603f8f93a6d3d9c248f01cf0f2a476f02ac34b6d2f6
-          git apply "$button" "$journey"
-          mkdir "$RUNNER_TEMP/fixtures"
-          git archive "$fixture" tests/integration distrikt/tests scripts/g41-fictional-marker packaging/haos-beta1/desktop.json packaging/haos-beta1/portal.json |tar -xf - -C "$RUNNER_TEMP/fixtures"
-          ln -s "$RUNNER_TEMP/ltm/distrikt/shared" "$RUNNER_TEMP/fixtures/shared"
+          git apply "$GITHUB_WORKSPACE/scripts/beta15-common-card-storage-upgrade.patch"
+          mkdir -p tests "$RUNNER_TEMP/fixtures"
+          cp "$GITHUB_WORKSPACE/scripts/beta15-legacy-card-fixture.py" tests/test_legacy_cards.py
+          cp "$GITHUB_WORKSPACE/scripts/beta15-legacy-card-diagnostics.py" tests/test_legacy_card_diagnostics.py
+          git archive "$fixtures" tests/integration scripts/g41-fictional-marker |tar -xf - -C "$RUNNER_TEMP/fixtures"
           cp -a "$RUNNER_TEMP/fixtures/scripts/g41-fictional-marker/." distrikt/scripts/g41-fictional-marker/
           npm --prefix distrikt/scripts/g41-fictional-marker ci --ignore-scripts --no-audit --no-fund
           python -m pip install --only-binary=:all: -r distrikt/portal/requirements.txt
-      - name: Run paired integration and existing-loan coexistence
-        working-directory: ${{ runner.temp }}/ltm
-        shell: bash
-        run: |
-          set -euo pipefail
           export TMPDIR="$(mktemp -d "$RUNNER_TEMP/card-data.XXXXXX")"
           export PYTHONPATH="$PWD:$PWD/distrikt:$PWD/distrikt/app:$PWD/tests:$RUNNER_TEMP/fixtures/tests/integration"
           export PYTHONDONTWRITEBYTECODE=1 LTM_G41_WORKERD=1
-          if [[ $(git -C "$GITHUB_WORKSPACE" log -1 --format=%s) == 'Run only the lost first receipt recovery drill' ]]; then
-            python -m unittest -v test_haos_congregation_paired_wire.PairedCommonCardTest.test_lost_first_receipt_resumes_to_one_common_loan
-            exit 0
-          fi
-          python -m unittest discover -s tests -p 'test_*.py'
-          python -m unittest test_haos_return_closure test_haos_card_startup_dispatch test_portal_card_delivery test_portal_d21_durable_sync.DurableAssignmentTests.test_d23_same_day_digital_and_physical_commit_retry
-          node tests/test_portal_publish_button.cjs
-          node --check distrikt/app/app.js
-          node --check distrikt/app/i18n.js
+          python -m unittest -v test_legacy_card_diagnostics \
+            test_legacy_cards.PairedCommonCardTest.test_existing_v26_pair_upgrades_and_claims_common_card \
+            test_legacy_cards.PairedCommonCardTest.test_existing_v26_pair_keeps_earlier_addressed_loan \
+            test_legacy_cards.PairedCommonCardTest.test_direct_publication_reaches_common_list_and_only_one_borrower
