@@ -1,0 +1,117 @@
+diff --git a/distrikt/paired_runtime.py b/distrikt/paired_runtime.py
+index 7e301b63..751a93d4 100644
+--- a/distrikt/paired_runtime.py
++++ b/distrikt/paired_runtime.py
+@@ -101,8 +101,14 @@ def _write_once(path, payload):
+         os.close(parent)
+ 
+ 
+-def paired_existing_profile(volume, revision):
+-    """Reopen only a witnessed fictional copy of the exact prior Beta volume."""
++_NORMAL_PREVIOUS_PROFILE_ADMISSIONS = {
++    # The published Beta 12 preparation used this exact source tree.
++    "2.0.0-beta.13": "8fe2157002799452d608603c3bc0ea5ce72d30cb",
++}
++
++
++def paired_existing_profile(volume, revision, *, normal_version=None):
++    """Reopen a witnessed fictional profile or an explicitly supported previous admission."""
+     from secrets import token_hex
+ 
+     if not re.fullmatch(r"[a-f0-9]{40}",revision):
+@@ -133,8 +139,10 @@ def paired_existing_profile(volume, revision):
+     with sentinel.open("rb") as source:
+         marker = source.read(66)
+     saved = json.loads(raw)
++    previous = _NORMAL_PREVIOUS_PROFILE_ADMISSIONS.get(normal_version)
++    candidates = (expected,) if previous is None else (expected,dict(expected,candidate=previous))
+     if (len(raw)>2048 or type(saved) is not dict or saved.keys()!=expected.keys()|{"profile_identity"}
+-            or any(saved[k]!=v for k,v in expected.items())
++            or not any(all(saved[k]==v for k,v in allowed.items()) for allowed in candidates)
+             or not re.fullmatch(r"[a-f0-9]{64}\n",marker.decode("ascii"))
+             or saved["profile_identity"]!=marker.decode("ascii").strip()):
+         raise ValueError("The exact existing fictional Beta admission could not be verified")
+@@ -518,8 +526,10 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
+                 if held is None:
+                     raise ValueError("The same-app upgrade is already running")
+                 lifetime.enter_context(closing(held))
+-                if operator_root is None and paired_existing_profile(volume,revision) != root:
+-                    raise ValueError("Unexpected admitted profile")
++                if operator_root is None:
++                    normal_version = expected_version if normal_private_beta else None
++                    if paired_existing_profile(volume,revision,normal_version=normal_version) != root:
++                        raise ValueError("Unexpected admitted profile")
+             lock = acquire_lock(root / "app.lock")
+             if lock is None:
+                 raise ValueError("Fictional profile already open")
+diff --git a/tests/test_beta13_protected_profile.py b/tests/test_beta13_protected_profile.py
+new file mode 100644
+index 00000000..ab3038f4
+--- /dev/null
++++ b/tests/test_beta13_protected_profile.py
+@@ -0,0 +1,65 @@
++"""Upgrade an already admitted Beta 12 profile in place, or fail closed."""
++from contextlib import closing
++from datetime import date
++from hashlib import sha256
++import json
++from pathlib import Path
++import tempfile
++import unittest
++
++from access import Access
++from store import Store
++from distrikt.paired_runtime import BETA10, TRACK, RECEIPT, inventory, paired_existing_profile
++
++BETA12 = "8fe2157002799452d608603c3bc0ea5ce72d30cb"
++BETA13_CANDIDATE = "e"*40
++
++
++class ProtectedWorkspaceTest(unittest.TestCase):
++    def test_exact_beta12_admission_retains_login_data_and_fence(self):
++        with tempfile.TemporaryDirectory() as work:
++            volume = Path(work)
++            root, deployment = volume/TRACK, volume/"ltm-deployment"
++            deployment.mkdir(mode=0o700)
++            with closing(Store(root)) as source:
++                card = source.mutate("card.save",{"number":"700","name":"Earlier fictional card"})["id"]
++                actor = source.mutate("publisher.save",{"name":"Fictional publisher","group":"Example"})["id"]
++                source.mutate("loan.issue",{"card_id":card,"publisher_id":actor,
++                                            "from_box":True,"date":date.today().isoformat()})
++            password = "Fictional-only-password-2026"
++            Access(root,password)
++            backup = volume/"fictional-beta10-backup.zip"
++            backup.touch(mode=0o600)
++            backup.write_bytes(b"fixture for the original backup digest")
++            receipt = volume/RECEIPT
++            receipt.touch(mode=0o600)
++            receipt.write_text(json.dumps({"private_fictional":True,"source":BETA10,"candidate":BETA12,
++                "profile":inventory(root),"backup_sha256":sha256(backup.read_bytes()).hexdigest(),
++                "rollback":"beta10-identical-record-digest"}))
++            # Ordinary first admission must still be exact and consume only its own receipt.
++            with self.assertRaises(ValueError):
++                paired_existing_profile(volume,BETA13_CANDIDATE,normal_version="2.0.0-beta.13")
++            self.assertTrue(receipt.is_file())
++            self.assertEqual(paired_existing_profile(volume,BETA12),root)
++            self.assertFalse(receipt.exists())
++            proof = deployment/"paired-existing-profile.json"
++            sentinel = root/".ltm-beta1-fictional-profile"
++            watched = [proof,sentinel,backup,root/"access.json"]
++            before = [file.read_bytes() for file in watched]
++
++            for wrong in (None,"2.0.0-beta.12","2.0.0-beta.14"):
++                with self.assertRaises(ValueError):
++                    paired_existing_profile(volume,BETA13_CANDIDATE,normal_version=wrong)
++            for _ in range(2):
++                self.assertEqual(paired_existing_profile(volume,BETA13_CANDIDATE,normal_version="2.0.0-beta.13"),root)
++            self.assertEqual([file.read_bytes() for file in watched],before)
++            self.assertTrue(Access(root).verify(password))
++            with closing(Store(root)) as reopened:
++                self.assertEqual(reopened.active_loan(card)["publisher_id"],actor)
++            for suspect,blob in ((proof,json.dumps(dict(json.loads(before[0]),candidate="a"*40)).encode()),
++                                 (sentinel,("d"*64+"\n").encode()),(backup,b"wrong backup")):
++                original = suspect.read_bytes()
++                suspect.write_bytes(blob)
++                with self.assertRaises(ValueError):
++                    paired_existing_profile(volume,BETA13_CANDIDATE,normal_version="2.0.0-beta.13")
++                suspect.write_bytes(original)

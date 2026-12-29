@@ -39,6 +39,12 @@ for path in beta13-acknowledged-account beta13-existing-loan-append beta13-activ
   git show "$qa:scripts/$path.patch" > "$temp/$path.patch"
   git -C "$temp/source" apply "$temp/$path.patch"
 done
+test "$(sha256sum scripts/beta13-protected-profile.patch | cut -d' ' -f1)" = d16e4ffcf6c1bb2b24b8f2611d426ed14d4bd6aab128d1fd97e1e077ee6606d6
+git -C "$temp/source" apply "$PWD/scripts/beta13-protected-profile.patch"
+(
+  cd "$temp/source"
+  PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.:distrikt:distrikt/app:tests python3 -m unittest test_beta13_protected_profile
+)
 git -C "$temp/source" add distrikt
 git -C "$temp/source" -c user.name='LTM QA' -c user.email='qa@example.invalid' commit -m 'Stage exact paired candidate already tested on GitHub'
 
@@ -77,7 +83,7 @@ for name in ('distrikt/Dockerfile','distrikt/config.yaml','distrikt/app/server.p
 for name in ('distrikt/Dockerfile','ltm_portal_fixture_preview/Dockerfile'):
     p=new/name
     p.write_text(p.read_text()+'\nENV LTM_CONGREGATION_CARD_REHEARSAL=1\n')
-candidate=subprocess.check_output(['git','-C',str(src),'rev-parse','HEAD']).decode().strip()
+candidate='cca068092e423dfb159569427cb2dff742f860e1'
 (new/'distrikt/source-commit.txt').write_text(candidate+'\n')
 for name in ('distrikt/Dockerfile','ltm_portal_fixture_preview/Dockerfile'):
     import re
@@ -177,12 +183,81 @@ phase=baseline-health; echo "== $phase =="
 health(){ inside_app "$1" python -c 'import urllib.request,sys; assert urllib.request.urlopen(sys.argv[1],timeout=5).status==200' "$2"; }
 wait_for 45 health "$d_id" http://127.0.0.1:8788/api/ping
 wait_for 45 health "$p_id" http://127.0.0.1:8099/health
-for id in "$d_id" "$p_id"; do
-  # The marker sits in an app-owned directory that beta 12 actually created.
-  if [[ "$id" == "$d_id" ]]; then marker=/data/ltm-2.0-beta-fictional/.beta13-upgrade-ci; else marker=/data/ltm2-private-home/.beta13-upgrade-ci; fi
-  inside_app "$id" python -c 'from pathlib import Path; import sys; Path(sys.argv[1]).write_text("fictional-beta12-persistence")' "$marker"
-  ha apps stop "$id"
-done
+phase=seed-protected-beta12; echo "== $phase =="
+inside_app "$d_id" python -c '
+from datetime import date
+from hashlib import sha256
+from pathlib import Path
+from contextlib import closing
+from zipfile import ZipFile
+import os,json
+from paired_runtime import TRACK,BETA10,RECEIPT,inventory
+from access import Access
+from store import Store
+volume=Path("/data")
+root,deploy=volume/TRACK,volume/"ltm-deployment"
+root.mkdir(mode=0o700)
+deploy.mkdir(mode=0o700,exist_ok=True)
+os.umask(0o077)
+with closing(Store(root)) as source:
+  card=source.mutate("card.save",{"number":"700","name":"Earlier fictional card"})["id"]
+  actor=source.mutate("publisher.save",{"name":"Fictional publisher","group":"Example"})["id"]
+  source.mutate("loan.issue",{"card_id":card,"publisher_id":actor,
+                              "from_box":True,"date":date.today().isoformat()})
+Access(root,"Fictional-CI-only-2456")
+backup=volume/"fictional-beta10-backup.zip"
+with ZipFile(backup,"x") as archive:
+  for f in root.iterdir():
+    archive.write(f,arcname=f.name)
+receipt=volume/RECEIPT
+receipt.write_text(json.dumps({"private_fictional":True,"source":BETA10,"candidate":"8fe2157002799452d608603c3bc0ea5ce72d30cb",
+  "profile":inventory(root),"backup_sha256":sha256(backup.read_bytes()).hexdigest(),
+  "rollback":"beta10-identical-record-digest"}))
+for f in [root,deploy,backup,receipt,*root.iterdir()]:
+  os.chown(f,10002,10002)
+'
+ha apps stop "$d_id"
+docker exec "$name" docker exec hassio_cli sh -ec '
+    test -n "$SUPERVISOR_TOKEN"
+    wget -qO- --header "Authorization: Bearer $SUPERVISOR_TOKEN" --header "Content-Type: application/json" \
+      --post-data "{"options":{"password":"Fictional-CI-only-2456","congregation_peer_transport":true,"private_pc_browser":false,"access_host":"homeassistant.local","drift_status":false}}" \
+      http://supervisor/addons/local_distrikt_beta/options
+' | jq -e '.result=="ok"' >/dev/null
+phase=verify-protected-beta12; echo "== $phase =="
+ha apps start "$d_id"
+wait_for 90 started "$d_id" "$old"
+wait_for 45 health "$d_id" http://127.0.0.1:8788/api/ping
+protected_fingerprint(){
+  inside_app "$d_id" python -c '
+from hashlib import sha256
+from pathlib import Path
+import json
+from urllib.request import urlopen
+from access import Access
+from store import Store
+from contextlib import closing
+from paired_runtime import TRACK,RECEIPT
+import sys
+volume=Path("/data")
+root=volume/TRACK
+proof=volume/"ltm-deployment/paired-existing-profile.json"
+assert not (volume/RECEIPT).exists()
+assert json.loads(proof.read_bytes())["candidate"]=="8fe2157002799452d608603c3bc0ea5ce72d30cb"
+assert Access(root).verify("Fictional-CI-only-2456")
+with closing(Store(root)) as opened:
+  cards=[card for card in opened.state()["cards"] if card["number"]=="700"]
+  assert len(cards)==1 and opened.active_loan(cards[0]["id"]) is not None
+with urlopen("http://127.0.0.1:8788/api/ping",timeout=5) as reply:
+  payload=json.load(reply)
+  assert payload["version"]==sys.argv[1]
+print(sha256(b"".join(f.read_bytes() for f in (proof,root/".ltm-beta1-fictional-profile",
+      root/"access.json",volume/"fictional-beta10-backup.zip"))).hexdigest())
+' "$1"
+}
+original_profile=$(protected_fingerprint "$old")
+[[ "$original_profile" =~ ^[0-9a-f]{64}$ ]]
+inside_app "$p_id" python -c 'from pathlib import Path; Path("/data/ltm2-private-home/.beta13-upgrade-ci").write_text("fictional-beta12-persistence")'
+for id in "$d_id" "$p_id"; do ha apps stop "$id"; done
 phase=stage-beta13-source; echo "== $phase =="
 # docker cp does not reliably stage files into a running container's tmpfs.
 # Use the disposable Supervisor volume, outside the local Store scan roots.
@@ -212,8 +287,10 @@ phase=candidate-health; echo "== $phase =="
 wait_for 45 health "$d_id" http://127.0.0.1:8788/api/ping
 wait_for 45 health "$p_id" http://127.0.0.1:8099/health
 phase=verify-persistence; echo "== $phase =="
-for id in "$d_id" "$p_id"; do
-  if [[ "$id" == "$d_id" ]]; then marker=/data/ltm-2.0-beta-fictional/.beta13-upgrade-ci; else marker=/data/ltm2-private-home/.beta13-upgrade-ci; fi
-  inside_app "$id" python -c 'from pathlib import Path; import sys; assert Path(sys.argv[1]).read_text()=="fictional-beta12-persistence"' "$marker"
-done
-echo "Both beta 12 add-ons upgraded in place to beta 13. Startup, health and fictional volume marker passed; this test alone does not qualify existing paired card custody."
+[[ $(protected_fingerprint "$new") == "$original_profile" ]]
+inside_app "$p_id" python -c 'from pathlib import Path; assert Path("/data/ltm2-private-home/.beta13-upgrade-ci").read_text()=="fictional-beta12-persistence"'
+ha apps restart "$d_id"
+wait_for 90 started "$d_id" "$new"
+wait_for 45 health "$d_id" http://127.0.0.1:8788/api/ping
+[[ $(protected_fingerprint "$new") == "$original_profile" ]]
+echo "Both apps upgraded in place. Beta 13 Desktop reopened the exact protected Beta 12 approval, old login and active loan after restart."
