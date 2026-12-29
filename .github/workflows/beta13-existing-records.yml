@@ -1,0 +1,30 @@
+name: Beta 13 existing Desktop records
+on:
+  push:
+    branches: ['test/beta13-existing-records']
+permissions:
+  contents: read
+jobs:
+  records:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 3
+      - name: Compare beta 12 and 13 against the same protected fictional workspace
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ $RUNNER_ENVIRONMENT == github-hosted && $GITHUB_REF == refs/heads/test/beta13-existing-records ]]
+          base=37fd4e06676931ab8356ae17b51e62a0a13f959b
+          old="$RUNNER_TEMP/desktop12"
+          new="$RUNNER_TEMP/desktop13"
+          git worktree add --detach "$old" "$base"
+          git worktree add --detach "$new" "$base"
+          git -C "$new" -c user.name='LTM QA' -c user.email='qa@example.invalid' am "$GITHUB_WORKSPACE/scripts/beta13-qa-candidate.patch"
+          git -C "$new" apply "$GITHUB_WORKSPACE/scripts/beta13-operator-upgrade.patch"
+          sandbox=$(mktemp -d "$RUNNER_TEMP/ltm-records.XXXXXX")
+          sudo env PYTHONPATH="$old/distrikt/app:$old/distrikt" PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -B scripts/beta13-proof-unit.py seed "$sandbox"
+          sudo env PYTHONPATH="$new/distrikt/app:$new/distrikt" PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -B scripts/beta13-proof-unit.py upgrade "$sandbox"
