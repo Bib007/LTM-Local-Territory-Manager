@@ -1,5 +1,17 @@
 # Ændringslog for LTM 2.0 HAOS Beta / LTM 2.0 HAOS Beta changelog
 
+## 2.0.0-beta.14
+
+### Dansk
+- **Udlever digitalt** kan genoptage en stadig gyldig første godkendelse, hvis dens kvittering gik tabt. Kortet reserveres først efter bekræftet kvittering.
+- Opstart tjekker nu de gemte kortversioner i stedet for at forvente et tomt kortlager. Forhåndstjekket logger mere præcise fejlkoder uden kortdata eller nøgler.
+- En tidligere godkendt Beta 12- eller Beta 13-profil kan genåbnes med sit eksisterende login og lån. Opdatér begge apps til samme version.
+
+### English
+- **Issue digitally** can resume a still-valid first approval if its acknowledgment was lost. The card is only reserved after the acknowledgment is confirmed.
+- Startup checks existing card journals instead of expecting empty ones. Preflight logs more specific failure codes without card contents or secrets.
+- An already approved Beta 12 or Beta 13 profile can reopen with its existing login and loans. Update both apps to the same version.
+
 ## 2.0.0-beta.13
 
 ### Dansk

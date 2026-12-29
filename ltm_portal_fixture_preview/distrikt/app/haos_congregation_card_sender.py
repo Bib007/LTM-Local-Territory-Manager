@@ -79,6 +79,35 @@ def send_committed_congregation(connection, *, peers, credential_id, witness_key
             return _accept_committed_ack(attempt,response,receipt,recheck=authorize)
 
 
+def _first_common_offer_history(current, delivered, portal_signal, *, pending_account):
+    """Distinguish a lost reply from an incompatible journal without writing either."""
+    require(type(delivered) is int and type(pending_account) is bool)
+    position = (current["stream_sequence"],delivered,portal_signal)
+    if position == (0,0,b"1"):
+        return "empty"
+    if position == (1,1,b"2"):
+        return "account_acknowledged"
+    require(pending_account and position in ((1,0,b"1"),(1,0,b"2")))
+    return "account_receipt_pending"
+
+
+def _assert_pending_first_account(store, *, peers, connection, credential_id, binding, reviewed_actor):
+    from datetime import datetime, timezone
+    from assignment_sync import _capture_snapshot as capture_account
+    from portal.haos_card_account_intake import _account_source
+    from haos_card_authorization import ExpiredFirstCardApproval
+
+    require(type(reviewed_actor) is tuple and len(reviewed_actor)==4)
+    account,publisher,group,verify = reviewed_actor
+    require(callable(verify))
+    snapshot = capture_account(store,peers,connection,credential_id)
+    _,event,target = _account_source(canonical(snapshot),binding)
+    require((target.account_id,target.publisher_id,target.group_id)==(account,publisher,group))
+    if datetime.now(timezone.utc)>=datetime.fromisoformat(event["payload"]["expires_at"].replace("Z","+00:00")):
+        raise ExpiredFirstCardApproval("Den ventende kortgodkendelse er udløbet. Intet kort er reserveret.")
+    verify()
+
+
 def check_congregation_first_offer_pair(connection, *, peers, credential_id, witness_key, deadline,
                                         reviewed_actor=None):
     """Require both peers to agree on empty or first-account-only history."""
@@ -100,9 +129,12 @@ def check_congregation_first_offer_pair(connection, *, peers, credential_id, wit
                 and authorize() == before)
         current = store._desktop_outbox.verify()
         high = delivery_high(store.db)
-        require(current["stream_sequence"] == high and high in (0,1)
-                and _read(connection,1,deadline) == (b"1" if high == 0 else b"2"))
-        if high == 1:
+        pending = current["stream_sequence"]==1 and high==0
+        mode = _first_common_offer_history(current,high,_read(connection,1,deadline),pending_account=pending)
+        if mode == "account_receipt_pending":
+            _assert_pending_first_account(store,peers=peers,connection=connection,
+                credential_id=credential_id,binding=before,reviewed_actor=reviewed_actor)
+        if mode == "account_acknowledged":
             from desktop_directory import read_delivered_account_scope
 
             require(type(reviewed_actor) is tuple and len(reviewed_actor) == 4)
@@ -110,7 +142,7 @@ def check_congregation_first_offer_pair(connection, *, peers, credential_id, wit
             read_delivered_account_scope(store,account_id=account,publisher_id=publisher,group_id=group,
                                          role="publisher",_normal_haos=True,_current_review=verify)
         authorize()
-    return "empty" if high == 0 else "account_acknowledged"
+    return mode
 
 
 def rehearse_first_congregation_offer(store,accounts,journal,token,*,publisher_id,expected,
@@ -139,6 +171,27 @@ def rehearse_first_congregation_offer(store,accounts,journal,token,*,publisher_i
         return send_committed_first_card_account(link,**wire,_prepare=lambda checked:stage_normal_first_card_account(
             checked,store,accounts,journal,token,deadline=wire["deadline"],**args))
 
+    def recover_first_receipt(link,**wire):
+        # Do not keep the ordinary Store/account locks during the exchange:
+        # Portal may ask the Desktop account worker for the same live scope.
+        from distrikt.app.haos_peer_registry import HAOSDesktopCardPeerRegistry
+        from portal.peer_pairing import Binding
+
+        peers, credential_id = wire["peers"],wire["credential_id"]
+        observed = peers.authorize_transport(link,credential_id)
+        require(type(peers) is HAOSDesktopCardPeerRegistry)
+        binding = Binding(*(getattr(observed,key) for key in Binding.__dataclass_fields__)).checked()
+
+        def verify_pending(checked):
+            with journal.checked_live_card_target(store,accounts,token,deadline=wire["deadline"],**args) as (access,verify):
+                require((access.account_id,access.publisher_id,access.group_id,store.revision)==
+                        (expected.account_id,expected.publisher_id,expected.group_id,expected.workspace_revision))
+                require(delivery_high(checked.db)==0)
+                _assert_pending_first_account(checked,peers=peers,connection=link,credential_id=credential_id,
+                    binding=binding,reviewed_actor=(access.account_id,access.publisher_id,access.group_id,verify))
+
+        return send_committed_first_card_account(link,**wire,_prepare=verify_pending)
+
     def issue(link,**wire):
         return send_committed_congregation(link,**wire,_prepare=lambda checked:freeze_fictional_desktop_card(
             checked,store,accounts,journal,token,expected=expected,paper_removed=True,congregation=True,
@@ -152,9 +205,11 @@ def rehearse_first_congregation_offer(store,accounts,journal,token,*,publisher_i
                 reviewed_actor=(access.account_id,access.publisher_id,access.group_id,verify))
 
     state = _run_pending_exchange(preflight,deadline=deadline)
-    require(state in ("empty","account_acknowledged"))
+    require(state in ("empty","account_acknowledged","account_receipt_pending"))
     if state == "empty":
         require(_run_pending_exchange(first,deadline=deadline)["contiguous_sequence"] == 1)
+    elif state == "account_receipt_pending":
+        require(_run_pending_exchange(recover_first_receipt,deadline=deadline)["contiguous_sequence"] == 1)
     result = _run_pending_exchange(issue,deadline=deadline)
     require(result["contiguous_sequence"] == 4)
     return result
