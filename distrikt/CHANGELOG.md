@@ -1,5 +1,17 @@
 # Ændringslog for LTM 2.0 HAOS Beta / LTM 2.0 HAOS Beta changelog
 
+## 2.0.0-beta.17
+
+### Dansk
+- **Hjemme → Udlever digitalt** sender til den valgte forkynder uden først at gøre distriktet fælles. Modtageren kan acceptere kortet i Portal.
+- **Gør ledigt i Portal** viser mere præcise fejl og skelner mellem intern forbindelse, kortlager og den tidligere godkendte konto. Fejlen på den berørte HAOS-installation er endnu ikke bekræftet løst.
+- Opdatér begge tilføjelser. Til betatest med fiktive data.
+
+### English
+- **Home → Issue digitally** sends the territory to the selected publisher without publishing it to the shared list first. The recipient can accept it in Portal.
+- **Make available in Portal** reports more precise failures and distinguishes the internal connection, card journal and previously approved account. The issue on the affected HAOS installation is not yet confirmed fixed.
+- Update both add-ons. For beta testing with fictional data.
+
 ## 2.0.0-beta.16
 
 ### Dansk
