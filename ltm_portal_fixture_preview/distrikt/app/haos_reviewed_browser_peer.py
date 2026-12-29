@@ -1,5 +1,7 @@
 """Supply one acknowledged card to a waiting normal Portal browser read."""
+from contextlib import contextmanager
 from time import monotonic
+import sqlite3
 import json
 
 from assignment_sync import _capture_snapshot
@@ -8,6 +10,15 @@ from portal.card_delivery import MAX_SYNC, NORMAL_CARD_HISTORY_LIMIT
 from portal.haos_card_delivery_transport import _frame
 from portal.haos_card_startup import _BROWSER_READ, _EMPTY_BROWSER_OFFER, _FIRST_ACCOUNT_EMPTY_OFFER
 from portal.haos_peer_transport import _read
+
+
+@contextmanager
+def _desktop_browser_stage(stage):
+    try:
+        yield
+    except (OSError, ValueError, TypeError, RuntimeError, sqlite3.Error):
+        print(f"LTM-CARD-DESKTOP-HANDOFF {stage}", flush=True)
+        raise
 
 
 def _shared_progress_hint(link, result, deadline, *, adopted):
@@ -110,11 +121,12 @@ def _answer_reviewed_read(link, *, peers, credential_id, witness_key, deadline,
     require(monotonic() < deadline)
     peers.authorize_transport(link,credential_id)
     link.settimeout(deadline-monotonic())
-    link.sendall(_BROWSER_READ)
-    hint = _read(link,1,deadline)
-    if hint == b"0":
-        return False
-    require(hint == b"1")
+    with _desktop_browser_stage("lease-request"):
+        link.sendall(_BROWSER_READ)
+        hint = _read(link,1,deadline)
+        if hint == b"0":
+            return False
+        require(hint == b"1")
     if v3_rehearsal is not None or v3_receipt_view is not None:
         from distrikt.app.haos_card_workspace import _authorize_haos_desktop_card_peer
 
@@ -136,8 +148,10 @@ def _answer_reviewed_read(link, *, peers, credential_id, witness_key, deadline,
                 # Keep the Desktop store and live transport pinned until
                 # Portal publishes its independently checked response.
                 authorize()
-                _frame(link,b"T",MAX_SYNC,deadline,empty_offer)
-                require(_read(link,1,deadline) == b"1")
+                with _desktop_browser_stage("empty-offer-send"):
+                    _frame(link,b"T",MAX_SYNC,deadline,empty_offer)
+                with _desktop_browser_stage("empty-reader-ack"):
+                    require(_read(link,1,deadline) == b"1")
                 require(outbox.verify() == current)
                 authorize()
                 return True
@@ -162,24 +176,32 @@ def _answer_reviewed_read(link, *, peers, credential_id, witness_key, deadline,
                     return ("catalog_progress_ready",account)
                 authorize()
                 return True
-            require(current["stream_sequence"] == high and high in (4,5))
-            row = outbox.db.execute("SELECT binding FROM d20_targeted_recipients WHERE first_sequence=2").fetchone()
-            require(row is not None)
-            shared = json.loads(row[0]).get("kind") == "haos-beta-shared-reservation-1"
-            require(shared or high == 4)
-            from distrikt.app.desktop_inbox import high as adopted_high
-            adopted = adopted_high(outbox.db) if shared else 0
-            offer = (shared_group_offer if shared else _targeted_journal_offer)(outbox.db,current,2)
-        evidence = _capture_snapshot(store,peers,link,credential_id,
-                                     shared_group=offer if shared else None,targeted=None if shared else offer,
-                                     owned_card_profile=True,terminal_return=True)
-        require(evidence["state"] == current)
-        authorize()
-        _frame(link,b"T",MAX_SYNC,deadline,offer)
-        _frame(link,b"O",MAX_SYNC,deadline,canonical(evidence))
-        compare()
-        result = _read(link,1,deadline)
-        require(result in ((b"1",b"3",b"4") if shared else (b"1",b"2")))
+            with _desktop_browser_stage("offer-selection"):
+                if not (current["stream_sequence"] == high and high in (4,5)):
+                    print("LTM-CARD-DESKTOP-HANDOFF no-supported-offer "
+                          f"revision={current['guard_revision']} "
+                          f"journal_sequence={current['stream_sequence']} acknowledged={high}", flush=True)
+                require(current["stream_sequence"] == high and high in (4,5))
+                row = outbox.db.execute("SELECT binding FROM d20_targeted_recipients WHERE first_sequence=2").fetchone()
+                require(row is not None)
+                shared = json.loads(row[0]).get("kind") == "haos-beta-shared-reservation-1"
+                require(shared or high == 4)
+                from distrikt.app.desktop_inbox import high as adopted_high
+                adopted = adopted_high(outbox.db) if shared else 0
+                offer = (shared_group_offer if shared else _targeted_journal_offer)(outbox.db,current,2)
+        with _desktop_browser_stage("snapshot-validation"):
+            evidence = _capture_snapshot(store,peers,link,credential_id,
+                                         shared_group=offer if shared else None,targeted=None if shared else offer,
+                                         owned_card_profile=True,terminal_return=True)
+            require(evidence["state"] == current)
+        with _desktop_browser_stage("offer-and-snapshot-send"):
+            authorize()
+            _frame(link,b"T",MAX_SYNC,deadline,offer)
+            _frame(link,b"O",MAX_SYNC,deadline,canonical(evidence))
+        with _desktop_browser_stage("reader-ack"):
+            compare()
+            result = _read(link,1,deadline)
+            require(result in ((b"1",b"3",b"4") if shared else (b"1",b"2")))
         if result in (b"3",b"4"):
             # The terminal snapshot above verified a contiguous one-card
             # prefix: claim=1, then one event per completed cycle. A normal

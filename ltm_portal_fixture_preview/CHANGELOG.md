@@ -1,5 +1,18 @@
 # Ændringslog for LTM 2.0 HAOS Beta / LTM 2.0 HAOS Beta changelog
 
+## 2.0.0-beta.12
+
+### Dansk
+- Portal viser en tom kortliste i stedet for en fejl, når begge apps har bekræftet, at der ingen digitale kort er, og den aktive forkynder endnu ikke findes i den nye kortoversigt.
+- Desktop og Portal logger, hvilket trin en kortoverførsel når, uden at logge kortindhold, persondata eller nøgler.
+- Udgivelsen nulstiller ikke parringen. Kortlisten og udlevering på den berørte installation er endnu ikke bekræftet.
+
+### English
+- Portal shows an empty list rather than an error when both apps confirm that there are no digital territories and the active publisher has not yet been mirrored into the new territory registry.
+- Desktop and Portal log how far a territory handoff proceeds without logging territory contents, personal data or credentials.
+- This release does not reset pairing. Listing and issuing territories on the affected installation are not yet verified.
+
+
 ## 2.0.0-beta.11
 
 ### Dansk
