@@ -41,6 +41,9 @@ jobs:
           recover="$GITHUB_WORKSPACE/scripts/beta13-active-addressed-claim.patch"
           test "$(sha256sum "$recover" | cut -d' ' -f1)" = c05b173a23ee7210c6e1d4b7dde44072fad7d0a45f43f75780211a343253a38b
           git apply "$recover"
+          receipt="$GITHUB_WORKSPACE/scripts/beta13-ack-active-loan.patch"
+          test "$(sha256sum "$receipt" | cut -d' ' -f1)" = 46ffc788a9d756ef40608073b8118b561e4fe1efa310dd9b1b0bfea09ab92a3c
+          git apply "$receipt"
           mkdir "$RUNNER_TEMP/fixtures"
           git archive "$fixture" tests/integration distrikt/tests scripts/g41-fictional-marker |tar -xf - -C "$RUNNER_TEMP/fixtures"
           ln -s "$RUNNER_TEMP/ltm/distrikt/shared" "$RUNNER_TEMP/fixtures/shared"
@@ -56,6 +59,6 @@ jobs:
           export PYTHONPATH="$PWD:$PWD/distrikt:$PWD/distrikt/app:$PWD/tests:$RUNNER_TEMP/fixtures/tests/integration"
           export PYTHONDONTWRITEBYTECODE=1 LTM_G41_WORKERD=1
           python -m unittest discover -s tests -p 'test_*.py'
-          python -m unittest test_haos_card_startup_dispatch test_portal_card_delivery test_portal_d21_durable_sync.DurableAssignmentTests.test_d23_same_day_digital_and_physical_commit_retry
+          python -m unittest test_haos_return_closure test_haos_card_startup_dispatch test_portal_card_delivery test_portal_d21_durable_sync.DurableAssignmentTests.test_d23_same_day_digital_and_physical_commit_retry
           node --check distrikt/app/app.js
           node --check distrikt/app/i18n.js
