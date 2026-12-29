@@ -217,12 +217,13 @@ for f in [root,deploy,backup,receipt,*root.iterdir()]:
   os.chown(f,10002,10002)
 '
 ha apps stop "$d_id"
+opts=$(jq -cn '{options:{password:"Fictional-CI-only-2456", congregation_peer_transport:true,
+   private_pc_browser:false, access_host:"homeassistant.local", drift_status:false}}')
 docker exec "$name" docker exec hassio_cli sh -ec '
     test -n "$SUPERVISOR_TOKEN"
     wget -qO- --header "Authorization: Bearer $SUPERVISOR_TOKEN" --header "Content-Type: application/json" \
-      --post-data "{"options":{"password":"Fictional-CI-only-2456","congregation_peer_transport":true,"private_pc_browser":false,"access_host":"homeassistant.local","drift_status":false}}" \
-      http://supervisor/addons/local_distrikt_beta/options
-' | jq -e '.result=="ok"' >/dev/null
+      --post-data "$1" http://supervisor/addons/local_distrikt_beta/options
+' sh "$opts" | jq -e '.result=="ok"' >/dev/null
 phase=verify-protected-beta12; echo "== $phase =="
 ha apps start "$d_id"
 wait_for 90 started "$d_id" "$old"
