@@ -106,6 +106,9 @@ _NORMAL_PREVIOUS_PROFILE_ADMISSIONS = {
     "2.0.0-beta.13": ("8fe2157002799452d608603c3bc0ea5ce72d30cb",),
     "2.0.0-beta.14": ("8fe2157002799452d608603c3bc0ea5ce72d30cb",
                       "cca068092e423dfb159569427cb2dff742f860e1"),
+    "2.0.0-beta.15": ("8fe2157002799452d608603c3bc0ea5ce72d30cb",
+                      "cca068092e423dfb159569427cb2dff742f860e1",
+                      "00ed12ad0ca11febaa4dbb14a013695bbf4ad6d7"),
 }
 
 

@@ -875,19 +875,30 @@ function portalPlanCardAllowed(c){
    ProfilesUI.canRoute('post','/api/portal/card-plan')&&setup?.state==='setup'&&
    Array.isArray(setup.planned_portal_cards)&&portalPlanCards(setup).some(card=>card.id===c.id);
 }
+function commonPublicationMode(){
+ const setup=state.settings?.portal_setup;
+ return !!state.profile&&!state.profile.desk_only&&setup?.state==='setup'&&
+  setup.can_publish_common_card===true&&typeof ProfilesUI!=='undefined'&&ProfilesUI.canRoute('post','/api/portal/card-preview');
+}
+function commonPublicationAllowed(c){
+ return commonPublicationMode()&&c&&!c.haos_paper_blocked&&!c.haos_portal_hold&&
+  !c.planned&&!c.archived&&!c.in_folder&&!loanFor(c.id)&&!(state.settings.require_revision&&(c.front_revision||c.back_revision));
+}
 function portalPlanCardButton(c){
+ if(commonPublicationMode())return commonPublicationAllowed(c)?`<button type="button" data-action="portal-publish-common" data-id="${esc(c.id)}">${ui('Gør ledigt i Portal')}</button>`:'';
  return portalPlanCardAllowed(c)?`<button type="button" data-action="portal-plan-card" data-id="${esc(c.id)}">${ui('Gem som Portal-kladde')}</button>`:'';
 }
 function dailyPortalSuggestions(cards){
- const visible=cards.filter(portalPlanCardAllowed);
+ const publishing=commonPublicationMode();
+ const visible=cards.filter(publishing?commonPublicationAllowed:portalPlanCardAllowed);
  if(!visible.length)return '';
  const remaining=20-state.settings.portal_setup.planned_portal_cards.length;
  return `<section class="panel" data-portal-card-plan data-daily-portal-suggestions aria-labelledby="daily-portal-suggestions-title">
  <h2 id="daily-portal-suggestions-title">${ui('Forslag til Portal')}</h2>
- <p class="hint">${ui('Forslagene er andre kort end dem til papirmappen. De gemmes kun som kladder i Desktop.')}</p>
+ <p class="hint">${ui(publishing?'Gør ét kort ad gangen ledigt for godkendte brugere i Portal.':'Forslagene er andre kort end dem til papirmappen. De gemmes kun som kladder i Desktop.')}</p>
  <ul>${visible.map(c=>`<li><b>${esc(c.number)}</b> · ${esc(c.name||c.kind)} ${portalPlanCardButton(c)}</li>`).join('')}</ul>
- ${visible.length>1?`<button type="button" data-action="portal-plan-all"${remaining<visible.length?' disabled':''}>${ui('Læg alle forslag klar til Portal')}</button>
- ${remaining<visible.length?`<p class="hint">${ui('Der er ikke plads til alle forslag. Fjern først kort fra klargøring.')}</p>`:''}`:''}
+ ${!publishing&&visible.length>1?`<button type="button" data-action="portal-plan-all"${remaining<visible.length?' disabled':''}>${ui('Læg alle forslag klar til Portal')}</button>
+ ${!publishing&&remaining<visible.length?`<p class="hint">${ui('Der er ikke plads til alle forslag. Fjern først kort fra klargøring.')}</p>`:''}`:''}
  <p class="hint" role="status" data-portal-plan-status></p></section>`;
 }
 function territoryPortalTools(){
@@ -901,7 +912,8 @@ function portalCardPlan(setup,selectedCard=null){
  if(!Array.isArray(setup.planned_portal_cards))return '';
  const planned=new Set(setup.planned_portal_cards);
  const all=(state.cards||[]);
- const cards=portalPlanCards(setup);
+ const publishing=commonPublicationMode();
+ const cards=publishing?all.filter(commonPublicationAllowed):portalPlanCards(setup);
  const suggested=portalPlanSuggestions(cards), suggestedIds=new Set(suggested.map(c=>c.id));
  const option=card=>`<option value="${esc(card.id)}"${card.id===selectedCard?' selected':''}>${esc(card.number)} · ${esc(card.name||'')}</option>`;
  const queue=[...planned].filter(id=>!all.find(c=>c.id===id)?.haos_paper_blocked).map(id=>{
@@ -910,13 +922,13 @@ function portalCardPlan(setup,selectedCard=null){
   return `<li>${esc(title)} <button type="button" data-portal-unplan="${esc(id)}">${ui('Fjern fra klargøring')}</button></li>`;
  });
  return `<section class="settingsSection" data-portal-card-plan${selectedCard?' data-portal-plan-dialog':''}>
- <h3>${ui('Kladdeliste til Portal')}</h3>
- <p class="hint">${ui('Valgene gemmes kun i Desktop. Kortene bliver ikke synlige i Portal eller spærret for papirudlån endnu.')}</p>
+ <h3>${ui(publishing?'Ledige kort i Portal':'Kladdeliste til Portal')}</h3>
+ <p class="hint">${ui(publishing?'Kortet vises først i Portal, når Portal har kvitteret.':'Valgene gemmes kun i Desktop. Kortene bliver ikke synlige i Portal eller spærret for papirudlån endnu.')}</p>
  ${!selectedCard&&queue.length?`<ul>${queue.join('')}</ul>`:''}
  ${cards.length?`<form id="portalCardPlanForm"><label>${ui('Distriktskort')} <select name="card_id" required><option value="">${ui('Vælg kort')}</option>
  ${suggested.length?`<optgroup label="${esc(I18n.text('Forslag til Portal'))}">${suggested.map(option).join('')}</optgroup>`:''}
  ${cards.filter(card=>!suggestedIds.has(card.id)).map(option).join('')}</select></label>
- <button type="submit">${ui('Gem som Portal-kladde')}</button></form>`:''}
+ <button type="submit">${ui(publishing?'Gør ledigt i Portal':'Gem som Portal-kladde')}</button></form>`:''}
  <p class="hint" role="status" data-portal-plan-status></p>
  </section>`;
 }
@@ -933,11 +945,43 @@ async function savePortalCardPlan(button, card_id, planned){
  }catch(error){if(output.isConnected)output.textContent=error.message;}
  finally{button.disabled=false;}
 }
+async function publishCommonCard(button,id){
+ if(button.disabled||!commonPublicationAllowed(card(id)))return;
+ button.disabled=true;
+ try{
+  const preview=await (await api('/api/portal/card-preview',{card_id:id,publish_common:true})).json();
+  const confirmable=()=>button.isConnected&&commonPublicationAllowed(card(id))&&
+   (button.form===null||button.form.elements.card_id?.value===id);
+  if(!confirmable())return;
+  if(preview?.audience!=='congregation'||typeof preview.confirmation!=='string'||typeof preview.card!=='string')
+   throw new RequestError('Portal kunne ikke bekræfte kortet.');
+  if(!window.confirm(preview.card+' · '+I18n.text('Fælles kortliste i Portal')+'\n'+
+    I18n.text('Bekræft, at papirkortet er taget ud af omløb.'))||!confirmable())return;
+  const result=await (await api('/api/portal/card-issue',{confirmation:preview.confirmation,paper_removed:true})).json();
+  if(result?.status==='receipt_unknown'){
+   const error=new RequestError('Kvitteringen mangler. Kontrollér kortets digitale status, før du prøver igen.','response');
+   WriteGuard.requireRefresh(error);
+   throw error;
+  }
+  if(result?.status!=='received')throw new RequestError('Kortet blev ikke sendt.');
+  const dialog=button.closest('[data-portal-plan-dialog]');
+  if(dialog&&button.isConnected)closeDialog();
+  await refresh();
+  saved(result.members_pending===true?
+   I18n.text('Portal har kortet. Nogle konti afventer stadig tilknytning.'):
+   I18n.text('Kortet er ledigt i Portal.'));
+ }catch(error){if(!WriteGuard.uncertain&&!WriteGuard.needsReview)toast(error);failed(error);}
+ finally{button.disabled=false;}
+}
 document.addEventListener('submit',event=>{
  const form=event.target;
  if(form.id!=='portalCardPlanForm')return;
  event.preventDefault();
- if(form.reportValidity())void savePortalCardPlan(form.querySelector('button'),form.elements.card_id.value,true);
+ if(form.reportValidity()){
+  const button=form.querySelector('button'),id=form.elements.card_id.value;
+  if(commonPublicationMode())void publishCommonCard(button,id);
+  else void savePortalCardPlan(button,id,true);
+ }
 });
 document.addEventListener('click',event=>{
  const button=event.target.closest('[data-portal-unplan]');
@@ -3420,6 +3464,7 @@ case 'portal-plan-all':{
  await savePortalCardPlan(target,picked,true);
  break;
 }
+case 'portal-publish-common':await publishCommonCard(target,d.id);break;
 case 'portal-plan-card':{
  const c=card(d.id);
  if(c&&portalPlanCardAllowed(c))openDialog(portalCardPlan(state.settings.portal_setup,c.id));
