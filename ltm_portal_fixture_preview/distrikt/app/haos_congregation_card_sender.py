@@ -109,9 +109,14 @@ def _assert_pending_first_account(store, *, peers, connection, credential_id, bi
 
 
 
+class CommonPublicationAnchorUnavailable(ValueError):
+    """The reviewed account that anchors the existing journal is unavailable."""
+
+
 def choose_congregation_publication_member(link, *, peers, credential_id, witness_key, deadline,
                                          approved, appending):
     """Choose existing journal provenance, not a recipient. Never enroll or reserve here."""
+    from contextlib import ExitStack
     import json
     import os
     from .haos_card_workspace import _open_haos_desktop_card_store
@@ -120,39 +125,49 @@ def choose_congregation_publication_member(link, *, peers, credential_id, witnes
     from portal.haos_peer_transport import _read
     from portal.haos_targeted_reservation import decode_targeted_offer
 
+    from portal.card_diagnostics import observe_common_preflight
+
     require(os.environ.get("LTM_CONGREGATION_CARD_REHEARSAL")=="1" and monotonic()<deadline
             and type(appending) is bool and type(approved) is tuple and len(approved)>0)
     before = peers.authorize_transport(link,credential_id)
     link.settimeout(min(deadline-monotonic(),3))
     link.sendall(CONGREGATION_APPEND_CAPABILITY if appending else CONGREGATION_CAPABILITY)
-    with _open_haos_desktop_card_store(link,peers=peers,credential_id=credential_id,deadline=deadline) as store:
-        signal = _read(link,1,deadline)
+    with ExitStack() as stack:
+        with observe_common_preflight("desktop","LTM-CARD-342"):
+            store = stack.enter_context(_open_haos_desktop_card_store(
+                link,peers=peers,credential_id=credential_id,deadline=deadline))
+        with observe_common_preflight("desktop","LTM-CARD-343"):
+            signal = _read(link,1,deadline)
         outbox = store._desktop_outbox
         with outbox.lock:
-            current = outbox.verify()
-            high = delivery_high(outbox.db)
-            if appending:
-                require(current["stream_sequence"]==high==4 and signal==b"1")
-                target,_ = decode_targeted_offer(_targeted_journal_offer(outbox.db,current,2))
-                member = target.account_id,target.publisher_id
-            else:
-                mode = _first_common_offer_history(current,high,signal,
-                    pending_account=current["stream_sequence"]==1 and high==0)
-                if mode=="empty":
-                    member = None
+            with observe_common_preflight("desktop","LTM-CARD-340"):
+                current = outbox.verify()
+                high = delivery_high(outbox.db)
+                if appending:
+                    require(current["stream_sequence"]==high==4 and signal==b"1")
+                    target,_ = decode_targeted_offer(_targeted_journal_offer(outbox.db,current,2))
+                    member = target.account_id,target.publisher_id
                 else:
-                    row = outbox.db.execute("SELECT body FROM d20_events WHERE sequence=1").fetchone()
-                    require(row is not None)
-                    event = json.loads(row[0])
-                    require(event["event_type"]=="authorization.snapshot")
-                    member = tuple(event["payload"][k] for k in ("account_id","publisher_id"))
+                    mode = _first_common_offer_history(current,high,signal,
+                        pending_account=current["stream_sequence"]==1 and high==0)
+                    if mode=="empty":
+                        member = None
+                    else:
+                        row = outbox.db.execute("SELECT body FROM d20_events WHERE sequence=1").fetchone()
+                        require(row is not None)
+                        event = json.loads(row[0])
+                        require(event["event_type"]=="authorization.snapshot")
+                        member = tuple(event["payload"][k] for k in ("account_id","publisher_id"))
             if member is None:
                 selected = approved[0]
             else:
                 row = outbox.db.execute("SELECT local_publisher_id FROM d20_accounts WHERE account_id=? AND publisher_id=?",
                                         member).fetchone()
-                require(row is not None and row[0] in approved)
-                selected = row[0]
+                with observe_common_preflight("desktop","LTM-CARD-341"):
+                    if row is None or row[0] not in approved:
+                        raise CommonPublicationAnchorUnavailable(
+                            "Portal-adgangen bag den eksisterende korthistorik kan ikke bekræftes. Intet kort er reserveret.")
+                    selected = row[0]
             require(outbox.verify()==current)
         require(monotonic()<deadline and peers.authorize_transport(link,credential_id)==before)
     return selected
