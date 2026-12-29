@@ -1,0 +1,482 @@
+diff --git a/distrikt/app/haos_congregation_card_sender.py b/distrikt/app/haos_congregation_card_sender.py
+index 71f1573..3d3d98f 100644
+--- a/distrikt/app/haos_congregation_card_sender.py
++++ b/distrikt/app/haos_congregation_card_sender.py
+@@ -79,6 +79,35 @@ def send_committed_congregation(connection, *, peers, credential_id, witness_key
+             return _accept_committed_ack(attempt,response,receipt,recheck=authorize)
+ 
+ 
++def _first_common_offer_history(current, delivered, portal_signal, *, pending_account):
++    """Distinguish a lost reply from an incompatible journal without writing either."""
++    require(type(delivered) is int and type(pending_account) is bool)
++    position = (current["stream_sequence"],delivered,portal_signal)
++    if position == (0,0,b"1"):
++        return "empty"
++    if position == (1,1,b"2"):
++        return "account_acknowledged"
++    require(pending_account and position in ((1,0,b"1"),(1,0,b"2")))
++    return "account_receipt_pending"
++
++
++def _assert_pending_first_account(store, *, peers, connection, credential_id, binding, reviewed_actor):
++    from datetime import datetime, timezone
++    from assignment_sync import _capture_snapshot as capture_account
++    from portal.haos_card_account_intake import _account_source
++    from haos_card_authorization import ExpiredFirstCardApproval
++
++    require(type(reviewed_actor) is tuple and len(reviewed_actor)==4)
++    account,publisher,group,verify = reviewed_actor
++    require(callable(verify))
++    snapshot = capture_account(store,peers,connection,credential_id)
++    _,event,target = _account_source(canonical(snapshot),binding)
++    require((target.account_id,target.publisher_id,target.group_id)==(account,publisher,group))
++    if datetime.now(timezone.utc)>=datetime.fromisoformat(event["payload"]["expires_at"].replace("Z","+00:00")):
++        raise ExpiredFirstCardApproval("Den ventende kortgodkendelse er udløbet. Intet kort er reserveret.")
++    verify()
++
++
+ def check_congregation_first_offer_pair(connection, *, peers, credential_id, witness_key, deadline,
+                                         reviewed_actor=None):
+     """Require both peers to agree on empty or first-account-only history."""
+@@ -100,9 +129,12 @@ def check_congregation_first_offer_pair(connection, *, peers, credential_id, wit
+                 and authorize() == before)
+         current = store._desktop_outbox.verify()
+         high = delivery_high(store.db)
+-        require(current["stream_sequence"] == high and high in (0,1)
+-                and _read(connection,1,deadline) == (b"1" if high == 0 else b"2"))
+-        if high == 1:
++        pending = current["stream_sequence"]==1 and high==0
++        mode = _first_common_offer_history(current,high,_read(connection,1,deadline),pending_account=pending)
++        if mode == "account_receipt_pending":
++            _assert_pending_first_account(store,peers=peers,connection=connection,
++                credential_id=credential_id,binding=before,reviewed_actor=reviewed_actor)
++        if mode == "account_acknowledged":
+             from desktop_directory import read_delivered_account_scope
+ 
+             require(type(reviewed_actor) is tuple and len(reviewed_actor) == 4)
+@@ -110,7 +142,7 @@ def check_congregation_first_offer_pair(connection, *, peers, credential_id, wit
+             read_delivered_account_scope(store,account_id=account,publisher_id=publisher,group_id=group,
+                                          role="publisher",_normal_haos=True,_current_review=verify)
+         authorize()
+-    return "empty" if high == 0 else "account_acknowledged"
++    return mode
+ 
+ 
+ def rehearse_first_congregation_offer(store,accounts,journal,token,*,publisher_id,expected,
+@@ -139,6 +171,27 @@ def rehearse_first_congregation_offer(store,accounts,journal,token,*,publisher_i
+         return send_committed_first_card_account(link,**wire,_prepare=lambda checked:stage_normal_first_card_account(
+             checked,store,accounts,journal,token,deadline=wire["deadline"],**args))
+ 
++    def recover_first_receipt(link,**wire):
++        # Do not keep the ordinary Store/account locks during the exchange:
++        # Portal may ask the Desktop account worker for the same live scope.
++        from distrikt.app.haos_peer_registry import HAOSDesktopCardPeerRegistry
++        from portal.peer_pairing import Binding
++
++        peers, credential_id = wire["peers"],wire["credential_id"]
++        observed = peers.authorize_transport(link,credential_id)
++        require(type(peers) is HAOSDesktopCardPeerRegistry)
++        binding = Binding(*(getattr(observed,key) for key in Binding.__dataclass_fields__)).checked()
++
++        def verify_pending(checked):
++            with journal.checked_live_card_target(store,accounts,token,deadline=wire["deadline"],**args) as (access,verify):
++                require((access.account_id,access.publisher_id,access.group_id,store.revision)==
++                        (expected.account_id,expected.publisher_id,expected.group_id,expected.workspace_revision))
++                require(delivery_high(checked.db)==0)
++                _assert_pending_first_account(checked,peers=peers,connection=link,credential_id=credential_id,
++                    binding=binding,reviewed_actor=(access.account_id,access.publisher_id,access.group_id,verify))
++
++        return send_committed_first_card_account(link,**wire,_prepare=verify_pending)
++
+     def issue(link,**wire):
+         return send_committed_congregation(link,**wire,_prepare=lambda checked:freeze_fictional_desktop_card(
+             checked,store,accounts,journal,token,expected=expected,paper_removed=True,congregation=True,
+@@ -152,9 +205,11 @@ def rehearse_first_congregation_offer(store,accounts,journal,token,*,publisher_i
+                 reviewed_actor=(access.account_id,access.publisher_id,access.group_id,verify))
+ 
+     state = _run_pending_exchange(preflight,deadline=deadline)
+-    require(state in ("empty","account_acknowledged"))
++    require(state in ("empty","account_acknowledged","account_receipt_pending"))
+     if state == "empty":
+         require(_run_pending_exchange(first,deadline=deadline)["contiguous_sequence"] == 1)
++    elif state == "account_receipt_pending":
++        require(_run_pending_exchange(recover_first_receipt,deadline=deadline)["contiguous_sequence"] == 1)
+     result = _run_pending_exchange(issue,deadline=deadline)
+     require(result["contiguous_sequence"] == 4)
+     return result
+diff --git a/distrikt/app/haos_normal_desktop_issue.py b/distrikt/app/haos_normal_desktop_issue.py
+index 531b0e6..73413f2 100644
+--- a/distrikt/app/haos_normal_desktop_issue.py
++++ b/distrikt/app/haos_normal_desktop_issue.py
+@@ -937,8 +937,9 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
+                         target.card_id in _planned_portal_cards(store.require("settings","config"))
+                         and not _paper_fence(deployment_root,target.card_id))
+             if expand or common:
+-                require(target.card_id in _planned_portal_cards(store.require("settings","config"))
+-                        and not _paper_fence(deployment_root,target.card_id))
++                if target.card_id not in _planned_portal_cards(store.require("settings","config")):
++                    raise ValueError("Klargør det valgte kort til Portal i Distrikter, før det udleveres digitalt.")
++                require(not _paper_fence(deployment_root,target.card_id))
+             if shared:
+                 if (alternate.group_id != target.group_id or alternate.workspace_revision != store.revision
+                         or alternate.account_id == target.account_id):
+@@ -966,13 +967,16 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
+                 raise ValueError(unavailable)
+             try:
+                 if common:
+-                    gate = HAOSVersionGate.load(deployment_root,role="desktop")
+-                    with server.portal_probe_lock:
++                    from portal.card_diagnostics import observe_common_preflight
++
++                    with observe_common_preflight("desktop","LTM-CARD-320"):
++                        gate = HAOSVersionGate.load(deployment_root,role="desktop")
++                    with observe_common_preflight("desktop","LTM-CARD-321"), server.portal_probe_lock:
+                         pointer = read_verified_portal_pointer()
+ 
+                     def check_common(link,**wire):
+-                        with journal.checked_live_card_target(store,accounts,token,
+-                                publisher_id=request["publisher_id"],gate=gate,portal_pointer=pointer,
++                        with observe_common_preflight("desktop","LTM-CARD-322"), journal.checked_live_card_target(
++                                store,accounts,token,publisher_id=request["publisher_id"],gate=gate,portal_pointer=pointer,
+                                 deadline=wire["deadline"]) as (access,verify):
+                             require((access.account_id,access.publisher_id,access.group_id,store.revision) ==
+                                     (target.account_id,target.publisher_id,target.group_id,target.workspace_revision))
+@@ -982,11 +986,17 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
+                             return check_congregation_first_offer_pair(link,**wire,
+                                 reviewed_actor=(access.account_id,access.publisher_id,access.group_id,verify))
+ 
+-                    observed = _run_pending_exchange(check_common,deadline=monotonic()+7)
+-                    require(observed is True if predecessor is not None else observed in ("empty","account_acknowledged"))
++                    with observe_common_preflight("desktop","LTM-CARD-323"):
++                        observed = _run_pending_exchange(check_common,deadline=monotonic()+7)
++                        require(observed is True if predecessor is not None else
++                                observed in ("empty","account_acknowledged","account_receipt_pending"))
+                 else:
+                     require(_run_pending_exchange(check_empty_shared_group_pair,deadline=monotonic()+7) is True)
+             except (OSError,ValueError,TypeError,RuntimeError) as error:
++                from haos_card_authorization import ExpiredFirstCardApproval
++
++                if isinstance(error,ExpiredFirstCardApproval):
++                    raise ValueError("Den ventende kortgodkendelse er udløbet. Der er ikke reserveret et kort.") from error
+                 raise ValueError(unavailable) from error
+             finally:
+                 active.release()
+diff --git a/distrikt/operator_legacy_import.py b/distrikt/operator_legacy_import.py
+index 7541214..5ffaebb 100644
+--- a/distrikt/operator_legacy_import.py
++++ b/distrikt/operator_legacy_import.py
+@@ -156,6 +156,7 @@ def _matches_operator_proof(stored, record):
+         "2.0.0-beta.10":"f8ab8a3c1d494e59c39a22d3139ea7f8d4857369",
+         "2.0.0-beta.11":"d8c3e4aff440d90cf6919e0042d466d03ab51185",
+         "2.0.0-beta.12":"8fe2157002799452d608603c3bc0ea5ce72d30cb",
++        "2.0.0-beta.13":"cca068092e423dfb159569427cb2dff742f860e1",
+     }
+     allowed = {
+         "2.0.0-beta.3":("2.0.0-beta.2",),
+@@ -169,7 +170,8 @@ def _matches_operator_proof(stored, record):
+         "2.0.0-beta.10":tuple(v for v in prior if v not in ("2.0.0-beta.10","2.0.0-beta.11")),
+         "2.0.0-beta.11":tuple(v for v in prior if v != "2.0.0-beta.11"),
+         "2.0.0-beta.12":tuple(v for v in prior if v != "2.0.0-beta.12"),
+-        "2.0.0-beta.13":tuple(prior),
++        "2.0.0-beta.13":tuple(v for v in prior if v != "2.0.0-beta.13"),
++        "2.0.0-beta.14":tuple(prior),
+     }.get(record["target"], ())
+     return any(stored == dict(record,target=target,revision=prior[target]) for target in allowed)
+ 
+diff --git a/distrikt/paired_runtime.py b/distrikt/paired_runtime.py
+index 751a93d..d4038c4 100644
+--- a/distrikt/paired_runtime.py
++++ b/distrikt/paired_runtime.py
+@@ -103,7 +103,9 @@ def _write_once(path, payload):
+ 
+ _NORMAL_PREVIOUS_PROFILE_ADMISSIONS = {
+     # The published Beta 12 preparation used this exact source tree.
+-    "2.0.0-beta.13": "8fe2157002799452d608603c3bc0ea5ce72d30cb",
++    "2.0.0-beta.13": ("8fe2157002799452d608603c3bc0ea5ce72d30cb",),
++    "2.0.0-beta.14": ("8fe2157002799452d608603c3bc0ea5ce72d30cb",
++                      "cca068092e423dfb159569427cb2dff742f860e1"),
+ }
+ 
+ 
+@@ -139,8 +141,8 @@ def paired_existing_profile(volume, revision, *, normal_version=None):
+     with sentinel.open("rb") as source:
+         marker = source.read(66)
+     saved = json.loads(raw)
+-    previous = _NORMAL_PREVIOUS_PROFILE_ADMISSIONS.get(normal_version)
+-    candidates = (expected,) if previous is None else (expected,dict(expected,candidate=previous))
++    previous = _NORMAL_PREVIOUS_PROFILE_ADMISSIONS.get(normal_version,())
++    candidates = (expected, *(dict(expected,candidate=revision) for revision in previous))
+     if (len(raw)>2048 or type(saved) is not dict or saved.keys()!=expected.keys()|{"profile_identity"}
+             or not any(all(saved[k]==v for k,v in allowed.items()) for allowed in candidates)
+             or not re.fullmatch(r"[a-f0-9]{64}\n",marker.decode("ascii"))
+@@ -769,8 +771,9 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
+                             if checked.get("status") != "verified_read_only":
+                                 raise ValueError("Unconfirmed catalog restart")
+                             return "verified_read_only", None, candidate
+-                        probe = probe_current_desktop_card_versions if current else probe_desktop_card_startup
+-                        return probe(), None, candidate
++                        status = (probe_current_desktop_card_versions() if current else
++                                  probe_desktop_card_startup(existing_journal=normal_private_beta))
++                        return status, None, candidate
+                     except (ValueError, OSError, TypeError, RuntimeError, SQLiteError):
+                         return "unverified", reasons[0] if reasons else None, candidate
+ 
+@@ -810,7 +813,9 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
+                             print("LTM-CATALOG-COLD-RECOVERY "+("verified-read-only" if
+                                 status == "verified_read_only" else "unverified"),flush=True)
+                         if status == "unverified":
+-                            print("Kortlagrenes startversion kunne ikke bekræftes. Login fortsætter.",flush=True)
++                            print("De gemte kortversioner kunne ikke bekræftes. Login fortsætter.",flush=True)
++                        elif status == "verified_read_only":
++                            print("De gemte kortversioner er bekræftet. Kortudlevering er ikke testet.",flush=True)
+                         elif status == "verified_baseline":
+                             print("Begge kortlagres startversion er bekræftet. Kort synkroniseres ikke endnu.",flush=True)
+                         elif status == "not_configured" and normal_private_beta:
+diff --git a/distrikt/portal/card_diagnostics.py b/distrikt/portal/card_diagnostics.py
+index b68e3d7..5048534 100644
+--- a/distrikt/portal/card_diagnostics.py
++++ b/distrikt/portal/card_diagnostics.py
+@@ -22,6 +22,14 @@ _CODES = {
+     "LTM-CARD-311": "desktop-first-account",
+     "LTM-CARD-312": "desktop-card-delivery",
+     "LTM-CARD-313": "desktop-first-account-expired",
++    "LTM-CARD-320": "desktop-common-version-settings",
++    "LTM-CARD-321": "desktop-common-portal-pointer",
++    "LTM-CARD-322": "desktop-common-live-publisher",
++    "LTM-CARD-323": "desktop-common-pair-preflight",
++    "LTM-CARD-324": "portal-common-capability",
++    "LTM-CARD-325": "portal-common-journal",
++    "LTM-CARD-326": "portal-common-history",
++    "LTM-CARD-327": "portal-common-witness",
+ }
+ _RESULTS = frozenset({
+     "ok", "not-confirmed", "rejected", "journal-unconfirmed", "stage-failed",
+@@ -76,6 +84,18 @@ def emit_card_event(role, code, result, *, revision=None, desktop=None, portal=N
+         pass
+ 
+ 
++@contextmanager
++def observe_common_preflight(role, code):
++    """Report a fixed failing step, without logging the exception or request."""
++    try:
++        yield
++    except Exception as error:
++        result = ("witness-timeout" if isinstance(error, TimeoutError) else
++                  "witness-connection-failed" if isinstance(error, ConnectionError) else "not-confirmed")
++        emit_card_event(role, code, result)
++        raise
++
++
+ @contextmanager
+ def observe_desktop_card_failure(code, *, classify=None):
+     """Report only a fixed phase and result; preserve the original exception."""
+diff --git a/distrikt/portal/haos_card_startup.py b/distrikt/portal/haos_card_startup.py
+index face3b1..e0158d5 100644
+--- a/distrikt/portal/haos_card_startup.py
++++ b/distrikt/portal/haos_card_startup.py
+@@ -695,8 +695,11 @@ class _CardCheck(socketserver.BaseRequestHandler):
+         if request in (CONGREGATION_CAPABILITY,CONGREGATION_APPEND_CAPABILITY,CONGREGATION_CARD,_COMMON_MEMBER,_COMMON_CLAIM):
+             # Unavailable to ordinary installations until both member reads
+             # and the full card lifecycle are wired and exercised.
+-            require(getattr(server,"_fictional_congregation_card_rehearsal",False) is True
+-                    and server.runtime is not None)
++            from .card_diagnostics import observe_common_preflight
++
++            with observe_common_preflight("portal","LTM-CARD-324"):
++                require(getattr(server,"_fictional_congregation_card_rehearsal",False) is True
++                        and server.runtime is not None)
+             from .haos_card_activation import _authorize_portal
+             from .haos_card_journal import _negotiate_portal_card_journal, _open_portal_card_snapshot
+ 
+@@ -705,8 +708,10 @@ class _CardCheck(socketserver.BaseRequestHandler):
+             with open(private_key_path(secret),"rb") as file:
+                 key = file.read(33)
+             require(len(key) == 32)
+-            readiness,_ = _negotiate_portal_card_journal(link,deadline=deadline,**inputs)
+-            with _open_portal_card_snapshot(server.registry,binding) as (db,current):
++            with observe_common_preflight("portal","LTM-CARD-325"):
++                readiness,_ = _negotiate_portal_card_journal(link,deadline=deadline,**inputs)
++            with observe_common_preflight("portal","LTM-CARD-326"), _open_portal_card_snapshot(
++                    server.registry,binding) as (db,current):
+                 observed = current()
+                 from .haos_congregation_member import MAX_COMMON_SEQUENCE
+ 
+@@ -724,7 +729,8 @@ class _CardCheck(socketserver.BaseRequestHandler):
+                          USING(card_id,generation) WHERE l.active=1 AND l.account_id=r.account_id
+                            AND l.publisher_id=r.publisher_id""").fetchone() == (1,))
+                 _authorize_portal(db,link,**inputs)
+-                require(readiness.participant("portal")("verify",None,observed) is True)
++                with observe_common_preflight("portal","LTM-CARD-327"):
++                    require(readiness.participant("portal")("verify",None,observed) is True)
+                 _authorize_portal(db,link,**inputs)
+             if request == CONGREGATION_CAPABILITY:
+                 link.sendall(b"1" if observed["state"]["watermark"] == 0 else b"2")
+@@ -947,8 +953,11 @@ def serve_portal_card_startup(*, runtime=None, catalog_followup_opt_in=False, ca
+             thread.join(timeout=3)
+ 
+ 
+-def probe_desktop_card_startup():
+-    """Only report verified when both signed baselines and the witness agree."""
++def probe_desktop_card_startup(*, existing_journal=False):
++    """Ordinary restart checks the sealed current journals, not the creation baseline."""
++    require(type(existing_journal) is bool)
++    if existing_journal:
++        return probe_current_desktop_card_versions()
+     return _desktop_card_check(_REQUEST)
+ 
+ 
+diff --git a/tests/test_beta13_pending_account_resume.py b/tests/test_beta13_pending_account_resume.py
+new file mode 100644
+index 0000000..639de84
+--- /dev/null
++++ b/tests/test_beta13_pending_account_resume.py
+@@ -0,0 +1,72 @@
++"""Receive an existing first-account receipt before allowing any card write."""
++from contextlib import nullcontext
++from datetime import datetime, timedelta, timezone
++from types import SimpleNamespace
++import unittest
++from unittest.mock import patch
++
++from distrikt.app.desktop_outbox import OutboxQuarantined
++from distrikt.app.haos_congregation_card_sender import (
++    _assert_pending_first_account, _first_common_offer_history, rehearse_first_congregation_offer)
++from haos_card_authorization import ExpiredFirstCardApproval
++from haos_card_offer import CardOfferCandidate
++
++
++class PendingFirstAccountTests(unittest.TestCase):
++    def test_only_exact_first_event_can_resume(self):
++        for signal in (b"1",b"2"):
++            self.assertEqual(_first_common_offer_history({"stream_sequence":1},0,signal,pending_account=True),
++                             "account_receipt_pending")
++        self.assertEqual(_first_common_offer_history({"stream_sequence":0},0,b"1",pending_account=False),"empty")
++        self.assertEqual(_first_common_offer_history({"stream_sequence":1},1,b"2",pending_account=False),
++                         "account_acknowledged")
++        for epoch,delivered,signal,pending in ((1,0,b"1",False),(1,0,b"?",True),(4,0,b"2",True),
++                                               (1,1,b"1",False),(0,0,b"2",False)):
++            with self.assertRaises(OutboxQuarantined):
++                _first_common_offer_history({"stream_sequence":epoch},delivered,signal,pending_account=pending)
++
++    def test_a_pending_record_cannot_switch_publisher_or_extend_its_lease(self):
++        active = datetime.now(timezone.utc)+timedelta(seconds=30)
++        live = SimpleNamespace(account_id="a",publisher_id="p",group_id="g")
++        reviewed = []
++        args = dict(peers=None,connection=None,credential_id=None,binding=None,
++                    reviewed_actor=("a","p","g",lambda:reviewed.append(True)))
++        with (patch("assignment_sync._capture_snapshot",return_value={}),
++              patch("portal.haos_card_account_intake._account_source") as snapshot):
++            def event(stamp):
++                return {"payload":{"expires_at":stamp.isoformat()}}
++            snapshot.return_value = None,event(active),live
++            _assert_pending_first_account(None,**args)
++            self.assertEqual(reviewed,[True])
++            snapshot.return_value = None,event(active),SimpleNamespace(account_id="a",publisher_id="wrong",group_id="g")
++            with self.assertRaises(OutboxQuarantined):
++                _assert_pending_first_account(None,**args)
++            snapshot.return_value = None,event(active-timedelta(seconds=60)),live
++            with self.assertRaises(ExpiredFirstCardApproval):
++                _assert_pending_first_account(None,**args)
++            self.assertEqual(reviewed,[True])
++
++    def test_receipt_must_be_confirmed_before_issuing_the_card(self):
++        from time import monotonic
++
++        app = "distrikt.app."
++        choice = CardOfferCandidate("00000000-0000-4000-8000-000000000001","a","p","g",3)
++        profile = SimpleNamespace(revision=3,require=lambda *_:{"haos_portal_card_plan":[choice.card_id]})
++        actor = SimpleNamespace(account_id="a",publisher_id="p",group_id="g")
++        source = SimpleNamespace(checked_live_card_target=lambda *a,**k:nullcontext((actor,lambda:None)))
++        args = dict(publisher_id="actor",expected=choice,paper_removed=True,gate=None,portal_pointer=None,
++                    deadline=monotonic()+5)
++        with (patch.dict("os.environ",{"LTM_CONGREGATION_CARD_REHEARSAL":"1"}),
++              patch(app+"haos_reviewed_card_sender._run_pending_exchange") as exchange,
++              patch("haos_card_offer._eligible_card"),patch("haos_normal_desktop_issue._check_first_card_content")):
++            exchange.side_effect=["account_receipt_pending",{"contiguous_sequence":0}]
++            with self.assertRaises(OutboxQuarantined):
++                rehearse_first_congregation_offer(profile,None,source,None,**args)
++            self.assertEqual([row.args[0].__name__ for row in exchange.call_args_list],
++                             ["preflight","recover_first_receipt"])
++            exchange.reset_mock()
++            exchange.side_effect=["account_receipt_pending",{"contiguous_sequence":1},{"contiguous_sequence":4}]
++            self.assertEqual(rehearse_first_congregation_offer(profile,None,source,None,**args),
++                             {"contiguous_sequence":4})
++            self.assertEqual([row.args[0].__name__ for row in exchange.call_args_list],
++                             ["preflight","recover_first_receipt","issue"])
+diff --git a/tests/test_beta14_protected_profile.py b/tests/test_beta14_protected_profile.py
+new file mode 100644
+index 0000000..948aed4
+--- /dev/null
++++ b/tests/test_beta14_protected_profile.py
+@@ -0,0 +1,71 @@
++"""Upgrade an already admitted Beta 12 profile in place, or fail closed."""
++from contextlib import closing
++from datetime import date
++from hashlib import sha256
++import json
++from pathlib import Path
++import tempfile
++import unittest
++
++from access import Access
++from store import Store
++from distrikt.paired_runtime import BETA10, TRACK, RECEIPT, inventory, paired_existing_profile
++
++BETA12 = "8fe2157002799452d608603c3bc0ea5ce72d30cb"
++BETA13 = "cca068092e423dfb159569427cb2dff742f860e1"
++BETA14_CANDIDATE = "e"*40
++
++
++class ProtectedWorkspaceTest(unittest.TestCase):
++    def test_protected_beta12_and_13_retain_login_and_loan(self):
++        for previous in (BETA12,BETA13):
++            with self.subTest(previous=previous):
++                self._verify_admission(previous)
++
++    def _verify_admission(self, previous):
++        with tempfile.TemporaryDirectory() as work:
++            volume = Path(work)
++            root, deployment = volume/TRACK, volume/"ltm-deployment"
++            deployment.mkdir(mode=0o700)
++            with closing(Store(root)) as source:
++                card = source.mutate("card.save",{"number":"700","name":"Earlier fictional card"})["id"]
++                actor = source.mutate("publisher.save",{"name":"Fictional publisher","group":"Example"})["id"]
++                source.mutate("loan.issue",{"card_id":card,"publisher_id":actor,
++                                            "from_box":True,"date":date.today().isoformat()})
++            password = "Fictional-only-password-2026"
++            Access(root,password)
++            backup = volume/"fictional-beta10-backup.zip"
++            backup.touch(mode=0o600)
++            backup.write_bytes(b"fixture for the original backup digest")
++            receipt = volume/RECEIPT
++            receipt.touch(mode=0o600)
++            receipt.write_text(json.dumps({"private_fictional":True,"source":BETA10,"candidate":previous,
++                "profile":inventory(root),"backup_sha256":sha256(backup.read_bytes()).hexdigest(),
++                "rollback":"beta10-identical-record-digest"}))
++            # Ordinary first admission must still be exact and consume only its own receipt.
++            with self.assertRaises(ValueError):
++                paired_existing_profile(volume,BETA14_CANDIDATE,normal_version="2.0.0-beta.14")
++            self.assertTrue(receipt.is_file())
++            self.assertEqual(paired_existing_profile(volume,previous),root)
++            self.assertFalse(receipt.exists())
++            proof = deployment/"paired-existing-profile.json"
++            sentinel = root/".ltm-beta1-fictional-profile"
++            watched = [proof,sentinel,backup,root/"access.json"]
++            before = [file.read_bytes() for file in watched]
++
++            for wrong in (None,"2.0.0-beta.12","2.0.0-beta.15"):
++                with self.assertRaises(ValueError):
++                    paired_existing_profile(volume,BETA14_CANDIDATE,normal_version=wrong)
++            for _ in range(2):
++                self.assertEqual(paired_existing_profile(volume,BETA14_CANDIDATE,normal_version="2.0.0-beta.14"),root)
++            self.assertEqual([file.read_bytes() for file in watched],before)
++            self.assertTrue(Access(root).verify(password))
++            with closing(Store(root)) as reopened:
++                self.assertEqual(reopened.active_loan(card)["publisher_id"],actor)
++            for suspect,blob in ((proof,json.dumps(dict(json.loads(before[0]),candidate="a"*40)).encode()),
++                                 (sentinel,("d"*64+"\n").encode()),(backup,b"wrong backup")):
++                original = suspect.read_bytes()
++                suspect.write_bytes(blob)
++                with self.assertRaises(ValueError):
++                    paired_existing_profile(volume,BETA14_CANDIDATE,normal_version="2.0.0-beta.14")
++                suspect.write_bytes(original)
