@@ -35,20 +35,23 @@ jobs:
           carry="$GITHUB_WORKSPACE/scripts/beta13-acknowledged-account.patch"
           test "$(sha256sum "$carry" | cut -d' ' -f1)" = b5eb03dcbd233ab8d7d5d2c512bd44f306254169f31ca369ccb7099250ac5e87
           git apply "$carry"
+          append="$GITHUB_WORKSPACE/scripts/beta13-existing-loan-append.patch"
+          test "$(sha256sum "$append" | cut -d' ' -f1)" = 0977fb31e104ea403bc43e183dd3f0ff067e3b82078f5cd733ef4b633fd080fa
+          git apply "$append"
           mkdir "$RUNNER_TEMP/fixtures"
           git archive "$fixture" tests/integration distrikt/tests scripts/g41-fictional-marker |tar -xf - -C "$RUNNER_TEMP/fixtures"
           ln -s "$RUNNER_TEMP/ltm/distrikt/shared" "$RUNNER_TEMP/fixtures/shared"
           cp -a "$RUNNER_TEMP/fixtures/scripts/g41-fictional-marker/." distrikt/scripts/g41-fictional-marker/
           npm --prefix distrikt/scripts/g41-fictional-marker ci --ignore-scripts --no-audit --no-fund
           python -m pip install --only-binary=:all: -r distrikt/portal/requirements.txt
-      - name: Run paired integration with the actual one-minute wait
+      - name: Run paired integration and existing-loan coexistence
         working-directory: ${{ runner.temp }}/ltm
         shell: bash
         run: |
           set -euo pipefail
           export TMPDIR="$(mktemp -d "$RUNNER_TEMP/card-data.XXXXXX")"
           export PYTHONPATH="$PWD:$PWD/distrikt:$PWD/distrikt/app:$PWD/tests:$RUNNER_TEMP/fixtures/tests/integration"
-          export PYTHONDONTWRITEBYTECODE=1 LTM_G41_WORKERD=1 LTM_CHECK_EXPIRED_COMMON_MEMBER=1 LTM_CHECK_EXPIRED_STARTER=1
+          export PYTHONDONTWRITEBYTECODE=1 LTM_G41_WORKERD=1
           python -m unittest discover -s tests -p 'test_*.py'
           python -m unittest test_haos_card_startup_dispatch test_portal_card_delivery test_portal_d21_durable_sync.DurableAssignmentTests.test_d23_same_day_digital_and_physical_commit_retry
           node --check distrikt/app/app.js

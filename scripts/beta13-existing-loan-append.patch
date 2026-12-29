@@ -1,0 +1,1262 @@
+diff --git a/distrikt/app/assignment_sync.py b/distrikt/app/assignment_sync.py
+index 027aabd..8c22387 100644
+--- a/distrikt/app/assignment_sync.py
++++ b/distrikt/app/assignment_sync.py
+@@ -93,21 +93,31 @@ def _capture_snapshot(store, peer_store, connection, credential_id, *, targeted=
+                 (binding.desktop_id,binding.portal_id,binding.epoch_id,binding.contract_version))
+         group_scope = None
+         extended_history = False
++        legacy = None
+         if congregation is not None:
+-            from desktop_outbox import _congregation_journal_offer
++            from desktop_outbox import _common_append_predecessor,_congregation_journal_offer
+             from portal.haos_congregation_member import MAX_COMMON_SEQUENCE
++            from portal.haos_congregation_reservation import decode_congregation_offer
+ 
++            _,common_batch = decode_congregation_offer(congregation)
++            common_first,common_last = common_batch["from_sequence"],common_batch["to_sequence"]
+             high = delivery_high(outbox.db)
+-            require((current["stream_sequence"],high) == ((high+1,high) if congregation_member else
+-                     (4,1) if pending_owned_card else (high,high))
+-                    and (pending_owned_card or 4 <= high <= MAX_COMMON_SEQUENCE)
+-                    and current["stream_sequence"] <= MAX_COMMON_SEQUENCE
+-                    and congregation == _congregation_journal_offer(outbox.db,current,2,pending=pending_owned_card))
+-            extended_history = high >= 5
++            require((common_first,common_last) in ((2,4),(5,7)))
++            if common_first == 5:
++                require(not congregation_member and (current["stream_sequence"],high) ==
++                        (7,4 if pending_owned_card else 7))
++                _,_,legacy = _common_append_predecessor(outbox.db,current)
++            else:
++                require((current["stream_sequence"],high) == ((high+1,high) if congregation_member else
++                         (4,1) if pending_owned_card else (high,high))
++                        and (pending_owned_card or 4 <= high <= MAX_COMMON_SEQUENCE)
++                        and current["stream_sequence"] <= MAX_COMMON_SEQUENCE)
++                extended_history = high >= 5
++            require(congregation == _congregation_journal_offer(outbox.db,current,common_first,pending=pending_owned_card))
+             if not pending_owned_card:
+                 require(outbox.db.execute("""SELECT 1 FROM main.d21_delivery
+-                    WHERE first_sequence=2 AND last_sequence=4 AND batch_sha256=?""",
+-                    (hashlib.sha256(congregation).hexdigest(),)).fetchone() is not None)
++                    WHERE first_sequence=? AND last_sequence=? AND batch_sha256=?""",
++                    (common_first,common_last,hashlib.sha256(congregation).hexdigest())).fetchone() is not None)
+             require_shared_range(outbox.db,1,1)
+         elif shared_group is not None:
+             from portal.haos_shared_reservation import decode_shared_group_offer, encode_shared_reservation
+@@ -208,18 +218,23 @@ def _capture_snapshot(store, peer_store, connection, credential_id, *, targeted=
+                 inbound = []
+ 
+             if congregation is not None and inbound:
+-                from portal.haos_congregation_reservation import decode_congregation_offer
+                 from portal.haos_congregation_claim_progress import check_common_claim_events
+ 
+-                require(not pending_owned_card and not congregation_member and len(inbound) == 1)
+-                audience,_ = decode_congregation_offer(congregation)
+-                seq,raw,_ = inbound[0]
+-                claim = json.loads(raw)
+-                payload = claim["payload"]
+-                require(seq == 1 and outbox.db.execute("""SELECT 1 FROM main.d20_accounts
+-                    WHERE publisher_id=? AND account_id=?""",(payload["publisher_id"],payload["account_id"])).fetchone())
+-                check_common_claim_events([claim],audience=audience,account_id=payload["account_id"],
+-                                          publisher_id=payload["publisher_id"],stream=delivery_config(outbox.db)[0])
++                if legacy is not None:
++                    require(len(inbound) in ((1,) if pending_owned_card else (1,2))
++                            and inbound[0][0] == 1 and json.loads(inbound[0][1]) == legacy["claim"])
++                    inbound = inbound[1:]
++                if inbound:
++                    require(not pending_owned_card and not congregation_member and len(inbound) == 1)
++                    audience,_ = decode_congregation_offer(congregation)
++                    seq,raw,_ = inbound[0]
++                    claim = json.loads(raw)
++                    payload = claim["payload"]
++                    require(seq == (2 if legacy else 1) and outbox.db.execute("""SELECT 1 FROM main.d20_accounts
++                        WHERE publisher_id=? AND account_id=?""",(payload["publisher_id"],payload["account_id"])).fetchone())
++                    check_common_claim_events([claim],audience=audience,account_id=payload["account_id"],
++                                              publisher_id=payload["publisher_id"],stream=delivery_config(outbox.db)[0],
++                                              sequence=seq)
+                 inbound = []
+ 
+             event = events[0]
+@@ -227,7 +242,7 @@ def _capture_snapshot(store, peer_store, connection, credential_id, *, targeted=
+             admin = [event["event_id"]]
+             wanted_accounts = [(body["account_id"],body["publisher_id"])]
+             if congregation is not None:
+-                for index,extra in enumerate(events[4:],start=5):
++                for index,extra in enumerate(events[common_last:],start=common_last+1):
+                     extra_body = extra["payload"]
+                     require(extra["event_type"] == "authorization.snapshot" and extra["stream_sequence"] == index
+                             and extra_body["enabled"] is True and extra_body["role"] == "publisher"
+@@ -249,7 +264,7 @@ def _capture_snapshot(store, peer_store, connection, credential_id, *, targeted=
+                     and body["enabled"] is True and body["role"] == "publisher"
+                     and not any((inbound,decisions,updates)))
+             if congregation is not None:
+-                require(len(cards) == 1 and cards[0][1] == "reserved")
++                require(len(cards) == (2 if legacy is not None else 1) and all(c[1] == "reserved" for c in cards))
+             elif group_scope is None:
+                 require((body["account_id"],body["publisher_id"],body["group_id"],body["auth_revision"])
+                         == (recipient.account_id,recipient.publisher_id,recipient.group_id,recipient.authorization_revision))
+@@ -259,7 +274,9 @@ def _capture_snapshot(store, peer_store, connection, credential_id, *, targeted=
+                 "SELECT account_id,publisher_id FROM main.d20_accounts LIMIT ?",(len(wanted_accounts)+1,))]
+             require(sorted(mappings) == sorted(wanted_accounts))
+             prior = outbox.db.execute("SELECT commit_id FROM main.d21_delivery WHERE first_sequence=1 AND last_sequence=1").fetchone()
+-            commit = outbox.db.execute("SELECT commit_id FROM main.d21_delivery WHERE first_sequence=2 AND last_sequence=4").fetchone()
++            span = (common_first,common_last) if congregation is not None else (2,4)
++            commit = outbox.db.execute("SELECT commit_id FROM main.d21_delivery WHERE first_sequence=? AND last_sequence=?",
++                                       span).fetchone()
+             require(prior is not None and (commit is None if pending_owned_card else commit is not None))
+             now = datetime.now(timezone.utc)
+             issued, expires = (datetime.fromisoformat(body[k]) for k in ("issued_at","expires_at"))
+@@ -269,7 +286,12 @@ def _capture_snapshot(store, peer_store, connection, credential_id, *, targeted=
+             # The terminal/normal browser exchange carries an already acknowledged
+             # prefix as history. Portal requires a separate current account check.
+             owned = {"directory_delivery_commit":(prior if pending_owned_card else commit)[0]}
+-            if congregation is not None and extended_history:
++            if legacy is not None:
++                owned["legacy_predecessor"] = legacy
++                owned["directory_delivery_commit"] = prior[0]
++                if not pending_owned_card:
++                    owned["common_delivery_commit"] = commit[0]
++            elif congregation is not None and extended_history:
+                 delivered_members = outbox.db.execute("""SELECT first_sequence,last_sequence,commit_id
+                     FROM main.d21_delivery WHERE first_sequence BETWEEN 5 AND ? ORDER BY first_sequence""",(high,)).fetchall()
+                 require([(a,b) for a,b,_ in delivered_members] == [(n,n) for n in range(5,high+1)])
+@@ -414,7 +436,8 @@ def _prepare_committed_exchange(store,peer_store,connection,credential_id,raw,*,
+         portal_stream,key_hash = delivery_config(outbox.db)
+         require(type(witness_key) is bytes and len(witness_key) == 32
+                 and hashlib.sha256(witness_key).hexdigest() == key_hash
+-                and message["body"]["receive_after"] == {"stream_id":portal_stream,"sequence":0})
++                and message["body"]["receive_after"] == {"stream_id":portal_stream,
++                    "sequence":int(congregation is not None and first == 5)})
+         high = delivery_high(outbox.db)
+         if first == high+1:
+             if targeted is not None:
+diff --git a/distrikt/app/desktop_outbox.py b/distrikt/app/desktop_outbox.py
+index 0c42312..dfe22ed 100644
+--- a/distrikt/app/desktop_outbox.py
++++ b/distrikt/app/desktop_outbox.py
+@@ -355,12 +355,41 @@ def shared_group_offer(db,current,first,*,pending=False,followup=False):
+     return _restore_shared_group_offer(scope,_journal_batch(db,current,first,last))
+ 
+ 
++
++def _common_append_predecessor(db,current):
++    """Use only the original addressed offer and the already adopted active loan."""
++    from portal.haos_congregation_claim_progress import check_common_claim_events
++    from portal.haos_targeted_reservation import decode_targeted_offer
++
++    require(current["stream_sequence"] in (4,7) and delivery_high(db) in (4,7)
++            and "card_offer_catalog" not in current and "catalog_span_index_sha256" not in current)
++    offer = _targeted_journal_offer(db,current,2)
++    target,_ = decode_targeted_offer(offer)
++    receipt = db.execute("""SELECT commit_id,batch_sha256 FROM d21_delivery
++        WHERE first_sequence=2 AND last_sequence=4""").fetchone()
++    require(receipt is not None and receipt[1] == hashlib.sha256(offer).hexdigest())
++    checked_uuid(receipt[0])
++    entry = db.execute("SELECT envelope,local_loan_id FROM d23_inbox WHERE sequence=1").fetchone()
++    require(entry is not None)
++    claim = json.loads(entry[0])
++    check_common_claim_events([claim],audience=target,account_id=target.account_id,
++                               publisher_id=target.publisher_id,stream=delivery_config(db)[0])
++    record = db.execute("""SELECT c.local_id,l.payload,l.deleted_at FROM d20_cards c
++           JOIN loans.records l ON l.id=? WHERE c.card_id=? AND c.ownership='reserved'""",
++           (entry[1],target.card_id)).fetchone()
++    require(record is not None and record[2] is None)
++    loan = json.loads(record[1])
++    require(loan["id"] == entry[1] and loan["card_id"] == record[0] and not loan.get("returned"))
++    return target,record[0],dict(offer=json.loads(offer),commit_id=receipt[0],claim=claim)
++
+ def _congregation_journal_offer(db,current,first,*,pending=True):
+     """Correlate the common audience with the next sealed, still-held reservation."""
+     from portal.haos_congregation_reservation import decode_congregation_reservation, encode_congregation_offer
+ 
+-    require(targeted_enabled(db) and type(first) is int and first == 2 and type(pending) is bool
++    require(targeted_enabled(db) and type(first) is int and first in (2,5) and type(pending) is bool
+             and "card_offer_catalog" not in current and "catalog_span_index_sha256" not in current)
++    if first == 5:
++        _common_append_predecessor(db,current)
+     if pending:
+         require(first == delivery_high(db)+1 and current["stream_sequence"] == first+2)
+     row = db.execute("""SELECT grant_sequence,card_id,generation,binding
+@@ -382,7 +411,7 @@ def delivery_batch(db,current,first,last,offer,*,shared=None,shared_followup=Fal
+     """Select an explicit scoped path without weakening the legacy reader."""
+     if congregation is not None:
+         require(offer is shared is None and shared_followup is False and type(congregation) is bytes
+-                and (first,last) == (2,4)
++                and (first,last) in ((2,4),(5,7))
+                 and congregation == _congregation_journal_offer(db,current,first,pending=False))
+         return _journal_batch(db,current,first,last),hashlib.sha256(congregation).hexdigest()
+     if shared is not None:
+@@ -1058,9 +1087,13 @@ class DesktopOutbox:
+                     and self._fixture_marker is not None and ticket is not None and type(congregation) is bool
+                     and (not congregation or shared_group is None
+                          and os.environ.get("LTM_CONGREGATION_CARD_REHEARSAL") == "1"
+-                         and ticket.previous["stream_sequence"] == delivery_high(self.db) == 1
++                         and ticket.previous["stream_sequence"] == delivery_high(self.db) in (1,4)
+                          and "card_offer_catalog" not in ticket.previous
+                          and "catalog_span_index_sha256" not in ticket.previous))
++            if congregation and ticket.previous["stream_sequence"] == 4:
++                target,old,_ = _common_append_predecessor(self.db,ticket.previous)
++                require(old != candidate.card_id and (candidate.account_id,candidate.publisher_id,candidate.group_id)
++                        == (target.account_id,target.publisher_id,target.group_id))
+             self.stage_targeted_assignment(store,candidate,expected_revision=expected_revision,
+                 paper_removed=paper_removed,authorization_revision=authorization_revision)
+             if shared_group is not None:
+@@ -1079,7 +1112,7 @@ class DesktopOutbox:
+                 ticket.denied = True
+             raise
+ 
+-    def _stage_held_haos_card(self, local_id, handoff_id, proof):
++    def _stage_held_haos_card(self, local_id, handoff_id, proof, *, common_append=False):
+         from haos_normal_desktop_issue import _HeldFictionalCard
+         from portal.haos_deployment import isolated_owned_login_image
+         from portal.haos_pair_setup import DESKTOP
+@@ -1094,9 +1127,16 @@ class DesktopOutbox:
+                     and self.db.in_transaction and not ticket.denied and not ticket.changes
+                     and ticket.held_haos_card is ticket.first_card_account is ticket.assignment is ticket.directory
+                         is ticket.delivery is ticket.inbound is None
+-                    and ticket.previous["stream_sequence"] == delivery_high(self.db) == 1
+-                    and not ticket.ownership
+-                    and self.db.execute("SELECT 1 FROM cards.records LIMIT 1").fetchone() is None)
++                    and type(common_append) is bool
++                    and ticket.previous["stream_sequence"] == delivery_high(self.db) == (4 if common_append else 1))
++            if common_append:
++                require(os.environ.get("LTM_CONGREGATION_CARD_REHEARSAL") == "1"
++                        and local_id not in ticket.ownership)
++                target,old,_ = _common_append_predecessor(self.db,ticket.previous)
++                require(ticket.ownership == {old:"reserved"} and proof.handoff_id != target.card_id)
++                ticket.common_append_card = True
++            else:
++                require(not ticket.ownership and self.db.execute("SELECT 1 FROM cards.records LIMIT 1").fetchone() is None)
+             proof.recheck()
+             ticket.held_haos_card = proof
+             ticket.ownership[local_id] = "desktop"
+@@ -1259,7 +1299,7 @@ class DesktopOutbox:
+             key = (module, ident)
+             original = ticket.changes.get(key, (before, None))[0]
+             ticket.changes[key] = (original, after)
+-            if ticket.fixture_followup_card:
++            if ticket.fixture_followup_card or ticket.common_append_card:
+                 proof = ticket.held_haos_card
+                 require(module == "cards" and ident == proof.card["id"] and before is None
+                         and after is not None and after[2:] == [None,None] and records == [proof.card])
+@@ -1357,6 +1397,7 @@ class _Ticket:
+         self.followup_card_member = False
+         self.congregation_card_member = False
+         self.held_haos_card = None
++        self.common_append_card = False
+         self.fixture_followup_card = False
+         self.isolated_v3 = None
+         self.isolated_v3_adopt = None
+@@ -1574,7 +1615,7 @@ class _Ticket:
+                         and self.ownership[ident] == "reserved"):
+                     card_versions.add(ident)
+                 # Cross-card geometry/identity effects are not proven narrow.
+-                if self.fixture_followup_card:
++                if self.fixture_followup_card or self.common_append_card:
+                     require(self.held_haos_card is not None and self.held_haos_card.card["id"] == ident
+                             and before is None and after is not None)
+                 elif before is None or after is None or before[2:] != after[2:]:
+@@ -1750,12 +1791,13 @@ class _Ticket:
+                 and hashlib.sha256(proof.witness_key).hexdigest() == key_hash
+                 and type(proof.signature) is str
+                 and hmac.compare_digest(hmac.digest(proof.witness_key,proof.witness,"sha256").hex(),proof.signature))
++        cursor = int(proof.congregation is not None and request["body"]["batch"]["from_sequence"] == 5)
+         require(self.owner.contracts.request.is_valid(request) and self.owner.contracts.sync_response.is_valid(response)
+                 and request["endpoint"] == "/v1/sync/exchange" and response["status"] == "committed"
+                 and all(request[k] == current[k] for k in ("installation_id","peer_id","security_epoch_id","contract_version"))
+                 and request["payload_sha256"] == digest(request["body"])
+                 and all(request[k] == response[k] for k in ("contract_version","request_id","operation_id","endpoint"))
+-                and request["body"]["receive_after"] == {"stream_id":portal_stream,"sequence":0}
++                and request["body"]["receive_after"] == {"stream_id":portal_stream,"sequence":cursor}
+                 and "ack" not in request["body"])
+         batch,ack = request["body"]["batch"],response["result"]["ack"]
+         require((witness["desktop_id"],witness["portal_id"],witness["epoch_id"],witness["contract_version"]) ==
+@@ -1765,6 +1807,10 @@ class _Ticket:
+                 and response["result"]["state"]["outbound"]["stream_id"] == portal_stream
+                 and response["result"]["state"]["inbound"]["stream_id"] == batch["stream_id"]
+                 and response["result"]["state"]["inbound"]["sequence"] >= batch["to_sequence"])
++        if cursor == 1:
++            require(response["result"]["state"]["outbound"]["sequence"] == 1
++                    and response["result"].get("batch") is None
++                    and response["result"]["more_available"] is False)
+         ack_raw = canonical(ack).decode()
+         first,last = batch["from_sequence"],batch["to_sequence"]
+         saved_batch,delivery_hash = delivery_batch(self.db,current,first,last,proof.targeted,shared=proof.shared,
+@@ -1916,7 +1962,7 @@ class _Ticket:
+                 scope = CongregationReservationBinding(current["installation_id"],current["peer_id"],
+                                                         current["security_epoch_id"],**grant)
+                 last = current["stream_sequence"]
+-                require(last == 4)
++                require(last == self.previous["stream_sequence"]+3 and last in (4,7))
+                 self.db.execute("INSERT INTO main.d20_targeted_recipients VALUES (?,?,?,?,?)",
+                                 (last-2,last,card,generation,encode_congregation_reservation(scope)))
+             elif self.shared_group is not None:
+diff --git a/distrikt/app/haos_congregation_card_sender.py b/distrikt/app/haos_congregation_card_sender.py
+index 7931a14..fc59416 100644
+--- a/distrikt/app/haos_congregation_card_sender.py
++++ b/distrikt/app/haos_congregation_card_sender.py
+@@ -14,7 +14,7 @@ from portal.haos_congregation_reservation import decode_congregation_offer
+ 
+ def congregation_card_request(batch, portal_stream):
+     first,_,grant = batch["events"]
+-    body = {"batch":batch,"max_events":1,"receive_after":{"stream_id":portal_stream,"sequence":0}}
++    body = {"batch":batch,"max_events":1,"receive_after":{"stream_id":portal_stream,"sequence":int(batch["from_sequence"] == 5)}}
+     return canonical(dict(contract_version=batch["contract_version"],installation_id=batch["installation_id"],
+         peer_id=batch["peer_id"],security_epoch_id=batch["security_epoch_id"],endpoint="/v1/sync/exchange",
+         request_id=first["request_id"],operation_id=first["operation_id"],
+@@ -160,6 +160,52 @@ def rehearse_first_congregation_offer(store,accounts,journal,token,*,publisher_i
+     return result
+ 
+ 
++
++def rehearse_append_congregation_offer(store,accounts,journal,token,*,publisher_id,expected,
++                                      paper_removed,gate,portal_pointer,deadline):
++    """Private fixture only. Append one new card to the prior addressed loan."""
++    import os
++    from .haos_reviewed_card_sender import _run_pending_exchange
++    from haos_normal_desktop_issue import freeze_fictional_desktop_card
++
++    require(os.environ.get("LTM_CONGREGATION_CARD_REHEARSAL") == "1"
++            and paper_removed is True and monotonic() < deadline)
++    args = dict(publisher_id=publisher_id,gate=gate,portal_pointer=portal_pointer)
++
++    def verify_legacy(link,**wire):
++        from .haos_card_workspace import _open_haos_desktop_card_store
++        from .desktop_outbox import _common_append_predecessor
++        from portal.haos_congregation_card_transport import CONGREGATION_APPEND_CAPABILITY
++        from portal.haos_peer_transport import _read
++
++        link.sendall(CONGREGATION_APPEND_CAPABILITY)
++        with _open_haos_desktop_card_store(link,peers=wire["peers"],credential_id=wire["credential_id"],
++                                          deadline=wire["deadline"]) as cards:
++            _read_ready = _read(link,1,wire["deadline"])
++            require(_read_ready == b"1")
++            outbox = cards._desktop_outbox
++            with journal.checked_live_card_target(store,accounts,token,deadline=wire["deadline"],**args) as (access,verify):
++                with outbox.lock:
++                    current = outbox.verify()
++                    require(current["stream_sequence"] == delivery_high(outbox.db) == 4)
++                    before,local,_ = _common_append_predecessor(outbox.db,current)
++                    require((access.account_id,access.publisher_id,access.group_id) ==
++                            (before.account_id,before.publisher_id,before.group_id)
++                            == (expected.account_id,expected.publisher_id,expected.group_id)
++                            and expected.card_id != local and store.revision == expected.workspace_revision)
++                    verify()
++        return True
++
++    def append(link,**wire):
++        return send_committed_congregation(link,**wire,_prepare=lambda checked:freeze_fictional_desktop_card(
++            checked,store,accounts,journal,token,expected=expected,paper_removed=True,congregation=True,
++            append_legacy=True,deadline=wire["deadline"],**args))
++
++    require(_run_pending_exchange(verify_legacy,deadline=deadline) is True)
++    result = _run_pending_exchange(append,deadline=deadline)
++    require(result["contiguous_sequence"] == 7)
++    return result
++
+ def prepare_congregation_member_transfer(cards, *, peers, connection, credential_id, witness_key, deadline):
+     """Seal the one pending member event against the acknowledged common offer."""
+     from .desktop_outbox import _congregation_journal_offer
+diff --git a/distrikt/app/haos_congregation_claim_adoption.py b/distrikt/app/haos_congregation_claim_adoption.py
+index dcdd654..b09c3e2 100644
+--- a/distrikt/app/haos_congregation_claim_adoption.py
++++ b/distrikt/app/haos_congregation_claim_adoption.py
+@@ -6,6 +6,17 @@ from portal.haos_congregation_member import MAX_COMMON_SEQUENCE
+ from portal.haos_congregation_reservation import decode_congregation_offer
+ 
+ 
++
++def _read_common_offer(db,state):
++    """Select the only common span, never a legacy addressed offer."""
++    import json
++
++    rows = db.execute("SELECT first_sequence,binding FROM d20_targeted_recipients").fetchall()
++    choices = [first for first,raw in rows if json.loads(raw).get("kind") == "haos-beta-congregation-reservation-1"]
++    require(len(choices)==1 and choices[0] in (2,5))
++    first, = choices
++    return first,_congregation_journal_offer(db,state,first,pending=False)
++
+ def adopt_congregation_claim(poll, response, receipt, *, account_id):
+     require(type(receipt) is dict and receipt.keys() == {"proof","signature"})
+     owner = poll.store._desktop_outbox
+@@ -13,7 +24,8 @@ def adopt_congregation_claim(poll, response, receipt, *, account_id):
+         poll.final_check()
+         state = owner.verify()
+         require(state["stream_sequence"] == delivery_high(owner.db) and 4 <= state["stream_sequence"] <= MAX_COMMON_SEQUENCE)
+-        offer = _congregation_journal_offer(owner.db,state,2,pending=False)
++        first,offer = _read_common_offer(owner.db,state)
++        sequence = 2 if first == 5 else 1
+         audience,_ = decode_congregation_offer(offer)
+         mapping = owner.db.execute("SELECT publisher_id FROM main.d20_accounts WHERE account_id=?",
+                                    (account_id,)).fetchone()
+@@ -22,14 +34,17 @@ def adopt_congregation_claim(poll, response, receipt, *, account_id):
+         events,_,_ = _validated(owner,state,evidence)
+         check_common_claim_events(events,audience=audience,account_id=account_id,publisher_id=mapping[0],
+                                   stream=poll.store._desktop_outbox.db.execute(
+-                                      "SELECT portal_stream FROM main.d21_config WHERE singleton=1").fetchone()[0])
++                                      "SELECT portal_stream FROM main.d21_config WHERE singleton=1").fetchone()[0],sequence=sequence)
+         require(owner.verify() == state)
+         result = adopt_portal_poll(poll,response,receipt)
+-        require(result is not None and result["contiguous_sequence"] == 1)
++        require(result is not None and result["contiguous_sequence"] == sequence)
+         from haos_normal_desktop_issue import _record_adopted_card_progress
+         from portal.haos_pair_setup import DESKTOP
+ 
+-        _record_adopted_card_progress(poll.store,DESKTOP,common_claim=True)
++        local, = owner.db.execute("SELECT local_id FROM d20_cards WHERE card_id=?",
++                                  (audience.card_id,)).fetchone()
++        _record_adopted_card_progress(poll.store,DESKTOP,common_claim=True,
++                                      common_card=local if first == 5 else None)
+         return result
+ 
+ 
+@@ -64,23 +79,24 @@ def fetch_congregation_claim(account_id, *, deadline):
+             with outbox.lock:
+                 state = outbox.verify()
+                 require(state["stream_sequence"] == delivery_high(outbox.db) and 4 <= state["stream_sequence"] <= MAX_COMMON_SEQUENCE)
+-                offer = _congregation_journal_offer(outbox.db,state,2,pending=False)
++                first,offer = _read_common_offer(outbox.db,state)
++                offset = 1 if first == 5 else 0
+                 snapshot = _capture_snapshot(store,peers,link,credential_id,owned_card_profile=True,congregation=offer)
+                 actors = [event["payload"] for event in snapshot["events"]
+                           if event["event_type"] == "authorization.snapshot" and event["payload"]["account_id"] == account_id]
+                 require(len(actors) == 1)
+                 actor, = actors
+                 cursor = high(outbox.db)
+-                require(cursor in (0,1))
+-                if cursor == 1:
+-                    old, = outbox.db.execute("SELECT envelope FROM main.d23_inbox WHERE sequence=1").fetchone()
++                require(cursor in (offset,offset+1))
++                if cursor == offset+1:
++                    old, = outbox.db.execute("SELECT envelope FROM main.d23_inbox WHERE sequence=?",(cursor,)).fetchone()
+                     require(json.loads(old)["payload"]["account_id"] == account_id)
+                 stream,_ = delivery_config(outbox.db)
+             ids = {key:str(uuid4()) for key in ("request_id","operation_id","idempotency_key")}
+-            body = {"receive_after":{"stream_id":stream,"sequence":0},"max_events":1}
++            body = {"receive_after":{"stream_id":stream,"sequence":offset},"max_events":1}
+             request = canonical(dict(installation_id=before.desktop_id,peer_id=before.portal_id,
+                 security_epoch_id=before.epoch_id,contract_version=before.contract_version,endpoint="/v1/sync/exchange",
+-                occurred_at=snapshot["events"][3]["occurred_at"],payload_sha256=digest(body),body=body,**ids))
++                occurred_at=snapshot["events"][first+1]["occurred_at"],payload_sha256=digest(body),body=body,**ids))
+ 
+             def recheck():
+                 require(monotonic() < deadline and authorize() == before)
+diff --git a/distrikt/app/haos_normal_desktop_issue.py b/distrikt/app/haos_normal_desktop_issue.py
+index 92cedd1..e74a968 100644
+--- a/distrikt/app/haos_normal_desktop_issue.py
++++ b/distrikt/app/haos_normal_desktop_issue.py
+@@ -136,6 +136,37 @@ def _mirror_legacy_paper_fence(root, *, opt_in):
+     return legacy["card_id"]
+ 
+ 
++
++def _hold_common_append_paper(store,root,card_id,*,predecessor,handoff_id,expires):
++    """Add a second paper fence without migrating or replacing the first."""
++    import os
++    from portal.storage import _private, _safe_ancestors
++
++    keys = {"card_id","handoff_id"}
++    first = _read_card_sidecar(root,"paper-handoff.json",keys)
++    require(first is not None and first["card_id"] == predecessor and card_id != predecessor
++            and first["handoff_id"] != handoff_id and not _paper_fence(root,card_id))
++    folder = root/_PAPER_HOLDS_V1
++    try:
++        folder.mkdir(mode=0o700)
++    except FileExistsError:
++        pass
++    _safe_ancestors(folder)
++    _private(folder,directory=True)
++    require(all(p.name == _card_hold_name(predecessor) for p in folder.iterdir()))
++    with store.transaction():
++        original,reviewed = _snapshot(store,card_id)
++        require(datetime.now(timezone.utc) < expires)
++        store.put("cards",dict(original,haos_portal_hold=handoff_id))
++        _write_card_sidecar(folder,_card_hold_name(card_id),dict(card_id=card_id,handoff_id=handoff_id))
++        fd = os.open(root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
++        try:
++            os.fsync(fd)
++        finally:
++            os.close(fd)
++        require(_read_card_sidecar(root,"paper-handoff.json",keys) == first)
++    return reviewed
++
+ def _remember_confirmed_publication(root, card_id, *, group, congregation=False):
+     """Record the UI receipt after the transport has durably checked its ack.
+ 
+@@ -162,11 +193,15 @@ def _portal_publication_state(root):
+     return fence["card_id"], audience if audience in ("group","personal","congregation") else "unconfirmed"
+ 
+ 
+-def _record_adopted_card_progress(store, root, *, common_claim=False):
++def _record_adopted_card_progress(store, root, *, common_claim=False, common_card=None):
+     """Project a verified receipt to the normal Desktop card view, never paper ownership."""
+     from portal.card_delivery import NORMAL_CARD_HISTORY_LIMIT
+ 
+-    fence = _read_card_sidecar(root,"paper-handoff.json",{"card_id","handoff_id"})
++    require(common_card is None or common_claim is True)
++    fence = (_read_card_sidecar(root,"paper-handoff.json",{"card_id","handoff_id"})
++             if common_card is None else _read_card_sidecar(root/_PAPER_HOLDS_V1,_card_hold_name(common_card),
++                                                            {"card_id","handoff_id"}))
++    require(common_card is None or (fence is not None and fence["card_id"] == common_card))
+     if fence is None:
+         return
+     outbox = store._desktop_outbox
+@@ -183,7 +218,7 @@ def _record_adopted_card_progress(store, root, *, common_claim=False):
+         sequence,raw,loan_id = rows[0]
+         event = json.loads(raw)
+         claimed = event["event_type"] == "digital.claim"
+-        require(1 <= sequence <= NORMAL_CARD_HISTORY_LIMIT and claimed == (sequence == 1)
++        require(1 <= sequence <= NORMAL_CARD_HISTORY_LIMIT and claimed == (sequence == (1 if common_card is None else 2))
+                 and (not claimed or common_claim is True))
+         retained = event["event_type"] == "digital.retain"
+         loan = store.require("loans",loan_id)
+@@ -196,10 +231,12 @@ def _record_adopted_card_progress(store, root, *, common_claim=False):
+         require(not previous_completed or calendar_day.fromisoformat(previous_completed).isoformat()==previous_completed)
+         status = dict(fence,sequence=sequence,state="claimed" if claimed else "retained" if retained else "returned",
+                       date=date,completed=previous_completed or None)
++        progress_file = (f"portal-card-progress-{sequence}.json" if common_card is None
++                         else "common-progress-"+_card_hold_name(common_card))
+         try:
+-            _write_card_sidecar(root,f"portal-card-progress-{sequence}.json",status)
++            _write_card_sidecar(root,progress_file,status)
+         except FileExistsError:
+-            require(_read_card_sidecar(root,f"portal-card-progress-{sequence}.json",set(status))==status)
++            require(_read_card_sidecar(root,progress_file,set(status))==status)
+         # Report data is another minimized read model, not an ordinary loan
+         # in the paper workspace. Include only completions from exact adopted receipts.
+         completions = outbox.db.execute("""SELECT c.local_id FROM main.d23_inbox i
+@@ -215,7 +252,8 @@ def _record_adopted_card_progress(store, root, *, common_claim=False):
+                                    for (ident,) in completions
+                                    for entry in [store.require("completions",ident)]])
+         require(outbox.verify() == current)
+-        file = f"portal-card-report-{sequence}.json"
++        file = (f"portal-card-report-{sequence}.json" if common_card is None
++                else "common-report-"+_card_hold_name(common_card))
+         try:
+             _write_card_sidecar(root,file,report)
+         except FileExistsError:
+@@ -228,7 +266,18 @@ def _portal_progress_state(root, card_id):
+ 
+     fence = _read_card_sidecar(root,"paper-handoff.json",{"card_id","handoff_id"})
+     if fence is None or fence["card_id"] != card_id:
+-        return None
++        held = _read_card_sidecar(root/_PAPER_HOLDS_V1,_card_hold_name(card_id),{"card_id","handoff_id"})
++        progress = _read_card_sidecar(root,"common-progress-"+_card_hold_name(card_id),
++                                      {"card_id","handoff_id","sequence","state","date","completed"})
++        if progress is None:
++            return None
++        require(held is not None and (progress["card_id"],progress["handoff_id"]) ==
++                (card_id,held["handoff_id"]) and held["card_id"] == card_id
++                and progress["sequence"] == 2 and progress["state"] == "claimed"
++                and date.fromisoformat(progress["date"]).isoformat() == progress["date"]
++                and (progress["completed"] is None or
++                     date.fromisoformat(progress["completed"]).isoformat() == progress["completed"]))
++        return {key:progress[key] for key in ("state","date","completed")}
+     keys = {"card_id","handoff_id","sequence","state","date","completed"}
+     for sequence in range(NORMAL_CARD_HISTORY_LIMIT,0,-1):
+         progress = _read_card_sidecar(root,f"portal-card-progress-{sequence}.json",keys)
+@@ -351,7 +400,7 @@ def _fictional_source(store, deployment):
+                 and store.root in (volume/"distrikt-beta", volume/"ltm-operator-beta10"/"workspace")))
+ 
+ def freeze_fictional_desktop_card(card_store, store, accounts, journal, token, *, publisher_id,
+-                                  expected, paper_removed, gate, portal_pointer, deadline, shared_group=None, congregation=False):
++                                  expected, paper_removed, gate, portal_pointer, deadline, shared_group=None, congregation=False, append_legacy=False):
+     """Fence original paper record, then stage the same minimized card.
+ 
+     A cross-store interruption leaves the original unavailable to paper;
+@@ -367,7 +416,8 @@ def freeze_fictional_desktop_card(card_store, store, accounts, journal, token, *
+             and getattr(card_store,"_haos_card_exchange",None) is not None
+             and type(journal) is DesktopPublisherApprovals and journal.root == DESKTOP
+             and type(expected) is CardOfferCandidate and paper_removed is True and monotonic() < deadline
+-            and type(congregation) is bool and (not congregation or shared_group is None
++            and type(append_legacy) is type(congregation) is bool and (not append_legacy or congregation)
++            and (not congregation or shared_group is None
+                 and os.environ.get("LTM_CONGREGATION_CARD_REHEARSAL") == "1"))
+     authorize = card_store._haos_card_exchange[3]
+     require(authorize().desktop_id == journal.settings.installation)
+@@ -380,15 +430,32 @@ def freeze_fictional_desktop_card(card_store, store, accounts, journal, token, *
+                     and expected.card_id in _planned_portal_cards(store.require("settings","config")))
+         if congregation:
+             require(expected.card_id in _planned_portal_cards(store.require("settings","config")))
+-        evidence = read_delivered_account_scope(card_store,account_id=access.account_id,
+-            publisher_id=access.publisher_id,group_id=access.group_id,role="publisher",_normal_haos=True,
+-            _current_review=verify if congregation else None)
+-        grant = json.loads(evidence.event)["payload"]
++        outbox = card_store._desktop_outbox
++        if append_legacy:
++            from desktop_outbox import _common_append_predecessor, delivery_high
++
++            with outbox.lock:
++                state = outbox.verify()
++                require(state["stream_sequence"] == delivery_high(outbox.db) == 4)
++                target,old,_ = _common_append_predecessor(outbox.db,state)
++                require((target.account_id,target.publisher_id,target.group_id) ==
++                        (access.account_id,access.publisher_id,access.group_id)
++                        and state == outbox.verify() and old != expected.card_id)
++                grant = {"auth_revision":target.authorization_revision}
++        else:
++            evidence = read_delivered_account_scope(card_store,account_id=access.account_id,
++                publisher_id=access.publisher_id,group_id=access.group_id,role="publisher",_normal_haos=True,
++                _current_review=verify if congregation else None)
++            grant = json.loads(evidence.event)["payload"]
+         expires = (datetime.now(timezone.utc)+timedelta(seconds=max(0,min(5,deadline-monotonic())))
+                    if congregation else datetime.fromisoformat(grant["expires_at"].replace("Z","+00:00")))
+         verify()
+         handoff_id = str(uuid4())
+-        reviewed = _hold_paper_source(store,DESKTOP,expected.card_id,handoff_id=handoff_id,expires=expires)
++        if append_legacy:
++            reviewed = _hold_common_append_paper(store,DESKTOP,expected.card_id,predecessor=old,
++                                                handoff_id=handoff_id,expires=expires)
++        else:
++            reviewed = _hold_paper_source(store,DESKTOP,expected.card_id,handoff_id=handoff_id,expires=expires)
+ 
+         def recheck():
+             if congregation:
+@@ -400,7 +467,7 @@ def freeze_fictional_desktop_card(card_store, store, accounts, journal, token, *
+         proof = _HeldFictionalCard(reviewed,handoff_id,recheck)
+         outbox = card_store._desktop_outbox
+         with card_store.transaction():
+-            outbox._stage_held_haos_card(expected.card_id,handoff_id,proof)
++            outbox._stage_held_haos_card(expected.card_id,handoff_id,proof,common_append=append_legacy)
+             card_store.put("cards",reviewed)
+         card_revision = _eligible_card(card_store,expected.card_id)
+         require(type(card_revision) is int)
+diff --git a/distrikt/app/haos_reviewed_browser_peer.py b/distrikt/app/haos_reviewed_browser_peer.py
+index a9a072f..5f13f95 100644
+--- a/distrikt/app/haos_reviewed_browser_peer.py
++++ b/distrikt/app/haos_reviewed_browser_peer.py
+@@ -187,8 +187,11 @@ def _answer_reviewed_read(link, *, peers, credential_id, witness_key, deadline,
+                 row = outbox.db.execute("SELECT binding FROM d20_targeted_recipients WHERE first_sequence=2").fetchone()
+                 require(row is not None)
+                 kind = json.loads(row[0]).get("kind")
+-                common = kind == "haos-beta-congregation-reservation-1"
+-                shared = kind == "haos-beta-shared-reservation-1"
++                extension = outbox.db.execute("SELECT binding FROM d20_targeted_recipients WHERE first_sequence=5").fetchone()
++                common_append = (extension is not None and
++                                 json.loads(extension[0]).get("kind") == "haos-beta-congregation-reservation-1")
++                common = kind == "haos-beta-congregation-reservation-1" or common_append
++                shared = kind == "haos-beta-shared-reservation-1" and not common_append
+                 require(common or (shared and high in (4,5)) or high == 4)
+                 from distrikt.app.desktop_inbox import high as adopted_high
+                 adopted = adopted_high(outbox.db) if shared else 0
+@@ -197,7 +200,7 @@ def _answer_reviewed_read(link, *, peers, credential_id, witness_key, deadline,
+                     from desktop_outbox import _congregation_journal_offer
+ 
+                     require(os.environ.get("LTM_CONGREGATION_CARD_REHEARSAL") == "1")
+-                    offer = _congregation_journal_offer(outbox.db,current,2,pending=False)
++                    offer = _congregation_journal_offer(outbox.db,current,5 if common_append else 2,pending=False)
+                 else:
+                     offer = (shared_group_offer if shared else _targeted_journal_offer)(outbox.db,current,2)
+         with _desktop_browser_stage("snapshot-validation"):
+diff --git a/distrikt/portal/haos_card_startup.py b/distrikt/portal/haos_card_startup.py
+index 78d45c0..a8e8ab2 100644
+--- a/distrikt/portal/haos_card_startup.py
++++ b/distrikt/portal/haos_card_startup.py
+@@ -686,10 +686,11 @@ class _CardCheck(socketserver.BaseRequestHandler):
+                 _report_reviewed_card_failure(error)
+                 raise
+             return
+-        from .haos_congregation_card_transport import (CONGREGATION_CAPABILITY, CONGREGATION_CARD,
++        from .haos_congregation_card_transport import (CONGREGATION_CAPABILITY, CONGREGATION_APPEND_CAPABILITY,
++                                                       CONGREGATION_CARD,
+                                                        receive_congregation_frames)
+ 
+-        if request in (CONGREGATION_CAPABILITY,CONGREGATION_CARD,_COMMON_MEMBER,_COMMON_CLAIM):
++        if request in (CONGREGATION_CAPABILITY,CONGREGATION_APPEND_CAPABILITY,CONGREGATION_CARD,_COMMON_MEMBER,_COMMON_CLAIM):
+             # Unavailable to ordinary installations until both member reads
+             # and the full card lifecycle are wired and exercised.
+             require(getattr(server,"_fictional_congregation_card_rehearsal",False) is True
+@@ -708,9 +709,14 @@ class _CardCheck(socketserver.BaseRequestHandler):
+                 from .haos_congregation_member import MAX_COMMON_SEQUENCE
+ 
+                 allowed = ((0,1) if request == CONGREGATION_CAPABILITY else
+-                           range(4,MAX_COMMON_SEQUENCE+1) if request in (_COMMON_MEMBER,_COMMON_CLAIM) else (1,4))
++                           (4,) if request == CONGREGATION_APPEND_CAPABILITY else
++                           range(4,MAX_COMMON_SEQUENCE+1) if request in (_COMMON_MEMBER,_COMMON_CLAIM) else (1,4,7))
+                 require(db.execute("PRAGMA user_version").fetchone()[0] >= 27
+                         and observed["state"]["watermark"] in allowed)
++                if request == CONGREGATION_APPEND_CAPABILITY:
++                    require(db.execute("""SELECT count(*) FROM c64_loans l JOIN c64_reservation_recipients r
++                         USING(card_id,generation) WHERE l.active=1 AND l.account_id=r.account_id
++                           AND l.publisher_id=r.publisher_id""").fetchone() == (1,))
+                 _authorize_portal(db,link,**inputs)
+                 require(readiness.participant("portal")("verify",None,observed) is True)
+                 _authorize_portal(db,link,**inputs)
+@@ -718,6 +724,8 @@ class _CardCheck(socketserver.BaseRequestHandler):
+                 link.sendall(b"1" if observed["state"]["watermark"] == 0 else b"2")
+                 return
+             link.sendall(b"1")
++            if request == CONGREGATION_APPEND_CAPABILITY:
++                return
+             if request == _COMMON_CLAIM:
+                 from .haos_congregation_claim_progress import receive_congregation_claim_poll
+ 
+diff --git a/distrikt/portal/haos_congregation_browser_read.py b/distrikt/portal/haos_congregation_browser_read.py
+index 63bb967..f64e92d 100644
+--- a/distrikt/portal/haos_congregation_browser_read.py
++++ b/distrikt/portal/haos_congregation_browser_read.py
+@@ -18,7 +18,7 @@ from .contract_version import V1
+ from .haos_card_activation import _authorize_portal
+ from .haos_card_journal import _negotiate_portal_card_journal, _open_portal_card_snapshot
+ from .haos_card_provision import read_card_slot
+-from .haos_congregation_intake import CongregationCardSource, _stored_offer
++from .haos_congregation_intake import CongregationCardSource, _check_preserved_predecessor, _stored_offer
+ from .haos_deployment import BETA_ORIGIN
+ from .storage import require_open_d21_recipient
+ from .congregation_card_delivery import CongregationCardDelivery
+@@ -52,14 +52,16 @@ def _member_summary(db, source, scope, operation):
+     _member_revision(db,scope)
+     require(_stored_offer(db,audience) == (sha256(source.offer).hexdigest(),))
+     batch = source.batch
+-    commit = source.snapshot["directory_delivery_commit"]
++    _check_preserved_predecessor(db,source)
++    first,last = batch.get("from_sequence",2),batch.get("to_sequence",4)
++    commit = source.snapshot.get("common_delivery_commit",source.snapshot["directory_delivery_commit"])
+     require(db.execute("""SELECT batch_sha256,commit_id FROM d21_batches
+-        WHERE first_sequence=2 AND last_sequence=4""").fetchone() == (_digest(batch),commit))
++        WHERE first_sequence=? AND last_sequence=?""",(first,last)).fetchone() == (_digest(batch),commit))
+     for event in batch["events"]:
+         require(db.execute("""SELECT event_id,envelope_sha256,commit_id FROM d21_inbox
+             WHERE sequence=?""",(event["stream_sequence"],)).fetchone() ==
+             (event["event_id"],_digest(event),commit))
+-    for seq,commit_id in enumerate(source.snapshot.get("common_member_commits",()),start=5):
++    for seq,commit_id in enumerate(source.snapshot.get("common_member_commits",()),start=last+1):
+         member = source.snapshot["events"][seq-1]
+         require(db.execute("""SELECT event_id,envelope_sha256,commit_id FROM d21_inbox
+             WHERE sequence=?""",(seq,)).fetchone() == (member["event_id"],_digest(member),commit_id))
+@@ -289,11 +291,7 @@ class _CongregationBrowserRead:
+     def browser_read(self, session, evidence):
+         require(type(evidence) is VerifiedEnvelope)
+         if self.can_claim and evidence.operation in ("cards.mine","cards.detail","cards.s12"):
+-            # Reuse the stock ownership and exact request binding checks.
+-            result = _ReviewedBrowserRead.browser_read(self,session,evidence)
+-            if evidence.operation == "cards.mine" and result.result["assignments"]:
+-                self._claim_ready = True
+-            return result
++            return self._owned_common_read(session,evidence)
+         require(evidence.body == b"{}")
+         _,check_live = self._authorize_browser(session,evidence,operations=("cards.available","cards.mine"))
+         cutoff = check_live()
+@@ -315,6 +313,63 @@ class _CongregationBrowserRead:
+         return ProtectedResult(result,final)
+ 
+ 
++    def _owned_common_read(self,session,evidence):
++        """Keep older owned loans in the list without widening material access."""
++        from .card_delivery import ProtectedCardDelivery
++
++        paired,recheck = self._authorize_browser(session,evidence,
++                                                  operations=("cards.mine","cards.detail","cards.s12"))
++        is_list = evidence.operation == "cards.mine"
++        if is_list:
++            require(evidence.body == b"{}")
++            requested = None
++        else:
++            requested = ProtectedCardDelivery._body(evidence.body)
++        target = self._target
++        old = getattr(self._source,"previous_target",None)
++        keys = ("card_id","generation","card_revision","projection_revision")
++        common_key = tuple(getattr(target,k) for k in keys)
++        accepted_keys = {common_key}
++        if old is not None and (old.account_id,old.publisher_id)==(paired.account_id,paired.publisher_id):
++            accepted_keys.add(tuple(getattr(old,k) for k in keys))
++
++        def read():
++            recheck()
++            data = self._inbox.publisher_card_action("mine",connection=self._connection,source=self._source,
++                                        session=paired,evidence=None,recheck=recheck)
++            rows = data["assignments"]
++            found = [tuple(row[k] for k in keys) for row in rows]
++            require(len(found) == len(set(found)) and set(found) <= accepted_keys
++                    and all(row["loan_type"] == "digital" and row["auth_revision"] == paired.auth_revision
++                            for row in rows))
++            rows = [dict(row,auth_revision=session.auth_revision) for row in rows]
++            if is_list:
++                # A legacy loan must not trigger polling for a new common claim.
++                if common_key in found:
++                    self._claim_ready = True
++                return {"assignments":rows}
++            selected = tuple(requested[k] for k in keys)
++            require(selected in accepted_keys)
++            front = (self._front if selected == common_key else
++                     self._source.previous_offer["offer"]["batch"]["events"][1]["payload"]["card"])
++            matched = [row for row in rows if all(row.get(k)==v for k,v in requested.items())]
++            require(len(matched)==1)
++            row, = matched
++            if evidence.operation == "cards.s12":
++                return {**requested,"s12_front":front["s12_front"].copy()}
++            return {**requested,**{k:row[k] for k in ("number","name","area","visit_count",
++                 "last_completed_date","issued_date","cycle_start","loan_type")},
++                 "boundary_simplified":front["base"]["boundary_simplified"],"addresses":[],"street_lines":[]}
++
++        result = read()
++
++        def final():
++            require(read()==result)
++            return recheck()
++
++        return ProtectedResult(result,final)
++
++
+ @contextmanager
+ def open_congregation_browser_read(snapshot, offer, *, registry, binding, credential_id, tls,
+                                    connection, read_live_scope, deadline, witness_key):
+diff --git a/distrikt/portal/haos_congregation_card_transport.py b/distrikt/portal/haos_congregation_card_transport.py
+index a63fbe4..7b775d3 100644
+--- a/distrikt/portal/haos_congregation_card_transport.py
++++ b/distrikt/portal/haos_congregation_card_transport.py
+@@ -12,6 +12,7 @@ from .haos_deployment import _unique
+ 
+ CONGREGATION_CARD = b"LTM-CARD-COMMON---1"
+ CONGREGATION_CAPABILITY = b"LTM-CARD-CCHECK---1"
++CONGREGATION_APPEND_CAPABILITY = b"LTM-CARD-CAPPEND--1"
+ 
+ 
+ def send_congregation_frames(link, *, offer, snapshot, request, authorize, compare_versions, deadline):
+@@ -59,7 +60,7 @@ def _receive_congregation_frames(link, *, registry, binding, credential_id, tls,
+     request = _frame(link,b"Q",MAX_SYNC,deadline)
+     obj = json.loads(wire,object_pairs_hook=_unique)
+     require(type(obj) is dict and _pack(obj) == wire and type(obj.get("events")) is list
+-            and len(obj["events"]) == 4 and type(obj["events"][0]) is dict
++            and len(obj["events"]) in (4,7) and type(obj["events"][0]) is dict
+             and obj["events"][0].get("event_type") == "authorization.snapshot")
+     seed = obj["events"][0].get("payload")
+     require(type(seed) is dict)
+diff --git a/distrikt/portal/haos_congregation_claim_progress.py b/distrikt/portal/haos_congregation_claim_progress.py
+index e02b457..c10ef1e 100644
+--- a/distrikt/portal/haos_congregation_claim_progress.py
++++ b/distrikt/portal/haos_congregation_claim_progress.py
+@@ -11,13 +11,13 @@ from .haos_congregation_intake import CongregationCardSource
+ from .haos_targeted_intake import _CongregationIntake
+ 
+ 
+-def check_common_claim_events(events, *, audience, account_id, publisher_id, stream):
+-    """The first pool lifecycle exports one claim, never a foreign or later event."""
++def check_common_claim_events(events, *, audience, account_id, publisher_id, stream,sequence=1):
++    """Export the exact next common claim, never a foreign or later event."""
+     require(type(events) is list and len(events) == 1)
+     event, = events
+     require(type(event) is dict and event.get("event_type") == "digital.claim"
+             and event.get("stream_id") == stream and type(event.get("stream_sequence")) is int
+-            and event["stream_sequence"] == 1)
++            and type(sequence) is int and sequence in (1,2) and event["stream_sequence"] == sequence)
+     data = event.get("payload")
+     require(type(data) is dict and (data.get("card_id"),data.get("generation"),
+         data.get("account_id"),data.get("publisher_id")) ==
+@@ -35,9 +35,10 @@ def poll_congregation_claim(inbox, request, *, source, marker, connection, read_
+             and (source.binding,source.credential_id) == (inbox.binding,inbox.credential_id)
+             and callable(read_scope) and inbox._return_check.get() is None
+             and type(request) is bytes and 0 < len(request) <= 8192)
++    cursor = source.previous_outbound
+     message = json.loads(request)
+     require(_pack(message) == request and message["endpoint"] == "/v1/sync/exchange"
+-            and message["body"] == {"receive_after":{"stream_id":inbox.portal_stream,"sequence":0},"max_events":1})
++            and message["body"] == {"receive_after":{"stream_id":inbox.portal_stream,"sequence":cursor},"max_events":1})
+     scope = source.scope
+ 
+     def recheck():
+@@ -57,10 +58,11 @@ def poll_congregation_claim(inbox, request, *, source, marker, connection, read_
+             require(revision is not None
+                     and _member_summary(db,source,scope,"cards.available") == {"cards":[]})
+             rows = db.execute("""SELECT o.envelope FROM events e JOIN c64_outbox o ON e.event_id=o.event_id
+-                WHERE e.stream_id=? ORDER BY e.stream_sequence LIMIT 2""",(inbox.portal_stream,)).fetchall()
++                WHERE e.stream_id=? AND e.stream_sequence>? ORDER BY e.stream_sequence LIMIT 2""",
++                (inbox.portal_stream,cursor)).fetchall()
+             events = [json.loads(row[0]) for row in rows]
+             claim = check_common_claim_events(events,audience=source.audience,account_id=scope.account_id,
+-                                             publisher_id=scope.publisher_id,stream=inbox.portal_stream)
++                                             publisher_id=scope.publisher_id,stream=inbox.portal_stream,sequence=cursor+1)
+             data = claim["payload"]
+             require(db.execute("""SELECT card_id,generation,account_id,publisher_id,auth_revision,
+                 loan_revision,cycle_revision,active FROM c64_loans WHERE loan_id=?""",(data["loan_id"],)).fetchone()
+diff --git a/distrikt/portal/haos_congregation_intake.py b/distrikt/portal/haos_congregation_intake.py
+index 20f5020..a683db9 100644
+--- a/distrikt/portal/haos_congregation_intake.py
++++ b/distrikt/portal/haos_congregation_intake.py
+@@ -34,6 +34,15 @@ class CongregationCardSource(ReviewedCardSource):
+         extended = "common_member_commits" in snapshot
+         require(type(commits) is list and len(commits) <= MAX_COMMON_SEQUENCE-4)
+         require(not extended or acknowledged)
++        previous = snapshot.get("legacy_predecessor")
++        if "legacy_predecessor" in snapshot:
++            fields.add("legacy_predecessor")
++            require(type(previous) is dict and previous.keys() == {"offer","commit_id","claim"}
++                    and not extended)
++            uuid(previous["commit_id"])
++            if acknowledged:
++                fields.add("common_delivery_commit")
++                uuid(snapshot["common_delivery_commit"])
+         if extended:
+             fields.add("common_member_commits")
+             require(len(commits) > 0)
+@@ -45,12 +54,28 @@ class CongregationCardSource(ReviewedCardSource):
+         audience, batch = decode_congregation_offer(offer)
+         audience.match_current_scope(scope, card_pair=binding)
+         audience_bytes = encode_congregation_reservation(audience)
+-        require((batch["from_sequence"], batch["to_sequence"]) == (2,4)
+-                and type(snapshot["events"]) is list and len(snapshot["events"]) == snapshot["state"]["stream_sequence"] == 4+len(commits)
+-                and snapshot["events"][1:4] == batch["events"]
++        first,last = (5,7) if previous is not None else (2,4)
++        legacy = None
++        cards = [[audience.card_id,"reserved",audience.card_revision,audience.projection_revision]]
++        if previous is not None:
++            from .haos_targeted_reservation import decode_targeted_offer
++
++            legacy,old_batch = decode_targeted_offer(_pack(previous["offer"]))
++            require((old_batch["from_sequence"],old_batch["to_sequence"]) == (2,4)
++                    and (legacy.desktop_id,legacy.installation_id,legacy.epoch_id) == binding.identity()[:3]
++                    and old_batch["stream_id"] == slot["desktop_stream"]
++                    and legacy.card_id != audience.card_id and legacy.handover_id != audience.handover_id)
++            require(snapshot["events"][1:4] == old_batch["events"])
++            old_projection = old_batch["events"][1]["payload"]
++            require(old_projection.get("ib_count",0) == 0 and not old_projection.get("ib_entries"))
++            verify_front_only(old_projection["card"])
++            cards.append([legacy.card_id,"reserved",legacy.card_revision,legacy.projection_revision])
++        require((batch["from_sequence"],batch["to_sequence"]) == (first,last)
++                and type(snapshot["events"]) is list
++                and len(snapshot["events"]) == snapshot["state"]["stream_sequence"] == last+len(commits)
++                and snapshot["events"][first-1:last] == batch["events"]
+                 and snapshot["state"]["targeted_tail_sha256"] == sha256(audience_bytes).hexdigest()
+-                and snapshot["cards"] == [[audience.card_id,"reserved",audience.card_revision,
+-                                          audience.projection_revision]])
++                and snapshot["cards"] == sorted(cards))
+         auth = snapshot["events"][0]
+         body = auth["payload"]
+         # The sponsoring member is initial receipt evidence, never the audience.
+@@ -63,7 +88,7 @@ class CongregationCardSource(ReviewedCardSource):
+             uuid(body[key])
+         members = [(body["account_id"],body["publisher_id"])]
+         admins = [auth["event_id"]]
+-        for index,extra in enumerate(snapshot["events"][4:],start=5):
++        for index,extra in enumerate(snapshot["events"][last:],start=last+1):
+             member = extra["payload"]
+             require(extra["event_type"] == "authorization.snapshot" and extra["stream_sequence"] == index
+                     and member["auth_revision"] == 2 and member["enabled"] is True and member["role"] == "publisher"
+@@ -83,7 +108,10 @@ class CongregationCardSource(ReviewedCardSource):
+         source.audience,source.batch,source.offer = audience,batch,offer
+         source.scope,source.audience_bytes = scope,audience_bytes
+         source.acknowledged = acknowledged
+-        source.history_watermark = 4+len(commits)
++        source.history_watermark = last+len(commits)
++        source.previous_target = legacy
++        source.previous_offer = previous
++        source.previous_outbound = 1 if legacy is not None else 0
+         return source
+ 
+     def audience_under_witness(self, marker):
+@@ -105,6 +133,40 @@ def _stored_offer(db, audience):
+         WHERE card_id=? AND generation=?""",(audience.card_id,audience.generation)).fetchone()
+ 
+ 
++def _check_preserved_predecessor(db, source):
++    """The earlier reservation remains addressed; the new grant is a different card."""
++    old = getattr(source,"previous_target",None)
++    previous = getattr(source,"previous_offer",None)
++    if old is None:
++        return
++    from .haos_congregation_claim_progress import check_common_claim_events
++
++    for event in source.snapshot["events"][1:4]:
++        require(_CongregationIntake._desktop_receipt(db,event["stream_sequence"]) ==
++                (event["event_id"],_digest(event),previous["commit_id"]))
++    raw, = db.execute("""SELECT o.envelope FROM events e JOIN c64_outbox o ON e.event_id=o.event_id
++        WHERE e.stream_id=? AND e.stream_sequence=1""",(source.portal_stream,)).fetchone() or (None,)
++    require(raw is not None and _pack(previous["claim"]) == raw)
++    claim = check_common_claim_events([previous["claim"]],audience=old,
++                account_id=old.account_id,publisher_id=old.publisher_id,stream=source.portal_stream)
++    data = claim["payload"]
++    require(db.execute("""SELECT account_id,publisher_id,group_id,authorization_revision FROM c64_reservation_recipients
++        WHERE card_id=? AND generation=?""",(old.card_id,old.generation)).fetchone()
++        == (old.account_id,old.publisher_id,old.group_id,old.authorization_revision))
++    require(db.execute("""SELECT handover_id,card_revision,projection_revision,state FROM c64_reservations
++        WHERE card_id=? AND generation=?""",(old.card_id,old.generation)).fetchone()
++        == (old.handover_id,old.card_revision,old.projection_revision,"digital_issued"))
++    require(db.execute("""SELECT card_id,generation,account_id,publisher_id,auth_revision,
++        loan_revision,cycle_revision,active FROM c64_loans WHERE loan_id=?""",(data["loan_id"],)).fetchone()
++        == (old.card_id,old.generation,old.account_id,old.publisher_id,old.authorization_revision,1,1,1))
++    require(db.execute("""SELECT card_id,generation,account_id,publisher_id,auth_revision,loan_revision,cycle_revision
++        FROM assignments WHERE loan_id=? AND closed_at IS NULL""",(data["loan_id"],)).fetchone()
++        == (old.card_id,old.generation,old.account_id,old.publisher_id,old.authorization_revision,1,1))
++    require(_stored_offer(db,old) is None
++            and db.execute("SELECT 1 FROM c64_shared_groups WHERE card_id=? AND generation=?",
++                           (old.card_id,old.generation)).fetchone() is None)
++
++
+ class _CongregationReceiptDelivery(CongregationCardDelivery):
+     """Persist audience and grant together in the same sealed D21 transaction."""
+     def _grant(self, data, old, evidence):
+@@ -175,9 +237,12 @@ class CongregationCardIntake(_CongregationIntake):
+         locked,_,check = self._common.get()
+         require(source is locked and db.execute("PRAGMA user_version").fetchone()[0] >= 27
+                 and not emergency_stopped(db) and message["endpoint"] == "/v1/sync/exchange" and message["body"] == {
+-                    "batch":source.batch,"max_events":1,"receive_after":{"stream_id":self.portal_stream,"sequence":0}})
++                    "batch":source.batch,"max_events":1,"receive_after":{"stream_id":self.portal_stream,
++                        "sequence":source.previous_outbound}})
+         watermark, = db.execute("SELECT watermark FROM d21_state WHERE singleton=1").fetchone()
+-        require(watermark in (1,4))
++        before,after = source.batch["from_sequence"]-1,source.batch["to_sequence"]
++        require(watermark in (before,after))
++        _check_preserved_predecessor(db,source)
+         auth = source.snapshot["events"][0]
+         require(self._desktop_receipt(db,1) == (auth["event_id"],_digest(auth),
+                                                 source.snapshot["directory_delivery_commit"]))
+@@ -188,11 +253,15 @@ class CongregationCardIntake(_CongregationIntake):
+             (event["account_id"],)).fetchone() ==
+             (event["publisher_id"],event["auth_revision"],1,event["role"],event["group_id"],
+              "active",0,event["group_id"]))
+-        expected = (sha256(source.offer).hexdigest(),) if watermark == 4 else None
++        expected = (sha256(source.offer).hexdigest(),) if watermark == after else None
+         require(_stored_offer(db,source.audience) == expected)
+-        if watermark == 1:
++        if watermark == before:
++            from .assignment_inbox import portal_outbox_high
+             from .storage import require_open_d21_recipient
+ 
++            if source.previous_target is not None:
++                require(portal_outbox_high(db,self.binding,self.portal_stream) == source.previous_outbound)
++
+             require_open_d21_recipient(db,event["account_id"],self.binding.epoch_id)
+         check()
+ 
+diff --git a/tests/COMMON-CARDS-REHEARSAL.md b/tests/COMMON-CARDS-REHEARSAL.md
+index efae0e3..fb1d92a 100644
+--- a/tests/COMMON-CARDS-REHEARSAL.md
++++ b/tests/COMMON-CARDS-REHEARSAL.md
+@@ -39,3 +39,11 @@ the originally acknowledged account proof expires before the first common
+ offer. A current reviewed account may continue from that exact acknowledged
+ prefix, without replacing the enrollment receipt. This does not migrate a
+ journal that already contains digital card grants or outstanding digital loans.
++
++The separate legacy-loan append pilot accepts only one exact earlier addressed
++offer and its first active claim. Desktop must already have adopted that
++claim; Portal must confirm the same earlier receipt, recipient, assignment,
++and C64 loan before the new grant is committed. A different card gets its own
++paper fence and journal span. The earlier grant is not converted into a
++common grant. This pilot is not the normal publication path, does not yet
++import a claim known only to Portal, and is not an all-history migration.
+diff --git a/tests/test_haos_common_after_legacy_loan.py b/tests/test_haos_common_after_legacy_loan.py
+new file mode 100644
+index 0000000..a0adf8a
+--- /dev/null
++++ b/tests/test_haos_common_after_legacy_loan.py
+@@ -0,0 +1,186 @@
++"""A new common grant and an existing addressed loan share one V2 ledger."""
++from contextvars import ContextVar
++from copy import deepcopy
++from dataclasses import replace
++from hashlib import sha256
++import json
++import sqlite3
++from types import SimpleNamespace
++import unittest
++from uuid import uuid4
++
++import test_portal_card_assignments as c16
++import test_portal_card_delivery as c17
++from portal.access_policy import AccessDenied, AccessPolicy
++from portal.assignment_inbox import _digest
++from portal.card_assignments import _pack
++from portal.contract_version import PILOT_ZONE, V2
++from portal.fixtures import generate
++from portal.haos_congregation_browser_read import _member_summary
++from portal.haos_congregation_claim_progress import check_common_claim_events
++from portal.haos_congregation_intake import (CongregationCardIntake, CongregationCardSource,
++    _CongregationReceiptDelivery, _check_preserved_predecessor)
++from portal.congregation_card_delivery import CongregationReservationGrant
++from portal.haos_congregation_reservation import CongregationReservationBinding, encode_congregation_offer
++from portal.haos_peer_transport import VerifiedDesktopScope
++from portal.haos_targeted_reservation import TargetedReservationBinding, encode_targeted_offer
++from portal.peer_pairing import Binding
++from portal.storage import initialize_fresh
++
++def ident():
++    return str(uuid4())
++
++FIELDS = ("card_id","generation","handover_id","card_revision","projection_revision")
++ENVELOPE = ("event_id","contract_version","installation_id","peer_id","security_epoch_id",
++            "operation_id","request_id","occurred_at","stream_id","stream_sequence","event_type","payload_sha256")
++
++class CommonAfterLegacyLoan(unittest.TestCase):
++    def setUp(self):
++        db = sqlite3.connect(":memory:",isolation_level=None)
++        self.addCleanup(db.close)
++        db.execute("PRAGMA foreign_keys=ON")
++        initialize_fresh(db,generate("small"),contract_version=V2,service_timezone=PILOT_ZONE)
++        self.db = db
++        self.f = f = c17.Setup(db)
++        self.binding = Binding(f.peer,f.i,f.e,"a"*64,"b"*64,"2.0.0")
++        self.target_group, = db.execute("SELECT group_id FROM publishers WHERE publisher_id=?",(f.pub,)).fetchone()
++        old = self._front_only(f.projection(index=1))
++        old_batch = self.grant(old,2)
++        old_key = {k:old[k] for k in FIELDS}
++        target = TargetedReservationBinding(f.peer,f.i,f.e,**old_key,account_id=f.a,publisher_id=f.pub,
++                                            group_id=self.target_group,authorization_revision=1)
++        db.execute("INSERT INTO c64_reservation_recipients VALUES (?,?,?,?,?,?,?,?,?)",
++                   (*[old_key[k] for k in FIELDS],f.a,f.pub,self.target_group,1))
++        self.legacy_loan = f.claim(f.evidence(f.body(old)))["loan_id"]
++        old_commit = self.receipt(old_batch)
++        self.source = CongregationCardSource.__new__(CongregationCardSource)
++        self.source.previous_target = target
++        self.source.previous_offer = {"offer":json.loads(encode_targeted_offer(target,old_batch)),
++                                      "commit_id":old_commit,"claim":f.outgoing()[0]}
++        self.source.previous_outbound = 1
++        self.source.portal_stream = f.pstream
++        self.source.acknowledged = True
++        self.source.binding = self.binding
++        self.old_events = old_batch["events"]
++        self.new = self._front_only(f.projection(index=2))
++        self.source.audience = CongregationReservationBinding(f.peer,f.i,f.e,**{k:self.new[k] for k in FIELDS})
++        self.scope = VerifiedDesktopScope(f.a,f.pub,self.target_group,1,True,f.i,f.e,None,
++                                         binding=replace(self.binding,contract_version="1.0.0"))
++        self.source.scope = self.scope
++
++    def _front_only(self,data):
++        from portal.haos_card_front import pack_front
++        base = data["card"]["base"]
++        data["card"] = dict(base=base,addresses=[],street_lines=[],
++                            s12_front=pack_front(base,asset_id=ident(),asset_revision=1))
++        return data
++
++    def grant(self,data,start,grant_now=True):
++        f = self.f
++        keys = {k:data[k] for k in FIELDS}
++        ids = {"operation_id":ident(),"request_id":ident()}
++        freeze = json.loads(f.event("reservation.freeze",{
++            **{k:v for k,v in keys.items() if k!="projection_revision"},"paper_removed":True},
++            stream_sequence=start,**ids))
++        self.db.execute("INSERT INTO events VALUES ("+",".join("?" for _ in ENVELOPE)+")",
++                        tuple(freeze[k] for k in ENVELOPE))
++        projection = f.ingest("card.projection.upsert",data,stream_sequence=start+1,**ids)
++        fn = f.ingest if grant_now else f.event
++        last = fn("reservation.grant",keys,stream_sequence=start+2,**ids)
++        return {**{k:freeze[k] for k in ("contract_version","installation_id","peer_id","security_epoch_id","stream_id")},
++                "from_sequence":start,"to_sequence":start+2,
++                "events":[freeze,json.loads(projection),json.loads(last)]}
++
++    def receipt(self,batch):
++        commit = ident()
++        self.db.execute("INSERT INTO d21_batches VALUES (?,?,?,?,?)",
++                        (batch["from_sequence"],batch["to_sequence"],_digest(batch),commit,b"fictional"))
++        self.db.executemany("INSERT INTO d21_inbox VALUES (?,?,?,?)",[
++            (evt["stream_sequence"],evt["event_id"],_digest(evt),commit) for evt in batch["events"]])
++        return commit
++
++    def test_append_snapshot_binds_the_original_prefix_and_only_the_new_card(self):
++        f,source = self.f,self.source
++        auth = json.loads(f.event("authorization.snapshot",dict(account_id=f.a,publisher_id=f.pub,
++            group_id=self.target_group,role="publisher",enabled=True,auth_revision=1),stream_sequence=1))
++        batch = self.grant(self.new,5,grant_now=False)
++        old = source.previous_target
++        events = [auth,*self.old_events,*batch["events"]]
++        audience = source.audience
++        from portal.haos_congregation_reservation import encode_congregation_reservation
++
++        head = "0"*64
++        for event in events:
++            head = _digest([head,event])
++        snap = dict(state=dict(installation_id=f.peer,peer_id=f.i,security_epoch_id=f.e,
++                    contract_version=V2,stream_id=f.stream,stream_sequence=7,
++                    journal_head_sha256=head,
++                    targeted_tail_sha256=sha256(encode_congregation_reservation(audience)).hexdigest()),
++            events=events,cards=sorted([[e.card_id,"reserved",e.card_revision,e.projection_revision]
++                                       for e in (old,audience)]),credential_id=ident(),desktop_pin="a"*64,
++            portal_pin="b"*64,inbound=[],ib_decisions=[],ib_updates={},directory_admin=[auth["event_id"]],
++            directory_delivery_commit=ident(),legacy_predecessor=source.previous_offer)
++        registry = SimpleNamespace(clock=lambda:10,deadlines=SimpleNamespace(
++            capture=lambda a,b:SimpleNamespace(wall_from=a,wall_until=b)))
++        offer = encode_congregation_offer(audience,batch)
++        def parse(snapshot):
++            return CongregationCardSource.from_offer(_pack(snapshot),offer,
++                registry=registry,binding=self.binding,credential_id=snap["credential_id"],
++                slot={"desktop_stream":f.stream,"portal_stream":f.pstream},scope=self.scope)
++        accepted = parse(snap)
++        self.assertEqual((accepted.previous_target.card_id,accepted.audience.card_id,accepted.previous_outbound),
++                         (old.card_id,self.new["card_id"],1))
++        for change in (
++            lambda item:item["events"][2]["payload"].update(card_id=self.new["card_id"]),
++            lambda item:item["cards"].pop(),
++            lambda item:item["legacy_predecessor"]["offer"]["recipient"].update(card_id=self.new["card_id"]),
++        ):
++            modified = deepcopy(snap)
++            change(modified)
++            with self.assertRaises(AccessDenied):
++                parse(modified)
++
++    def test_new_common_claim_does_not_replace_the_earlier_loan(self):
++        f,db,source = self.f,self.db,self.source
++        self.source.snapshot = {"events":[{},*self.old_events]}
++        old_loan = db.execute("SELECT * FROM c64_loans WHERE loan_id=?",(self.legacy_loan,)).fetchone()
++        old_index = db.execute("SELECT * FROM assignments WHERE loan_id=?",(self.legacy_loan,)).fetchone()
++        with f.tx():
++            _check_preserved_predecessor(db,source)
++        batch = self.grant(self.new,5,grant_now=False)
++        source.batch = batch
++        source.offer = encode_congregation_offer(source.audience,batch)
++        source.snapshot["events"].extend(batch["events"])
++        authority = c16.SyntheticAuthority(f,db)
++        f.service(db,authority)
++        source.verify_desktop = authority.verify_desktop
++        source.verify_front = authority.verify_front
++        source.projection_freshness = authority.projection_freshness
++        def common(*key):
++            assert db.in_transaction
++            return CongregationReservationGrant(*key,f.fresh()) if key[0]==self.new["card_id"] else None
++        api = _CongregationReceiptDelivery(db,f.accounts(db),authority=source,stream_id=f.pstream,
++                                       clock=f.clock,congregation_grant_for=common)
++        with f.tx():
++            _check_preserved_predecessor(db,source)
++            self.assertTrue(api.ingest_desktop(_pack(batch["events"][-1])))
++            _check_preserved_predecessor(db,source)
++        source.snapshot["directory_delivery_commit"] = ident()
++        source.snapshot["common_delivery_commit"] = self.receipt(batch)
++        with f.tx():
++            available = _member_summary(db,source,self.scope,"cards.available")["cards"]
++            self.assertEqual([c["card_id"] for c in available],[self.new["card_id"]])
++        card = f.claim(f.evidence(f.body(self.new)),other=True,api=api)
++        old,new = f.outgoing()
++        self.assertEqual(old,source.previous_offer["claim"])
++        self.assertEqual(check_common_claim_events([new],audience=source.audience,account_id=f.a2,
++            publisher_id=f.pub2,stream=f.pstream,sequence=2)["payload"]["loan_id"],card["loan_id"])
++        self.assertEqual(db.execute("SELECT * FROM c64_loans WHERE loan_id=?",(self.legacy_loan,)).fetchone(),old_loan)
++        self.assertEqual(db.execute("SELECT * FROM assignments WHERE loan_id=?",(self.legacy_loan,)).fetchone(),old_index)
++        self.assertEqual([r["loan_id"] for r in f.read(f.session(),api=api)["assignments"]],[self.legacy_loan])
++        self.assertEqual([r["loan_id"] for r in f.read(f.session(True),api=api)["assignments"]],[card["loan_id"]])
++        wrong = deepcopy(source.previous_offer)
++        wrong["claim"]["payload"]["loan_id"] = card["loan_id"]
++        source.previous_offer = wrong
++        with f.tx(), self.assertRaises(AccessDenied):
++            _check_preserved_predecessor(db,source)
+diff --git a/tests/test_haos_common_desktop_issue.py b/tests/test_haos_common_desktop_issue.py
+index 3eb0bfa..807084f 100644
+--- a/tests/test_haos_common_desktop_issue.py
++++ b/tests/test_haos_common_desktop_issue.py
+@@ -102,3 +102,29 @@ class CommonDesktopIssueTests(unittest.TestCase):
+             with self.assertRaises(SenderQuarantined):
+                 check_congregation_first_offer_pair(link,**args)
+             self.assertEqual(verified.call_count,1)
++
++    def test_second_paper_fence_is_additive(self):
++        from contextlib import nullcontext
++        from datetime import datetime, timedelta, timezone
++        from uuid import uuid4
++        from haos_normal_desktop_issue import _hold_common_append_paper, _paper_fence
++
++        with TemporaryDirectory() as work:
++            folder = Path(work)
++            first,first_handoff,second,second_handoff = [str(uuid4()) for _ in range(4)]
++            _persist_paper_fence(folder,first,first_handoff)
++            original = (folder/"paper-handoff.json").read_bytes()
++            cards = {first:{"id":first,"haos_portal_hold":first_handoff},second:{"id":second}}
++            store = SimpleNamespace(transaction=lambda:nullcontext(),
++                                    put=lambda _,row:cards.update({row["id"]:row}))
++            with patch("haos_normal_desktop_issue._snapshot",return_value=(cards[second].copy(),cards[second].copy())):
++                _hold_common_append_paper(store,folder,second,predecessor=first,handoff_id=second_handoff,
++                                         expires=datetime.now(timezone.utc)+timedelta(seconds=5))
++                with self.assertRaises(OutboxQuarantined):
++                    _hold_common_append_paper(store,folder,second,predecessor=first,handoff_id=str(uuid4()),
++                                             expires=datetime.now(timezone.utc)+timedelta(seconds=5))
++            self.assertEqual((folder/"paper-handoff.json").read_bytes(),original)
++            self.assertEqual(cards[first]["haos_portal_hold"],first_handoff)
++            self.assertEqual(cards[second]["haos_portal_hold"],second_handoff)
++            self.assertTrue(_paper_fence(folder,first))
++            self.assertTrue(_paper_fence(folder,second))
