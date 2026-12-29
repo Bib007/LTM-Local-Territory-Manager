@@ -173,10 +173,36 @@ def check_active_addressed_claim(db, target, stream, grant_events, *, expected_c
     require(db.execute("""SELECT card_id,generation,account_id,publisher_id,auth_revision,loan_revision,cycle_revision
         FROM assignments WHERE loan_id=? AND closed_at IS NULL""",(data["loan_id"],)).fetchone()
         == (old.card_id,old.generation,old.account_id,old.publisher_id,old.authorization_revision,1,1))
-    require(_stored_offer(db,old) is None
-            and db.execute("SELECT 1 FROM c64_shared_groups WHERE card_id=? AND generation=?",
+    require(_stored_offer(db,old) is None)
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version == 26:
+        # A verified schema 26 cannot contain group deliveries. The absence
+        # must still agree with its sealed schema; do not skip a present table.
+        require(db.execute("SELECT 1 FROM sqlite_schema WHERE name='c64_shared_groups'").fetchone() is None)
+    else:
+        require(db.execute("SELECT 1 FROM c64_shared_groups WHERE card_id=? AND generation=?",
                            (old.card_id,old.generation)).fetchone() is None)
     return claim
+
+
+def _upgrade_common_card_schema(db):
+    """Apply one additive migration inside the already guarded grant write."""
+    from .contract_version import V2, fixture_contract
+    from .storage import _execute_script, _journal, _scripts, _validate
+
+    require_domain(db)
+    require(db.in_transaction)
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version >= 27:
+        return
+    require(version == 26 and fixture_contract(db) == V2)
+    scripts = _scripts(V2)
+    _validate(db,scripts,26)
+    _execute_script(db,scripts[26])
+    db.execute("INSERT INTO schema_migrations VALUES (?,?)",_journal(scripts,27)[-1])
+    db.execute("PRAGMA user_version=27")
+    _validate(db,scripts,27)
+    require(db.in_transaction)
 
 
 class _CongregationReceiptDelivery(CongregationCardDelivery):
@@ -187,6 +213,7 @@ class _CongregationReceiptDelivery(CongregationCardDelivery):
         require_domain(self._db)
         source = self._source
         require(type(source) is CongregationCardSource and _stored_offer(self._db,source.audience) is None)
+        _upgrade_common_card_schema(self._db)
         proofs = super()._grant(data,old,evidence)
         if not congregation_offer_table(self._db):
             self._db.execute(_D21_CONGREGATION_OFFERS)
@@ -247,13 +274,13 @@ class CongregationCardIntake(_CongregationIntake):
 
     def _check_incoming_context(self, db, message, source):
         locked,_,check = self._common.get()
-        require(source is locked and db.execute("PRAGMA user_version").fetchone()[0] >= 27
-                and not emergency_stopped(db) and message["endpoint"] == "/v1/sync/exchange" and message["body"] == {
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        require(source is locked and version >= 26 and not emergency_stopped(db) and message["endpoint"] == "/v1/sync/exchange" and message["body"] == {
                     "batch":source.batch,"max_events":1,"receive_after":{"stream_id":self.portal_stream,
                         "sequence":source.previous_outbound}})
         watermark, = db.execute("SELECT watermark FROM d21_state WHERE singleton=1").fetchone()
         before,after = source.batch["from_sequence"]-1,source.batch["to_sequence"]
-        require(watermark in (before,after))
+        require(watermark in (before,after) and (version >= 27 or watermark == before))
         _check_preserved_predecessor(db,source)
         auth = source.snapshot["events"][0]
         require(self._desktop_receipt(db,1) == (auth["event_id"],_digest(auth),
