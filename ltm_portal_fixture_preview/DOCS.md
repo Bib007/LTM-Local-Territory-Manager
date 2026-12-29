@@ -8,7 +8,7 @@ LTM Portal er den mobile del af Local Territory Manager. Brug den sammen med **D
 - Se, tag, gennemgå og aflever fiktive distriktskort. Brug forsiden og den godkendte bagside af S-12.
 - Se grupper og menighedsstatistik, og send forslag eller fiktive IB-forslag, som distriktstjeneren kan behandle i Desktop.
 
-## Kendt begrænsning i 2.0.0-beta.9
+## Kendt begrænsning i 2.0.0-beta.10
 
 Efter bekræftet login kan **Mine distrikter** og **Ledige kort** stadig fejle på nogle eksisterende installationer. Behold din adgangsnøgle, og brug Desktop til kortarbejde imens. Opret ikke en ny invitation som løsning på denne fejl.
 
@@ -34,6 +34,45 @@ Offentlig adgang skal fortsat være klargjort særskilt. Behold de eksisterende 
 5. Under **Hvor Portal kan åbnes** i Desktop vælger du **Hent adgangsstatus**. Vælg en klargjort adgangsvej, og kontrollér **Aktiv adgang** efter gemning. Hvis den offentlige adresse ikke kan vælges, skal installatøren først klargøre den særskilt. En bestået forbindelsestest betyder ikke, at offentlig adgang er aktiv. Behold de gamle HA-indstillinger i denne beta.
 
 **Denne beta er kun til opdigtede personer, adresser og kort.** Brug ikke rigtige distrikts- eller IB-oplysninger. Portal erstatter ikke Stable eller den normale Portal.
+
+### Midlertidig afbrydelse af Portal
+
+Stop kun **LTM Portal Beta** under **Indstillinger → Apps** i Home Assistant, hvis
+den digitale adgang skal afbrydes med det samme. Kontrollér, at appen står som
+stoppet. Behold Desktop kørende. Brug **Daglig brug → Se de spærrede kort** i
+Desktop, og hold de viste kort ude af papirudlån, indtil status er afstemt.
+Et app-stop tilbagekalder ikke varigt adgangsnøgler og sletter ikke data.
+
+En teknisk operatør kan fra Portal-appens lokale konsol bruge
+`python -m portal.haos_setup review-emergency-stop --admin-key <lokal nøglefil> --account-id <konto-id> --revision <revision>`
+til at kontrollere den lokale nøgle og den aktuelle administrator. Brug ikke en
+offentlig browser eller en chat til nøglen. Kontrollen ændrer intet.
+
+En teknisk operatør kan anmode om en vedvarende lokal afbrydelse med
+`request-local-service-stop` og de samme argumenter plus
+`--confirm-keep-paper-holds`. Den anmodning beder Beta-appen lukke og
+forhindrer åbning efter genstart. Kontrollér altid appens faktiske status i
+Home Assistant. Hvis den ikke er stoppet, så stop den dér. Lån, kort,
+adgangsnøgler og de beskyttede data ændres ikke. Dette er ikke en permanent
+tilbagekaldelse af konti eller en gendannelsesvej.
+
+Efter en lokal afbrydelse kan en HA-administrator vælge
+`review_after_local_stop: true` i Portal Beta og starte appen til
+afstemning. Ingress viser, at Portal er lukket. Vælg **Kontrollér kontoversionerne nu** under **Portal** i Desktop.
+Afstemning åbner ikke login, invitationer, kortlister eller tunnelen.
+Den fjerner ikke spærringen, og kontakt alene betyder ikke, at data er afstemt.
+
+En lokal operatør kan derefter forberede en lukket genåbning med
+`prepare-closed-recovery`, samme lokale nøgle- og kontoparametre som ved
+kontrollen ovenfor og `--confirm-browser-stays-closed`. Kommandoen gemmer
+browseradgang som slået fra, også hvis den før var offentlig. Den fjerner
+ikke det lokale stop og ændrer ikke konti, nøgler eller kort.
+
+`inventory-closed-access` viser kun antal lokalt gemte åbne konti, nøgler der
+ikke er markeret tilbagekaldt, og invitations- eller gruppeskiftsposter der
+ikke er udløbet. Den bruger de samme lokale nøgle- og kontoparametre. Et tal
+siger ikke, at en nøgle eller invitation kan bruges, eller at Portal er klar
+til at åbne. Ingen navne, nøgler eller koder vises.
 
 ### Invitationer på mail
 

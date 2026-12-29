@@ -1,7 +1,7 @@
 {
   "name": "LTM Portal Beta",
   "description": "Mobil portal til Distrikt Beta: log ind med adgangsnøgle, tag og aflever distriktskort, og send forslag. Kun fiktive data.",
-  "version": "2.0.0-beta.9",
+  "version": "2.0.0-beta.10",
   "slug": "ltm_portal_fixture_preview",
   "arch": [
     "amd64",
@@ -32,7 +32,8 @@
     "card_version_token": "password?",
     "directory_version_token": "password?",
     "paired_local_origin": "bool?",
-    "accept_desktop_witness_setup": "bool?"
+    "accept_desktop_witness_setup": "bool?",
+    "review_after_local_stop": "bool?"
   },
   "host_network": false,
   "ports": {

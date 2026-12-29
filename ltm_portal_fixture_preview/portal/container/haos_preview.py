@@ -147,9 +147,10 @@ def _validate_login_options(value, *, public_supported, transport_supported):
     if transport_supported:
         allowed.update(("congregation_peer_transport", "peer_fingerprint", "version_origin", "version_token",
                         "card_version_token", "directory_version_token", "paired_local_origin",
-                        "fictional_catalog_followup", "accept_desktop_witness_setup"))
+                        "fictional_catalog_followup", "accept_desktop_witness_setup", "review_after_local_stop"))
     if (type(value) is not dict or set(value) - allowed
-            or ("accept_desktop_witness_setup" in value and type(value["accept_desktop_witness_setup"]) is not bool)):
+            or any(key in value and type(value[key]) is not bool
+                   for key in ("accept_desktop_witness_setup","review_after_local_stop"))):
         raise ValueError("Unexpected Supervisor options")
     private = value.get("private_device_login") is True
     public = value.get("public_beta_login") is True
@@ -631,6 +632,67 @@ def _login_launchers(root, *, paired_candidate, congregation_transport, rehearsa
     return {}, public_beta
 
 
+def _stop_review_app():
+    """Private, receive-only witness review. Never constructs a Portal origin."""
+    @asynccontextmanager
+    async def lifespan(app):
+        from portal.haos_peer_transport import portal_transport_service
+        with ExitStack() as peers:
+            try:
+                peers.enter_context(portal_transport_service(stop_review_only=True))
+            except (OSError, ValueError):
+                app.state.peer_ready = False
+            else:
+                app.state.peer_ready = True
+            yield
+
+    app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None,
+                  debug=False, redirect_slashes=False)
+    app.state.peer_ready = False
+
+    @app.middleware("http")
+    async def private_ingress(request: Request, call_next):
+        peer = request.client.host if request.client else None
+        if peer != INGRESS_PEER and not (peer == "127.0.0.1" and request.url.path == "/health"):
+            return JSONResponse({"status": "denied"}, status_code=403, headers=HEADERS)
+        response = await call_next(request)
+        response.headers.update(HEADERS)
+        return response
+
+    @app.get("/health")
+    async def health():
+        return {"status": "ok", "mode": "stop-review"}
+
+    @app.get("/", response_class=HTMLResponse)
+    async def status():
+        peer = ("Desktop kan kontrollere dataversionerne." if app.state.peer_ready
+                else "Den private forbindelse kunne ikke åbnes.")
+        return ("<!doctype html><html lang='da'><meta charset='utf-8'>"
+                "<title>Portal er lukket</title><h1>Portal er lukket</h1><p>" + peer
+                + "</p><p>Login, invitationer og kort er fortsat lukket."
+                  " Ingen kortspærringer er fjernet.</p>")
+
+    return app
+
+
+def _supervisor_server(config, *, deployment_root=None):
+    """Check durable disable before creating any listener and while serving."""
+    import uvicorn
+    from portal.haos_setup import apply_local_service_stop, local_service_stop_requested
+
+    if deployment_root is not None and local_service_stop_requested(deployment_root):
+        return None
+
+    class SupervisorServer(uvicorn.Server):
+        async def on_tick(self, counter):
+            if (deployment_root is not None and counter % 10 == 0
+                    and apply_local_service_stop(self, deployment_root)):
+                print("LTM Portal Beta lukker nu: lokal afbrydelse registreret.", flush=True)
+            return await super().on_tick(counter)
+
+    return SupervisorServer(config)
+
+
 if __name__ == "__main__":
     # No externally configured storage paths, proxy claims, credentials or ports.
     if os.getuid() != 0:
@@ -642,21 +704,29 @@ if __name__ == "__main__":
     device_login = public_beta = congregation_transport = local_beta = False
     paired_candidate = os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE") == "1"
     pairing_options = None
-    review_only = False
+    review_only = stop_review = False
+    from portal.haos_peer_registry import DEPLOYMENT_ROOT
+    from portal.haos_setup import local_service_stop_requested
+
     if not rehearsal and os.environ.get("LTM_PRIVATE_DEVICE_PREVIEW") == "1":
         snapshot = _supervisor_options(Path("/data/options.json"))
         device_login, public_beta, congregation_transport, local_beta, pairing_options = _startup_modes(
             snapshot, public_supported=os.environ.get("LTM_PUBLIC_BETA_PREVIEW") == "1", paired_candidate=paired_candidate)
+        stop_review = paired_candidate and snapshot.get("review_after_local_stop") is True
         if paired_candidate and not (device_login or public_beta or congregation_transport or local_beta):
             pairing_options = _review_only_options(snapshot)
             review_only = pairing_options is not None
-    login, public_beta = _login_launchers(Path(__file__).resolve().parents[2],
-        paired_candidate=paired_candidate,congregation_transport=congregation_transport,
-        rehearsal=rehearsal,device_login=device_login,public_beta=public_beta,
-        paired_state_present=paired_candidate and _paired_slot_present(Path("/config/ltm-deployment")),
-        local_beta=local_beta)
-    initialize_private_home(rehearsal=rehearsal)
-    if congregation_transport or review_only:
+    if paired_candidate and not rehearsal and not stop_review and local_service_stop_requested(DEPLOYMENT_ROOT):
+        print("LTM Portal Beta starter ikke: lokal afbrydelse registreret.", flush=True)
+        raise SystemExit(0)
+    if not stop_review:
+        login, public_beta = _login_launchers(Path(__file__).resolve().parents[2],
+            paired_candidate=paired_candidate,congregation_transport=congregation_transport,
+            rehearsal=rehearsal,device_login=device_login,public_beta=public_beta,
+            paired_state_present=paired_candidate and _paired_slot_present(Path("/config/ltm-deployment")),
+            local_beta=local_beta)
+        initialize_private_home(rehearsal=rehearsal)
+    if not stop_review and (congregation_transport or review_only):
         from portal.haos_pair_setup import prepare_card_workspace, prepare_directory, prepare_owned_card_dirs
         prepare_directory(Path("/config/ltm-deployment"), ID)
         prepare_owned_card_dirs("portal")
@@ -667,14 +737,22 @@ if __name__ == "__main__":
     import signal
     import uvicorn
 
-    server = uvicorn.Server(uvicorn.Config(
-        create_preview_app(rehearsal=rehearsal, device_login=device_login, public_beta=public_beta,
+    if stop_review:
+        if not local_service_stop_requested(DEPLOYMENT_ROOT):
+            raise SystemExit("Der er ingen lokal afbrydelse at afstemme. Portal åbnes ikke i denne tilstand.")
+        app = _stop_review_app()
+    else:
+        app = create_preview_app(rehearsal=rehearsal, device_login=device_login, public_beta=public_beta,
             paired_connection=paired_candidate, congregation_transport=congregation_transport,
-            pairing_options=pairing_options,review_only=review_only,**login),
+            pairing_options=pairing_options,review_only=review_only,**login)
+    server = _supervisor_server(uvicorn.Config(app,
         host="0.0.0.0", port=PORT, workers=1, reload=False,
         proxy_headers=False, forwarded_allow_ips="", access_log=False,
         server_header=False, ws="none", timeout_graceful_shutdown=5,
-    ))
+    ), deployment_root=DEPLOYMENT_ROOT if paired_candidate and not rehearsal and not stop_review else None)
+    if server is None:
+        print("LTM Portal Beta starter ikke: lokal afbrydelse registreret.", flush=True)
+        raise SystemExit(0)
     # Uvicorn replays SIGTERM to the previous handler after completing shutdown.
     # Let that handler request the same normal shutdown instead of killing the
     # already-stopped app (143), which Supervisor reports as an error.

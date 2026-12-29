@@ -166,7 +166,7 @@ def create_haos_browser_login(login, *, bundle, primary_sign_in=False):
             response.headers["Content-Security-Policy"] += "; img-src 'self'; manifest-src 'self'"
         return response
 
-    _install_checked_content_route(app, login, thread_safe=type(login) is HAOSAccountRuntime)
+    _install_checked_content_route(app, login, thread_safe=type(login) is HAOSAccountRuntime, operator_log=True)
 
     @app.get("/")
     async def index():

@@ -1486,9 +1486,70 @@ function nonce() {
 function newIds() {
   return { request_id: crypto.randomUUID(), operation_id: crypto.randomUUID() };
 }
-async function createContentClient(descriptor, trustedFingerprint, { reviewedTransfer = false, reviewedDeviceInvitation = false } = {}) {
+var reloadMarker = "ltm-portal-reload-v1";
+var reloadTTL = 15 * 60 * 1e3;
+function tabReloadMarker() {
+  try {
+    return sessionStorage.getItem(reloadMarker);
+  } catch {
+    return null;
+  }
+}
+function clearPortalReload() {
+  const id = tabReloadMarker();
+  try {
+    sessionStorage.removeItem(reloadMarker);
+  } catch {
+  }
+  return uuid4RE.test(id ?? "") ? reloadCache("consume", id).catch(() => {
+  }) : Promise.resolve();
+}
+async function reloadCache(operation, id, value) {
+  const db = await new Promise((resolve, reject) => {
+    const req = indexedDB.open("ltm-portal-reload", 1);
+    let expired = false;
+    const timeout = setTimeout(() => {
+      expired = true;
+      reject(new Error("Unavailable"));
+    }, 500);
+    req.onupgradeneeded = () => {
+      req.result.createObjectStore("transport");
+    };
+    req.onerror = () => {
+      clearTimeout(timeout);
+      reject(req.error);
+    };
+    req.onsuccess = () => {
+      clearTimeout(timeout);
+      if (expired) req.result.close();
+      else resolve(req.result);
+    };
+  });
+  try {
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction("transport", "readwrite"), store = tx.objectStore("transport");
+      let result;
+      tx.oncomplete = () => resolve(result);
+      tx.onabort = () => reject(tx.error);
+      if (operation === "save") store.put(value, "active");
+      else {
+        const get = store.get("active");
+        get.onsuccess = () => {
+          if (get.result?.id !== id) return;
+          result = get.result;
+          store.delete("active");
+        };
+      }
+    });
+  } finally {
+    db.close();
+  }
+}
+async function createContentClient(descriptor, trustedFingerprint, { reviewedTransfer = false, reviewedDeviceInvitation = false, reloadAccount = null, restore = false } = {}) {
   require2(typeof reviewedTransfer === "boolean" && typeof reviewedDeviceInvitation === "boolean");
-  return createPinnedClient(descriptor, trustedFingerprint, V1, reviewedTransfer, reviewedDeviceInvitation);
+  require2(typeof restore === "boolean" && (reloadAccount === null || uuidRE.test(reloadAccount) && !reviewedTransfer && !reviewedDeviceInvitation));
+  require2(!restore || reloadAccount !== null);
+  return createPinnedClient(descriptor, trustedFingerprint, V1, reviewedTransfer, reviewedDeviceInvitation, reloadAccount, restore);
 }
 async function createFixtureV2ContentClient(descriptor, trustedFingerprint) {
   const match = /^https:\/\/ltm-portal-fixture[.]test:([1-9][0-9]{3,4})$/.exec(location.origin);
@@ -1496,7 +1557,7 @@ async function createFixtureV2ContentClient(descriptor, trustedFingerprint) {
   require2(port >= 1024 && port <= 65535 && port !== 8787 && port !== 8788);
   return createPinnedClient(descriptor, trustedFingerprint, FIXTURE_V2);
 }
-async function createPinnedClient(descriptor, trustedFingerprint, spec, reviewedTransfer = false, reviewedDeviceInvitation = false) {
+async function createPinnedClient(descriptor, trustedFingerprint, spec, reviewedTransfer = false, reviewedDeviceInvitation = false, reloadAccount = null, restore = false) {
   require2(reviewedTransfer === false || reviewedTransfer === true && spec === V1);
   const [profile, version, endpoint] = spec;
   exact(descriptor, descriptorFields);
@@ -1504,14 +1565,60 @@ async function createPinnedClient(descriptor, trustedFingerprint, spec, reviewed
   require2(hexRE.test(trustedFingerprint) && await digest2(d) === trustedFingerprint && d.profile === profile && d.contract_version === version && d.origin === location.origin && d.origin.startsWith("https://") && uuidRE.test(d.installation_id) && uuidRE.test(d.security_epoch_id) && d.signing_kid === await kid(d.signing_jwk) && d.encryption_kid === await kid(d.encryption_jwk) && d.signing_kid !== d.encryption_kid);
   const serverSign = await importJWK(d.signing_jwk, "ES256");
   const serverEnc = await importJWK(d.encryption_jwk, "ECDH-ES");
-  let signing = await generateKeyPair("ES256"), encryption = await generateKeyPair("ECDH-ES");
+  let record = null;
+  const tabId = restore ? tabReloadMarker() : null;
+  if (restore) {
+    require2(uuid4RE.test(tabId ?? ""));
+    record = await reloadCache("consume", tabId);
+    require2(record?.id === tabId && record.account === reloadAccount && record.pin === trustedFingerprint && Number.isSafeInteger(record.until) && Date.now() < record.until);
+  }
+  let signing = record?.signing ?? await generateKeyPair("ES256"), encryption = record?.encryption ?? await generateKeyPair("ECDH-ES");
   require2(signing.privateKey.extractable === false && encryption.privateKey.extractable === false);
   const publicOnly = ({ kty, crv, x, y }) => ({ kty, crv, x, y });
   const signingJwk = publicOnly(await exportJWK(signing.publicKey)), encryptionJwk = publicOnly(await exportJWK(encryption.publicKey));
   const signingKid = await kid(signingJwk), encryptionKid = await kid(encryptionJwk);
   require2((/* @__PURE__ */ new Set([signingKid, encryptionKid, d.signing_kid, d.encryption_kid])).size === 4);
-  const clientId = crypto.randomUUID(), seen = /* @__PURE__ */ new Set();
+  const clientId = record?.clientId ?? crypto.randomUUID(), seen = /* @__PURE__ */ new Set();
+  require2(uuid4RE.test(clientId));
   let context = null, phase = "new", busy = false;
+  const reloadAAD = (id, until) => encoder2.encode(canonical({
+    id,
+    until,
+    account: reloadAccount,
+    pin: trustedFingerprint,
+    clientId,
+    signingKid,
+    encryptionKid
+  }));
+  async function remember() {
+    if (!reloadAccount || context?.kind !== "authenticated") return;
+    try {
+      const id = tabId ?? crypto.randomUUID(), until = Date.now() + reloadTTL;
+      if (tabId && tabReloadMarker() !== tabId) return;
+      const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const sealed = await crypto.subtle.encrypt(
+        { name: "AES-GCM", iv, additionalData: reloadAAD(id, until) },
+        key,
+        encoder2.encode(canonical(context))
+      );
+      if (tabId && tabReloadMarker() !== tabId) return;
+      await reloadCache("save", id, {
+        id,
+        until,
+        account: reloadAccount,
+        pin: trustedFingerprint,
+        clientId,
+        signing,
+        encryption,
+        key,
+        iv,
+        sealed
+      });
+      if (!tabId) sessionStorage.setItem(reloadMarker, id);
+    } catch {
+    }
+  }
   function clear() {
     context = null;
     phase = "closed";
@@ -1626,6 +1733,27 @@ async function createPinnedClient(descriptor, trustedFingerprint, spec, reviewed
     seen.add(out.nonce_id);
     return out.payload;
   }
+  if (restore) {
+    try {
+      require2(record.key.extractable === false && record.key.algorithm.name === "AES-GCM");
+      const raw = await crypto.subtle.decrypt({
+        name: "AES-GCM",
+        iv: record.iv,
+        additionalData: reloadAAD(tabId, record.until)
+      }, record.key, record.sealed);
+      const old = JSON.parse(decoder2.decode(raw));
+      exact(old, ["session_id", "auth_revision", "csrf", "kind"]);
+      applyContext(old, "authenticated");
+      const out = await exchange("session.rotate", {}, newIds(), AbortSignal.timeout(5e3));
+      exact(out, ["session_id", "auth_revision", "csrf", "kind"]);
+      applyContext(out, "authenticated");
+      phase = "ready";
+      await remember();
+    } catch {
+      clear();
+      throw new Error("DENIED");
+    }
+  }
   return Object.freeze({
     async bootstrap() {
       require2(phase === "new" && !busy);
@@ -1656,8 +1784,9 @@ async function createPinnedClient(descriptor, trustedFingerprint, spec, reviewed
       require2(phase === "ready" && !busy && context);
       require2(signal === void 0 || ["cards.mine", "cards.detail", "cards.available", "ib.entries", "ib.cases.mine", "cards.s12"].includes(operation) && signal instanceof AbortSignal);
       const kind = context.kind;
-      require2(operation === "session.logout" || kind === "authenticated" && (domain.has(operation) || operation === "session.rotate") || kind !== "authenticated" && (operation === "auth.options" || operation === "auth.complete") || kind === "pre_auth" && ["auth.recover", "auth.invitation.verify"].includes(operation) || kind === "pre_auth" && reviewedTransfer && spec === V1 && ["auth.transfer.redeem", "auth.transfer.register"].includes(operation) || kind === "pre_auth" && reviewedDeviceInvitation && spec === V1 && deviceInvite.includes(operation));
+      require2(operation === "session.logout" || kind === "authenticated" && (domain.has(operation) || operation === "session.rotate") || kind === "authenticated" && spec === V1 && ["passkeys.mine", "passkeys.rename", "passkeys.remove"].includes(operation) || kind !== "authenticated" && (operation === "auth.options" || operation === "auth.complete") || kind === "pre_auth" && ["auth.recover", "auth.invitation.verify"].includes(operation) || kind === "pre_auth" && reviewedTransfer && spec === V1 && ["auth.transfer.redeem", "auth.transfer.register"].includes(operation) || kind === "pre_auth" && reviewedDeviceInvitation && spec === V1 && deviceInvite.includes(operation));
       busy = true;
+      if (reloadAccount && ["session.logout", "passkeys.remove"].includes(operation)) void clearPortalReload();
       const transition = [
         "auth.complete",
         "auth.recover",
@@ -1674,9 +1803,14 @@ async function createPinnedClient(descriptor, trustedFingerprint, spec, reviewed
         if (operation === "auth.complete" || operation === "session.rotate") {
           exact(out, ["session_id", "auth_revision", "kind", "csrf"]);
           applyContext(out, "authenticated");
+          await remember();
         } else if (operation === "auth.recover" || operation === "auth.invitation.verify") {
           exact(out, ["session_id", "auth_revision", "kind", "csrf"]);
           applyContext(out, "recovery_only");
+        } else if (operation === "passkeys.remove") {
+          exact(out, ["removed", "closed"]);
+          require2(out.removed === true && out.closed === true);
+          clear();
         } else if (operation === "session.logout") {
           exact(out, ["closed"]);
           require2(out.closed === true);
@@ -1697,6 +1831,7 @@ async function createPinnedClient(descriptor, trustedFingerprint, spec, reviewed
   });
 }
 export {
+  clearPortalReload,
   createContentClient,
   createFixtureV2ContentClient,
   newIds

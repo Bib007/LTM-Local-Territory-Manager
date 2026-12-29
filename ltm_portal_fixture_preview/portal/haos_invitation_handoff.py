@@ -124,7 +124,8 @@ def _app_handoff():
 
 
 @contextmanager
-def open_congregation_login(*,_reviewed_transfer_sink=None,_transfer_mail_handoff=False):
+def open_congregation_login(*,_reviewed_transfer_sink=None,_transfer_mail_handoff=False,
+                            _normal_device_invitations=False):
     """Supply normal paired startup and the private post-commit handoff."""
     from .haos_account_runtime import open_existing_haos_beta_login
     from .haos_browser_login import publisher_start_link
@@ -144,14 +145,15 @@ def open_congregation_login(*,_reviewed_transfer_sink=None,_transfer_mail_handof
         transfer_options.update(_reviewed_transfer_browser=True,_transfer_mail_handoff=True)
     elif _reviewed_transfer_sink is not None:
         transfer_options.update(_reviewed_transfer_browser=True,_transfer_handoff_sink=_reviewed_transfer_sink)
-    with open_existing_haos_beta_login(_normal_sink=publish,**transfer_options) as runtime:
+    with open_existing_haos_beta_login(_normal_sink=publish,
+            _normal_device_invitations=_normal_device_invitations,**transfer_options) as runtime:
         runtime._invitation_handoff = handoff.read_for_new_enrollment
         yield runtime
 
 
 def open_paired_group_mail_login():
     """Only the normal paired launcher opts in to the stock peer handoff."""
-    return open_congregation_login(_transfer_mail_handoff=True)
+    return open_congregation_login(_transfer_mail_handoff=True,_normal_device_invitations=True)
 
 
 def main():

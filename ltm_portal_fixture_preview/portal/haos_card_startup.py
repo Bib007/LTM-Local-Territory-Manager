@@ -60,6 +60,7 @@ _BROWSER_READ = b"LTM-CARD-BROWSER--1"
 _EMPTY_BROWSER_OFFER = b'{"empty_baseline":true}'
 _FIRST_ACCOUNT_EMPTY_OFFER = b'{"empty_first_account":true}'
 _BASELINE_POINTERS = b"LTM-CARD-POINTERS-1"
+_CURRENT_POINTERS = b"LTM-CARD-CURRENT--1"
 _DIRECTORY_POINTERS = b"LTM-D66--POINTERS-1"
 _DIRECTORY_DELIVER = b"LTM-D66--DELIVER--1"
 _DIRECTORY_PUBLISH = b"LTM-D66--PUBLISH--1"
@@ -69,6 +70,16 @@ _TRANSFER_REQUESTS=(_TRANSFER_FINAL_STAGE,_TRANSFER_ACTIVE_STAGE,_TRANSFER_DISAB
     _TRANSFER_SIDE_STAGE,_TRANSFER_JOINED_DRAIN,_TRANSFER_CARD_FENCE)
 assert len(set(_TRANSFER_REQUESTS))==len(_TRANSFER_REQUESTS) and all(len(op)==len(_REQUEST) for op in _TRANSFER_REQUESTS)
 _ADMITTED = "verified_baseline"
+
+
+@contextmanager
+def _browser_card_checkpoint(phase):
+    require(phase in ("peer-and-key", "version-comparison", "offer-read"))
+    try:
+        yield
+    except (OSError, ValueError, TypeError, RuntimeError, sqlite3.Error):
+        print(f"LTM-CARD-BROWSER-READ {phase}", flush=True)
+        raise
 
 
 def _card_marker_configured(root, role):
@@ -539,15 +550,18 @@ class _CardCheck(socketserver.BaseRequestHandler):
                     link.sendall(b"0")
                     return
                 scope,serve,deadline = approved
-                authorize()
-                key_file = server.registry.path.parent.parent / "card-startup-receipt.key"
-                with open(private_key_path(key_file),"rb") as file:
-                    key = file.read(33)
-                require(len(key) == 32)
+                with _browser_card_checkpoint("peer-and-key"):
+                    authorize()
+                    key_file = server.registry.path.parent.parent / "card-startup-receipt.key"
+                    with open(private_key_path(key_file),"rb") as file:
+                        key = file.read(33)
+                    require(len(key) == 32)
+                    link.sendall(b"1")
                 catalog_read = getattr(server,"_fictional_catalog_ack_read_only",False) is True
-                link.sendall(b"1")
-                marker,_ = _negotiate_portal_card_journal(link,deadline=deadline,**inputs)
-                offer = _frame(link,b"T",MAX_SYNC,deadline)
+                with _browser_card_checkpoint("version-comparison"):
+                    marker,_ = _negotiate_portal_card_journal(link,deadline=deadline,**inputs)
+                with _browser_card_checkpoint("offer-read"):
+                    offer = _frame(link,b"T",MAX_SYNC,deadline)
                 from .haos_offer_ack_browser import CATALOG_ACK_BROWSER, CATALOG_V3_ACK_BROWSER, CATALOG_V3_PROGRESS_BROWSER
 
                 if offer in (CATALOG_OWNED_V3_BROWSER_READ,CATALOG_OWNED_V3_BROWSER_CLAIM):
@@ -699,6 +713,14 @@ class _CardCheck(socketserver.BaseRequestHandler):
                 print(f"LTM-NORMAL-CARD-CHECKPOINT portal {phase} {' '.join(sites[-3:])}",flush=True)
                 raise
             return
+        if request == _CURRENT_POINTERS:
+            from .haos_card_journal import verify_portal_card_journal
+
+            authorize()
+            verify_portal_card_journal(link, deadline=deadline, **inputs)
+            authorize()
+            link.sendall(_VERIFIED)
+            return
         require(request in (_REQUEST, _BASELINE_POINTERS))
         if not os.path.lexists(server.registry.path.with_name(".d21-guard.json")):
             # The operator installs this technical key locally alongside
@@ -823,20 +845,25 @@ def serve_portal_card_startup(*, runtime=None, catalog_followup_opt_in=False, ca
 
 def probe_desktop_card_startup():
     """Only report verified when both signed baselines and the witness agree."""
-    return _desktop_baseline_exchange(prepare_witness=False)
+    return _desktop_card_check(_REQUEST)
+
+
+def probe_current_desktop_card_versions():
+    """Verify already sealed card journals, including active loans."""
+    return _desktop_card_check(_CURRENT_POINTERS)
 
 
 def collect_initial_card_pointers():
     """Explicit local operation; return only revision-one witness inputs."""
-    return _desktop_baseline_exchange(prepare_witness=True)
+    return _desktop_card_check(_BASELINE_POINTERS)
 
 
-def _desktop_baseline_exchange(*, prepare_witness):
+def _desktop_card_check(request):
     from .haos_pair_setup import DESKTOP
     from scripts.ltm2_fictional_pair_marker import negotiate_congregation_card_marker
 
     if not _card_marker_configured(DESKTOP,"desktop"):
-        require(not prepare_witness)
+        require(request != _BASELINE_POINTERS)
         return "not_configured"
     module = desktop_module("haos_peer_registry")
     peers, account = module.HAOSDesktopCardPeerRegistry(), module.HAOSDesktopPeerRegistry()
@@ -860,29 +887,36 @@ def _desktop_baseline_exchange(*, prepare_witness):
 
                 authorize()
                 link.settimeout(2)
-                link.sendall(_BASELINE_POINTERS if prepare_witness else _REQUEST)
+                link.sendall(request)
+                if request == _CURRENT_POINTERS:
+                    from distrikt.app.haos_card_workspace import _open_haos_desktop_card_store
 
-                def local_pointer():
-                    return read_desktop_card_baseline(link,peers=peers,binding=binding,credential_id=credential)
-
-                if prepare_witness:
-                    import json
-                    from .beta_data_version import _pointer
-                    from .card_assignments import _pack
-                    from .haos_card_delivery_transport import _frame
-                    from .haos_deployment import _unique
-
-                    own = local_pointer()
-                    raw = _frame(link,b"P",256,deadline)
-                    remote = json.loads(raw,object_pairs_hook=_unique)
-                    require(_pack(remote) == raw and _pointer(remote) and remote["revision"] == 1
-                            and local_pointer() == own)
-                    result = {"desktop":own,"portal":remote}
+                    with _open_haos_desktop_card_store(link, peers=peers, credential_id=credential,
+                                                       deadline=deadline):
+                        require(_read(link,len(_VERIFIED),deadline) == _VERIFIED)
+                    result = "verified_read_only"
                 else:
-                    negotiate_congregation_card_marker("desktop",link,authorize=authorize,deadline=deadline,
-                                                        local_pointer=local_pointer)
-                    require(_read(link,len(_VERIFIED),deadline) == _VERIFIED)
-                    result = _ADMITTED
+                    def local_pointer():
+                        return read_desktop_card_baseline(link,peers=peers,binding=binding,credential_id=credential)
+
+                    if request == _BASELINE_POINTERS:
+                        import json
+                        from .beta_data_version import _pointer
+                        from .card_assignments import _pack
+                        from .haos_card_delivery_transport import _frame
+                        from .haos_deployment import _unique
+
+                        own = local_pointer()
+                        raw = _frame(link,b"P",256,deadline)
+                        remote = json.loads(raw,object_pairs_hook=_unique)
+                        require(_pack(remote) == raw and _pointer(remote) and remote["revision"] == 1
+                                and local_pointer() == own)
+                        result = {"desktop":own,"portal":remote}
+                    else:
+                        negotiate_congregation_card_marker("desktop",link,authorize=authorize,deadline=deadline,
+                                                            local_pointer=local_pointer)
+                        require(_read(link,len(_VERIFIED),deadline) == _VERIFIED)
+                        result = _ADMITTED
                 authorize()
             relay.result(timeout=max(.1,deadline-monotonic()))
     return result

@@ -247,6 +247,72 @@ class PasskeyAuth:
             (state.account_id, state.publisher_id, ctx.installation_id, ctx.epoch_id,
              state.revision, self.origin, self.rp_id, MAX_CREDENTIALS+1)).fetchall()
 
+    def _own_passkey_rows(self, ctx, state):
+        from .haos_account_store import passkey_labels_table
+        import hmac
+
+        keys = self._credentials(ctx,state)
+        p.require(0 < len(keys) <= MAX_CREDENTIALS)
+        key, = self.db.execute("SELECT digest_key FROM haos_account_version WHERE singleton=1").fetchone()
+        p.require(type(key) is bytes and len(key)==32)
+        labels = passkey_labels_table(self.db)
+        rows = []
+        for credential,_,_ in keys:
+            label = (self.db.execute("SELECT label FROM haos_passkey_labels WHERE credential_id=?",
+                                     (credential,)).fetchone() if labels else None)
+            label = label[0] if label is not None else ""
+            metadata = p.canonical([ctx.session_id,state.account_id,state.revision,label])
+            # This handle is useful only in the same authenticated session
+            # and with the observed label. Never return WebAuthn identifiers.
+            ref = hmac.new(key,b"ltm-haos-own-passkey-label-v1\0"+metadata+b"\0"+credential,"sha256").hexdigest()
+            rows.append((credential,ref,label))
+        return rows
+
+    def manage_own_passkeys(self,ctx,evidence,operation):
+        from unicodedata import category, normalize
+        from .haos_account_store import _PASSKEY_LABELS, passkey_labels_table
+
+        p.require(operation in ("passkeys.mine","passkeys.rename","passkeys.remove"))
+        body = self._context(ctx,evidence,operation,kinds=("authenticated",))
+        state = self._state(ctx,ctx.account_id)
+        p.require((ctx.publisher_id,ctx.revision)==(state.publisher_id,state.revision))
+        if operation=="passkeys.mine":
+            p.require(body=={})
+        elif operation=="passkeys.remove":
+            p.require(body.keys()=={"ref"} and type(body["ref"]) is str
+                      and re.fullmatch(r"[a-f0-9]{64}",body["ref"]) is not None)
+            rows = self._own_passkey_rows(ctx,state)
+            matches = [key for key,ref,_ in rows if secrets.compare_digest(ref,body["ref"])]
+            p.require(len(rows)>1 and len(matches)==1)
+            key = matches[0]
+            p.require(self.db.execute("""UPDATE b12_credentials SET revoked=1
+                WHERE credential_id=? AND account_id=? AND revision=? AND revoked=0""",
+                (key,state.account_id,state.revision)).rowcount==1)
+            if passkey_labels_table(self.db):
+                self.db.execute("DELETE FROM haos_passkey_labels WHERE credential_id=?",(key,))
+            # Existing sessions do not identify their authenticating credential.
+            # Close only this account's sessions in the same commit, rather
+            # than letting a session authenticated with the revoked key persist.
+            self.db.execute("DELETE FROM temp.b11_sessions WHERE account_id=?",(state.account_id,))
+            self.db.execute("DELETE FROM temp.b12_challenges WHERE account_id=?",(state.account_id,))
+            return {"removed":True,"closed":True}
+        else:
+            p.require(body.keys()=={"ref","label"} and type(body["ref"]) is str
+                      and re.fullmatch(r"[a-f0-9]{64}",body["ref"]) is not None
+                      and type(body["label"]) is str and len(body["label"])<=96)
+            label = normalize("NFC",body["label"]).strip()
+            p.require(1<=len(label)<=48 and all(category(ch)[0]!="C" for ch in label))
+            matches = [(key,old) for key,ref,old in self._own_passkey_rows(ctx,state)
+                       if secrets.compare_digest(ref,body["ref"])]
+            p.require(len(matches)==1)
+            key,old=matches[0]
+            if old!=label:
+                if not passkey_labels_table(self.db):
+                    self.db.execute(_PASSKEY_LABELS)
+                self.db.execute("""INSERT INTO haos_passkey_labels VALUES(?,?)
+                    ON CONFLICT(credential_id) DO UPDATE SET label=excluded.label""",(key,label))
+        return {"passkeys":[{"ref":ref,"label":label} for _,ref,label in self._own_passkey_rows(ctx,state)]}
+
     def _device_invitation_binding(self,ctx,evidence):
         return bytes.fromhex(p.digest(dict(purpose="ltm-device-invitation-browser-v1",origin=self.origin,
             installation_id=ctx.installation_id,epoch_id=ctx.epoch_id,session_id=ctx.session_id,

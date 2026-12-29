@@ -123,6 +123,7 @@ class Reply:
     body: str
     cookie: str | None = None
     encrypted: bool = False
+    audit_event: str | None = None  # Internal only; the wire adapter never serializes this.
 
 
 class ContentTransport:
@@ -459,13 +460,13 @@ class ContentTransport:
         # before SQLite commit. A guarded fixture also checks sidecar publication.
         pass
 
-    def _response(self, m, keys, recipient, result, cookie=None):
+    def _response(self, m, keys, recipient, result, cookie=None, *, audit_event=None):
         now = self._time()
         out = dict(m, direction=p.P2B, sender_id=m["installation_id"], recipient_id=m["client_id"],
             key_id=m["server_signing_kid"], reply_to=p.digest(m), csrf=None,
             nonce_id=str(uuid4()), issued_at=now, expires_at=now+p.TTL,
             payload=result, payload_sha256=p.digest(result))
-        return Reply(200, self._seal_wire(out, keys.signing, recipient, now), cookie, True)
+        return Reply(200, self._seal_wire(out, keys.signing, recipient, now), cookie, True, audit_event)
 
     def _begin(self, m, keys, signing, encryption, now):
         p.require(keys is self._active and m["auth_revision"] is None and m["session_id"] is None)
@@ -705,7 +706,15 @@ class ContentTransport:
                 # Recheck profile TTL after trusted callbacks; fail closed if
                 # encryption/validation cannot finish before request expiry.
                 p.require(type(result) is dict and self._check_message_deadline(m) is keys)
-                response = self._response(m, keys, encryption, result, cookie)
+                event = None
+                if evidence is not None:
+                    if evidence.operation == "auth.complete" and result.get("kind") == "authenticated":
+                        event = "passkey-accepted"
+                    elif evidence.operation == "session.logout" and ctx.kind == "authenticated":
+                        event = "signed-out"
+                    elif evidence.operation in ("cards.available", "cards.mine") and ctx.kind == "authenticated":
+                        event = "card-list-served"
+                response = self._response(m, keys, encryption, result, cookie, audit_event=event)
                 self._cleanup()
                 if self._auth_finalize is not None and evidence is not None and m["operation"] in (DEVICE_AUTH | {
                         "auth.options", "auth.complete", "auth.recover", "auth.invitation.verify"}):
@@ -812,9 +821,14 @@ class ContentTransport:
                     m, keys, encryption = verified
                     with self._b11._transaction(None, origin, token):
                         p.require(self._check_message_deadline(m) is keys)
+                        event = None
+                        if m["operation"] == "auth.complete":
+                            event = "passkey-denied"
+                        elif m["operation"] in ("cards.available", "cards.mine") and ctx.kind == "authenticated":
+                            event = "card-list-denied"
                         response = self._response(m, keys, encryption,
                             {"status": "rejected", "error": {"code": "DENIED", "message": "Denied",
-                             "retryable": False, "correlation_id": m["request_id"]}})
+                             "retryable": False, "correlation_id": m["request_id"]}}, audit_event=event)
                         p.require(self._check_message_deadline(m) is keys)
                         self._hold_original_publication_deadline(m)
                         return response

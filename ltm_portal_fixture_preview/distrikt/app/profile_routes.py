@@ -13,6 +13,11 @@ from profile_edits import ReviewedMutation,capture
 from edit_snapshots import EditSnapshots
 from profile_workspace import ProfileWorkspace
 
+CARD_PROBE_RIGHTS=frozenset(('cards.view','loans.view','loans.issue','settings.manage','users.manage','roles.manage'))
+CARD_PROBE_REASONS=frozenset(('witness-access-refused','witness-route-missing','witness-pair-conflict',
+    'witness-rate-limit','witness-http-unconfirmed','witness-response-format',
+    'witness-state-unconfirmed','witness-connection-failed'))
+
 ERRORS={
  'A name is required':'Udfyld et navn på højst 100 tegn.',
  'Password must contain 12–1024 characters':'Adgangskoden skal være mellem 12 og 1.024 tegn.',
@@ -41,8 +46,14 @@ class PortalInvitationQueue:
     def __init__(self, *, capacity=8, wait_seconds=7):
         self._changed=threading.Condition()
         self._pending=[]
+        self._processing=None
         self._capacity=capacity
         self._wait_seconds=wait_seconds
+
+    def waiting_count(self):
+        """Point-in-time count, excluding the operation already under way."""
+        with self._changed:
+            return len(self._pending)-(self._processing is not None)
 
     @contextmanager
     def slot(self, transport_lock, account_lock):
@@ -77,6 +88,8 @@ class PortalInvitationQueue:
                     account_lock.release()
             if time.monotonic()>=deadline:
                 raise PortalInvitationQueueBusy()
+            with self._changed:
+                self._processing=ticket
             yield
         finally:
             if account_acquired:
@@ -84,6 +97,8 @@ class PortalInvitationQueue:
             if transport_acquired:
                 transport_lock.release()
             with self._changed:
+                if self._processing is ticket:
+                    self._processing=None
                 self._pending.remove(ticket)
                 self._changed.notify_all()
 
@@ -142,13 +157,16 @@ class ProfileRuntime:
             # All card operators must see the paper fence, even while Portal
             # is paused. Only authorized Portal administrators see the audience
             # class; neither the private handoff identifier nor names leave here.
+            held = {card["id"] for card in raw.get("cards",[]) if card.get("haos_portal_hold") is not None}
             read_publication = getattr(self.server.store,"_haos_portal_publication_state",None)
+            for card in result.get("cards",[]):
+                if card["id"] in held:
+                    card["haos_paper_blocked"] = True
             if callable(read_publication):
                 try:
                     publication = read_publication()
                 except (OSError,ValueError,TypeError,RuntimeError):
                     publication = None
-                held = {card["id"] for card in raw.get("cards",[]) if card.get("haos_portal_hold")}
                 if publication:
                     held.add(publication[0])
                 permissions = set(user["permissions"])
@@ -219,8 +237,18 @@ class ProfileRuntime:
                     and {'settings.manage','users.manage','roles.manage','cards.view','loans.view','loans.issue'}
                     <= set(user['permissions'])):
                 setup['planned_portal_cards'] = plan()
+            if (setup and setup['state']=='setup' and pairing=='paired' and not user['desk_only']
+                    and {'settings.manage','users.manage','roles.manage'} <= user['permissions']
+                    and callable(self.server.haos_publisher_confirm_queued)):
+                setup['waiting_invitation_attempts']=self.server.portal_invitation_queue.waiting_count()
             if setup and setup['state']=='setup' and callable(self.server.portal_transport_probe):
                 setup['can_test_connection']=True
+                if (self.server.haos_pairing_state=='paired' and callable(self.server.haos_card_connection_probe)
+                        and not user['desk_only'] and CARD_PROBE_RIGHTS <= user['permissions']):
+                    setup['can_test_card_connection']=True
+                if (self.server.haos_pairing_state=='paired' and callable(self.server.haos_account_connection_probe)
+                        and not user['desk_only'] and {'settings.manage','users.manage','roles.manage'} <= user['permissions']):
+                    setup['can_test_account_connection']=True
                 previous=self.server.portal_last_probe
                 if previous:
                     actor, generation, origin, provider, setup_generation, observed, result_status=previous
@@ -338,17 +366,31 @@ class ProfileRoutes:
                 config.get('portal_browser_origin',''),self.server.portal_transport_probe,
                 config.get('portal_setup_generation',0))
 
+    def _portal_card_probe(self):
+        if self.profile_user.get('desk_only') or not CARD_PROBE_RIGHTS <= self.profile_user['permissions']:
+            raise PermissionError()
+        return (self.server.haos_card_connection_probe if self.server.haos_pairing_state == 'paired' else None)
+
+    def _portal_account_probe(self):
+        if (self.profile_user.get('desk_only')
+                or not {'settings.manage','users.manage','roles.manage'} <= self.profile_user['permissions']):
+            raise PermissionError()
+        return (self.server.haos_account_connection_probe if self.server.haos_pairing_state == 'paired' else None)
+
     def prepare_portal_probe(self,data):
-        if type(data) is not dict or data:
+        if type(data) is not dict or data not in ({},{'check_cards':True},{'check_accounts':True}) or any(value is not True for value in data.values()):
             raise ValueError('Ugyldige data.')
         with self.server.store.lock:
             request=self._portal_probe_input()
-        if not request[1] or request[3] is None:
+            card_probe=self._portal_card_probe() if data.get('check_cards') else None
+            account_probe=self._portal_account_probe() if data.get('check_accounts') else None
+        if (not request[1] or request[3] is None or (data.get('check_cards') and not callable(card_probe))
+                or (data.get('check_accounts') and not callable(account_probe))):
             return self.send({'ok':True,'result':{'transport':'unavailable'}})
-        self.portal_probe_work=request
+        self.portal_probe_work=(request,card_probe,account_probe)
 
     def finish_portal_probe(self):
-        request=self.portal_probe_work
+        request,card_probe,account_probe=self.portal_probe_work
         self.portal_probe_work=None
         lock=self.server.portal_probe_lock
         if not lock.acquire(blocking=False):
@@ -360,17 +402,35 @@ class ProfileRoutes:
             transport='verified' if observation is True else 'unverified'
             if type(observation) is str and observation in ('verified','unverified','unreachable','fixture_quarantined'):
                 transport=observation
+            result={'transport':transport}
+            if account_probe is not None:
+                result['accounts']='not_checked'
+                if transport=='verified':
+                    try: confirmed=account_probe() is True
+                    except (OSError,ValueError,TypeError,RuntimeError): confirmed=False
+                    result['accounts']='verified' if confirmed else 'unverified'
+            if card_probe is not None:
+                result['cards']='not_checked'
+                if transport=='verified':
+                    try: card_status,card_reason=card_probe()
+                    except (OSError,ValueError,TypeError,RuntimeError): card_status,card_reason='unverified',None
+                    if type(card_status) is str and card_status in ('not_configured','verified_baseline','verified_read_only','unverified'):
+                        result['cards']=card_status
+                    if result['cards']=='unverified' and type(card_reason) is str and card_reason in CARD_PROBE_REASONS:
+                        result['card_reason']=card_reason
             with self.profile_scope(post=True) as permitted:
                 if not permitted or not self.allowed(token=True):return
                 with self.server.store.lock:
                     current=self._portal_probe_input()
-                    unchanged=current[:3]==request[:3] and current[3] is request[3] and current[4]==request[4]
+                    unchanged=(current[:3]==request[:3] and current[3] is request[3] and current[4]==request[4]
+                               and (card_probe is None or self._portal_card_probe() is card_probe)
+                               and (account_probe is None or self._portal_account_probe() is account_probe))
                     self.server.portal_last_probe=(
                         request[0],self.server.accounts.generation,request[2],request[3],request[4],
                         time.monotonic(),transport) if unchanged else None
                     self.preview_authorization=self.server.accounts.generation
             if unchanged:
-                self.send({'ok':True,'result':{'transport':transport}})
+                self.send({'ok':True,'result':result})
             else:
                 self.send({'error':'Du har ikke rettighed til denne handling.'},status=403)
         except (BrokenPipeError,ConnectionResetError,TimeoutError):pass

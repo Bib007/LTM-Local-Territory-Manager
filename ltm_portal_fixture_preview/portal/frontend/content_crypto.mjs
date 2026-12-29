@@ -66,9 +66,54 @@ function now() { return Math.floor(Date.now()/1000); }
 function nonce() { return jose.base64url.encode(crypto.getRandomValues(new Uint8Array(32))); }
 export function newIds() { return {request_id:crypto.randomUUID(),operation_id:crypto.randomUUID()}; }
 
-export async function createContentClient(descriptor, trustedFingerprint, {reviewedTransfer=false, reviewedDeviceInvitation=false}={}) {
+// A reload can re-prove the existing authenticated transport, but may
+// never bootstrap a new login or authenticate with the HttpOnly cookie alone.
+// Only non-extractable WebCrypto keys and a sealed context reach IndexedDB.
+// The separate tab marker is an opaque locator, not a session or credential.
+const reloadMarker = 'ltm-portal-reload-v1';
+const reloadTTL = 15 * 60 * 1000;
+function tabReloadMarker(){
+  try { return sessionStorage.getItem(reloadMarker); } catch { return null; }
+}
+export function clearPortalReload(){
+  const id = tabReloadMarker();
+  try { sessionStorage.removeItem(reloadMarker); } catch {}
+  return uuid4RE.test(id??'') ? reloadCache('consume',id).catch(()=>{}) : Promise.resolve();
+}
+async function reloadCache(operation,id,value){
+  const db = await new Promise((resolve,reject)=>{
+    const req = indexedDB.open('ltm-portal-reload',1);
+    let expired = false;
+    const timeout=setTimeout(()=>{expired=true;reject(new Error('Unavailable'));},500);
+    req.onupgradeneeded=()=>{req.result.createObjectStore('transport');};
+    req.onerror=()=>{clearTimeout(timeout);reject(req.error);};
+    req.onsuccess=()=>{clearTimeout(timeout);if(expired)req.result.close();else resolve(req.result);};
+  });
+  try {
+    return await new Promise((resolve,reject)=>{
+      const tx=db.transaction('transport','readwrite'), store=tx.objectStore('transport');
+      let result;
+      tx.oncomplete=()=>resolve(result);
+      tx.onabort=()=>reject(tx.error);
+      if(operation==='save')store.put(value,'active');
+      else {
+        const get=store.get('active');
+        get.onsuccess=()=>{
+          if(get.result?.id!==id)return;
+          result=get.result;
+          store.delete('active');
+        };
+      }
+    });
+  } finally {db.close();}
+}
+
+export async function createContentClient(descriptor, trustedFingerprint, {reviewedTransfer=false, reviewedDeviceInvitation=false,reloadAccount=null,restore=false}={}) {
   require(typeof reviewedTransfer==='boolean' && typeof reviewedDeviceInvitation==='boolean');
-  return createPinnedClient(descriptor, trustedFingerprint, V1, reviewedTransfer, reviewedDeviceInvitation);
+  require(typeof restore==='boolean' && (reloadAccount===null ||
+    (uuidRE.test(reloadAccount) && !reviewedTransfer && !reviewedDeviceInvitation)));
+  require(!restore||reloadAccount!==null);
+  return createPinnedClient(descriptor, trustedFingerprint, V1, reviewedTransfer, reviewedDeviceInvitation,reloadAccount,restore);
 }
 
 // Explicit offline test entry point: never infer this profile from a remote descriptor.
@@ -79,7 +124,7 @@ export async function createFixtureV2ContentClient(descriptor, trustedFingerprin
   return createPinnedClient(descriptor, trustedFingerprint, FIXTURE_V2);
 }
 
-async function createPinnedClient(descriptor, trustedFingerprint, spec, reviewedTransfer=false, reviewedDeviceInvitation=false) {
+async function createPinnedClient(descriptor, trustedFingerprint, spec, reviewedTransfer=false, reviewedDeviceInvitation=false,reloadAccount=null,restore=false) {
   require(reviewedTransfer===false || (reviewedTransfer===true && spec===V1));
   const [profile, version, endpoint] = spec;
   // A local, independently authenticated descriptor/fingerprint is REQUIRED.
@@ -94,15 +139,44 @@ async function createPinnedClient(descriptor, trustedFingerprint, spec, reviewed
     && d.signing_kid!==d.encryption_kid);
   const serverSign = await jose.importJWK(d.signing_jwk,'ES256');
   const serverEnc = await jose.importJWK(d.encryption_jwk,'ECDH-ES');
-  let signing = await jose.generateKeyPair('ES256'), encryption = await jose.generateKeyPair('ECDH-ES');
+  let record=null;
+  const tabId=restore?tabReloadMarker():null;
+  if(restore){
+    require(uuid4RE.test(tabId??''));
+    record=await reloadCache('consume',tabId);
+    require(record?.id===tabId && record.account===reloadAccount &&
+      record.pin===trustedFingerprint && Number.isSafeInteger(record.until) && Date.now()<record.until);
+  }
+  let signing = record?.signing ?? await jose.generateKeyPair('ES256'),
+      encryption = record?.encryption ?? await jose.generateKeyPair('ECDH-ES');
   require(signing.privateKey.extractable === false && encryption.privateKey.extractable === false);
   const publicOnly=({kty,crv,x,y})=>({kty,crv,x,y});
   const signingJwk=publicOnly(await jose.exportJWK(signing.publicKey)),
     encryptionJwk=publicOnly(await jose.exportJWK(encryption.publicKey));
   const signingKid=await kid(signingJwk), encryptionKid=await kid(encryptionJwk);
   require(new Set([signingKid,encryptionKid,d.signing_kid,d.encryption_kid]).size===4);
-  const clientId=crypto.randomUUID(), seen=new Set();
+  const clientId=record?.clientId ?? crypto.randomUUID(), seen=new Set();
+  require(uuid4RE.test(clientId));
   let context=null, phase='new', busy=false;
+  const reloadAAD=(id,until)=>encoder.encode(canonical({id,until,account:reloadAccount,
+    pin:trustedFingerprint,clientId,signingKid,encryptionKid}));
+  async function remember(){
+    if(!reloadAccount||context?.kind!=='authenticated')return;
+    try {
+      const id=tabId??crypto.randomUUID(), until=Date.now()+reloadTTL;
+      // Do not republish a record if the tab explicitly opted out while
+      // rotating, e.g. after changing account or clearing the browser.
+      if(tabId && tabReloadMarker()!==tabId)return;
+      const key=await crypto.subtle.generateKey({name:'AES-GCM',length:256},false,['encrypt','decrypt']);
+      const iv=crypto.getRandomValues(new Uint8Array(12));
+      const sealed=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:reloadAAD(id,until)},
+        key,encoder.encode(canonical(context)));
+      if(tabId && tabReloadMarker()!==tabId)return;
+      await reloadCache('save',id,{id,until,account:reloadAccount,pin:trustedFingerprint,
+        clientId,signing,encryption,key,iv,sealed});
+      if(!tabId)sessionStorage.setItem(reloadMarker,id);
+    } catch { /* blocked storage leaves a normal passkey login */ }
+  }
   function clear() { context=null; phase='closed'; signing=null; encryption=null; seen.clear(); }
   function applyContext(result, kind) {
     require(result && result.kind===kind && uuidRE.test(result.session_id)
@@ -175,6 +249,23 @@ async function createPinnedClient(descriptor, trustedFingerprint, spec, reviewed
     require(seen.size<100000); seen.add(out.nonce_id);
     return out.payload;
   }
+  if(restore){
+    try {
+      require(record.key.extractable===false && record.key.algorithm.name==='AES-GCM');
+      const raw=await crypto.subtle.decrypt({name:'AES-GCM',iv:record.iv,
+        additionalData:reloadAAD(tabId,record.until)},record.key,record.sealed);
+      const old=JSON.parse(decoder.decode(raw));
+      exact(old,['session_id','auth_revision','csrf','kind']);
+      applyContext(old,'authenticated');
+      // Deliberately do not fall back to bootstrap after a failed rotation.
+      // The server rechecks live access, cookie, client binding and expiry.
+      const out=await exchange('session.rotate',{},newIds(),AbortSignal.timeout(5000));
+      exact(out,['session_id','auth_revision','csrf','kind']);
+      applyContext(out,'authenticated');
+      phase='ready';
+      await remember();
+    } catch {clear();throw new Error('DENIED');}
+  }
   return Object.freeze({
     async bootstrap() {
       require(phase==='new' && !busy); busy=true;
@@ -198,12 +289,14 @@ async function createPinnedClient(descriptor, trustedFingerprint, spec, reviewed
       const kind=context.kind;
       require(operation==='session.logout'
         || (kind==='authenticated' && (domain.has(operation)||operation==='session.rotate'))
+        || (kind==='authenticated' && spec===V1 && ['passkeys.mine','passkeys.rename','passkeys.remove'].includes(operation))
         || (kind!=='authenticated' && (operation==='auth.options'||operation==='auth.complete'))
         || (kind==='pre_auth' && ['auth.recover','auth.invitation.verify'].includes(operation))
         || (kind==='pre_auth' && reviewedTransfer && spec===V1
           && ['auth.transfer.redeem','auth.transfer.register'].includes(operation))
         || (kind==='pre_auth' && reviewedDeviceInvitation && spec===V1 && deviceInvite.includes(operation)));
       busy=true;
+      if(reloadAccount && ['session.logout','passkeys.remove'].includes(operation))void clearPortalReload();
       const transition=['auth.complete','auth.recover','auth.invitation.verify','session.rotate','session.logout',
         'auth.transfer.redeem','auth.transfer.register',...deviceInvite].includes(operation);
       try {
@@ -211,8 +304,11 @@ async function createPinnedClient(descriptor, trustedFingerprint, spec, reviewed
         if(out.status==='rejected')return out;
         if(operation==='auth.complete'||operation==='session.rotate') {
           exact(out,['session_id','auth_revision','kind','csrf']);applyContext(out,'authenticated');
+          await remember();
         } else if(operation==='auth.recover'||operation==='auth.invitation.verify') {
           exact(out,['session_id','auth_revision','kind','csrf']);applyContext(out,'recovery_only');
+        } else if(operation==='passkeys.remove') {
+          exact(out,['removed','closed']);require(out.removed===true&&out.closed===true);clear();
         } else if(operation==='session.logout') {
           exact(out,['closed']);require(out.closed===true);clear();
         }

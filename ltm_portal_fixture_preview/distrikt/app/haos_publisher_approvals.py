@@ -640,6 +640,22 @@ class DesktopPublisherApprovals:
 
                 return self._guarded_access_change(db,gate,read_portal,deadline,record)
 
+    def pending_group_intent_label(self, store, accounts, token, *, local_id):
+        """Show only the local target of an unfinished, currently enabled move."""
+        with verified_selection(store, accounts, token, self.settings, {"publisher_id": local_id},
+                                extra_rights=frozenset(("publishers.manage",))) as selected:
+            require(selected.fictional_workspace is True and selected.portal_role == "publisher")
+            with self._open() as db:
+                if not (self._access_table(db) and _group_intent_table(db)):
+                    return None
+                row = db.execute("""SELECT i.target_group FROM portal_group_intent i
+                    JOIN people p USING(local_id) JOIN portal_access a USING(local_id)
+                    WHERE i.local_id=? AND i.old_group=? AND p.group_name=i.old_group
+                        AND p.account_id=i.account_id AND p.publisher_id=i.publisher_id
+                        AND p.group_id=i.old_group_id AND a.enabled=1 AND a.revision=i.access_revision""",
+                                 (local_id, selected.group)).fetchone()
+                return row[0] if row is not None else None
+
     def read_publisher_group_intent(self, *, local_id, gate, read_portal, deadline):
         """Role-local typed evidence only; no installed adopter uses it yet."""
         require(type(gate) is HAOSVersionGate and callable(read_portal))
@@ -985,6 +1001,21 @@ class DesktopPublisherApprovals:
                     return PublisherAccess(*mapping[:3],revision,enable)
 
                 return self._guarded_access_change(db,gate,read_portal,deadline,apply)
+
+    def local_withdrawal_evidence(self, store, accounts, token, *, expected):
+        """An explicit persisted deny, never merely an inactive or moved person."""
+        require(type(expected) is PublisherSelection)
+        with verified_selection(store,accounts,token,self.settings,
+                                {"publisher_id":expected.publisher_id}) as actual:
+            require(actual==expected)
+            with self._open() as db:
+                if not self._access_table(db):
+                    return None
+                return db.execute("""SELECT p.account_id,p.publisher_id,p.group_id,a.revision
+                    FROM people p JOIN portal_access a USING(local_id)
+                    WHERE p.local_id=? AND a.enabled=0 AND EXISTS(
+                     SELECT 1 FROM approvals WHERE local_id=p.local_id AND guarded=1)
+                    """,(actual.publisher_id,)).fetchone()
 
     def read_portal_access(self, store, *, account_id, gate, read_portal, deadline, invitation=None):
         """Read witnessed membership and, when requested, the exact original invitation."""

@@ -117,6 +117,23 @@ class PortalOriginPolicy:
             self._save(value,recheck=recheck)
             return self._status(value)
 
+    def _keep_closed_for_local_recovery(self, *, verify_stopped):
+        """Persist only off, under a local operator's validated stop snapshot."""
+        require(callable(verify_stopped))
+        _private_directory(self.path)
+        with _slot_lock(self.path):
+            require(verify_stopped() is True)
+            prior = self._read()
+            if prior["mode"] == "off":
+                value = prior
+            else:
+                require(prior["generation"] < _MAX_GENERATION)
+                value = dict(prior, mode="off", generation=prior["generation"] + 1,
+                             operation=str(uuid4()))
+            # Persist off explicitly even if no prior record exists. Otherwise
+            # legacy startup inputs can select a browser origin after recovery.
+            self._save(value, recheck=verify_stopped)
+
     def _save(self, value, *, recheck):
         staged = None
         try:

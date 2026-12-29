@@ -186,7 +186,9 @@ class _ReviewedBrowserRead:
 
 
 class _ReviewedEmptyBrowserRead:
-    """A proved empty initial journal, not a fallback for an unavailable card."""
+    """A proved empty browser scope, with no card or mutation authority."""
+    _return_ready = False
+
     def __init__(self, *, initial, read_scope, check_empty, deadline):
         self._initial, self._read_scope = initial, read_scope
         self._check_empty, self._deadline = check_empty, deadline
@@ -262,12 +264,67 @@ def open_empty_browser_read(marker, *, registry, binding, credential_id, tls, co
                                      check_empty=check_empty,deadline=deadline)
 
 
+def _open_nonrecipient_read(snapshot, target, batch, *, initial, read_scope, deadline, **peer):
+    """Prove absence for another publisher in the exact one-addressed-card journal."""
+    import json
+    from hashlib import sha256
+
+    from scripts.ltm2_fictional_pair_marker import _pointer
+    from .haos_card_activation import _authorize_portal
+    from .haos_card_journal import _open_portal_card_snapshot
+    from .haos_deployment import _unique
+    from .haos_targeted_reservation import encode_recipient_binding
+    from .peer_pairing import Binding
+
+    binding = peer["binding"]
+    require(initial.enabled is True and initial.role == "publisher" and initial.invitation is None
+            and type(initial.binding) is Binding)
+    login_pair = initial.binding.checked()
+    require(login_pair.contract_version == V1
+            and (login_pair.identity()[:3], login_pair.desktop_pin, login_pair.portal_pin)
+                == (binding.identity()[:3], binding.desktop_pin, binding.portal_pin)
+            and (initial.installation_id, initial.epoch_id) == binding.identity()[1:3]
+            and (target.desktop_id, target.installation_id, target.epoch_id) == binding.identity()[:3])
+    raw = json.loads(snapshot, object_pairs_hook=_unique)
+    state = raw["state"]
+    require((batch["from_sequence"], batch["to_sequence"], state["stream_sequence"]) == (2, 4, 4)
+            and state["targeted_tail_sha256"] == sha256(encode_recipient_binding(target)).hexdigest())
+    marker, _ = _negotiate_portal_card_journal(deadline=deadline, **peer)
+    require(marker._pair["desktop"] == _pointer("desktop", state))
+    recipient = (target.card_id, target.generation, target.account_id, target.publisher_id, target.group_id)
+    identity = (initial.account_id, initial.publisher_id)
+
+    def check_empty():
+        require(monotonic() < deadline and read_scope() == initial)
+        with _open_portal_card_snapshot(peer["registry"], binding) as (db, current):
+            _authorize_portal(db, **peer)
+            observed = current()
+            require(observed["state"]["watermark"] == 4
+                    and db.execute("SELECT card_id,generation,account_id,publisher_id,group_id "
+                                   "FROM c64_reservation_recipients").fetchmany(2) == [recipient]
+                    and db.execute("SELECT card_id,generation FROM c64_reservations "
+                                   "WHERE state <> 'in_box'").fetchmany(2) in ([], [recipient[:2]])
+                    and db.execute("SELECT 1 FROM assignments WHERE closed_at IS NULL "
+                                   "AND (account_id=? OR publisher_id=?)", identity).fetchone() is None
+                    and db.execute("SELECT 1 FROM c64_loans WHERE active=1 "
+                                   "AND (account_id=? OR publisher_id=?)", identity).fetchone() is None
+                    and marker.participant("portal")("verify", None, observed) is True)
+            _authorize_portal(db, **peer)
+
+    check_empty()
+    return _ReviewedEmptyBrowserRead(initial=initial, read_scope=read_scope, check_empty=check_empty, deadline=deadline)
+
+
 def open_reviewed_browser_read(snapshot, offer, *, registry, binding, credential_id, tls, connection,
                                witness_key, read_live_scope, deadline):
     """Build a bounded read under the original peer transport and current card witness."""
     require(callable(read_live_scope) and type(deadline) in (float,int) and monotonic() < deadline)
     initial = read_live_scope()
     target,batch = decode_targeted_offer(offer)
+    if target.account_id != initial.account_id and target.publisher_id != initial.publisher_id:
+        return _open_nonrecipient_read(snapshot, target, batch, initial=initial, read_scope=read_live_scope,
+            deadline=deadline, registry=registry, binding=binding, credential_id=credential_id, tls=tls,
+            connection=connection)
     revision = read_card_account_revision(connection,registry=registry,binding=binding,
         credential_id=credential_id,tls=tls,scope=initial,expected_watermark=4)
     slot = read_card_slot(registry.path.parent,role="portal",binding=binding)

@@ -24,9 +24,10 @@ const words = {
     uncertain:'Forbindelsen kunne ikke bekræftes. Tjek den lokale forbindelse, og begynd igen.',
     confirmed:'Login er bekræftet. Denne test viser ikke distriktsdata.',
     closed:'Testlogin er afsluttet.',
+    keyRemoved:'Adgangsnøglen er fjernet. Log ind med en af dine andre nøgler.',
     verified:'Login er bekræftet.', mine:'Mine distrikter', mineLoading:'Henter dine aktive distrikter…',
     mineEmpty:'Du har ingen aktive distrikter.', mineError:'Dine distrikter kunne ikke hentes sikkert.',
-    mineRetry:'Prøv igen', mineRefresh:'Opdatér Mine distrikter', territory:'Distrikt', digital:'Aktivt · Digitalt', physical:'Aktivt · Papir'
+    cardListWaiting:'Venter på, at den anden kortliste bliver hentet…', mineRetry:'Prøv igen', mineRefresh:'Opdatér Mine distrikter', territory:'Distrikt', digital:'Aktivt · Digitalt', physical:'Aktivt · Papir'
   },
   en: {
     title:'Sign in to Portal', login:'Sign in with a passkey', invite:'I have an invitation',
@@ -48,16 +49,17 @@ const words = {
     uncertain:'The connection could not be confirmed. Check the local connection and start again.',
     confirmed:'Sign-in confirmed. This test does not display territory data.',
     closed:'Test sign-in ended.',
+    keyRemoved:'The passkey was removed. Sign in with one of your other passkeys.',
     verified:'Sign-in confirmed.', mine:'My territories', mineLoading:'Loading your active territories…',
     mineEmpty:'You have no active territories.', mineError:'Your territories could not be loaded securely.',
-    mineRetry:'Try again', mineRefresh:'Refresh My territories', territory:'Territory', digital:'Active · Digital', physical:'Active · Paper'
+    cardListWaiting:'Waiting for the other card list to finish loading…', mineRetry:'Try again', mineRefresh:'Refresh My territories', territory:'Territory', digital:'Active · Digital', physical:'Active · Paper'
   }
 };
 const navCopy = {
   da:{label:'Portal-navigation',mine:'Mine kort',available:'Ledige kort',account:'Min konto',openAccount:'Åbn Min konto',
-      keyHelp:'Brug enhedens skærmlås, når Portal beder om din adgangsnøgle.',state:'Du er logget ind med din adgangsnøgle.',display:'Visning',language:'Sprog i Portal',back:'Tilbage til Mine distrikter',mineIntro:'Her er dine aktuelle distriktskort.',availableIntro:'Tag et ledigt digitalt distriktskort, når du har brug for det.',seeAvailable:'Se ledige digitale distrikter →',accessTitle:'Adgangsnøgle',shortcutTitle:'Føj Portal til hjemmeskærmen',shortcut:'På iPhone: Åbn Del i Safari og vælg Føj til hjemmeskærm. På Android: Åbn menuen i Chrome og vælg Føj til startskærm.'},
+      keyHelp:'Brug enhedens skærmlås, når Portal beder om din adgangsnøgle.',state:'Du er logget ind med din adgangsnøgle.',display:'Visning',language:'Sprog i Portal',back:'Tilbage til Mine distrikter',mineIntro:'Her er dine aktuelle distriktskort.',availableIntro:'Tag et ledigt digitalt distriktskort, når du har brug for det.',seeAvailable:'Se ledige digitale distrikter →',accessTitle:'Adgangsnøgle',shortcutTitle:'Føj Portal til hjemmeskærmen',shortcut:'På iPhone: Åbn Del i Safari og vælg Føj til hjemmeskærm. Slå Åbn som webapp fra, hvis valget vises, for at beholde genvejen i din browser. På Android: Åbn menuen i Chrome og vælg Føj til startskærm.'},
   en:{label:'Portal navigation',mine:'My cards',available:'Available cards',account:'My account',openAccount:'Open my account',
-      keyHelp:'Use your device screen lock when Portal asks for your passkey.',state:'You are signed in with your passkey.',display:'Display',language:'Portal language',back:'Back to My territories',mineIntro:'Here are your current territories.',availableIntro:'Take an available digital territory when you need one.',seeAvailable:'See available digital territories →',accessTitle:'Passkey',shortcutTitle:'Add Portal to your home screen',shortcut:'On iPhone, use Share in Safari and choose Add to Home Screen. On Android, open the Chrome menu and choose Add to Home screen.'}
+      keyHelp:'Use your device screen lock when Portal asks for your passkey.',state:'You are signed in with your passkey.',display:'Display',language:'Portal language',back:'Back to My territories',mineIntro:'Here are your current territories.',availableIntro:'Take an available digital territory when you need one.',seeAvailable:'See available digital territories →',accessTitle:'Passkey',shortcutTitle:'Add Portal to your home screen',shortcut:'On iPhone, use Share in Safari and choose Add to Home Screen. If offered, turn off Open as Web App to keep the shortcut in your browser. On Android, open the Chrome menu and choose Add to Home screen.'}
 };
 const navIcons = {
   mine:'<path d="M5 5h14v14H5zM8 8h8v8H8z"/>',
@@ -238,6 +240,15 @@ export function projectMapOutline(rings) {
   return projectTerritory(rings)?.outline ?? null;
 }
 
+// Fit the rotated boundary at the default zoom without recentering a user's
+// deliberate pan. Keep the same margins as the initial projected view.
+export function fitTerritoryRotation(width,height,degrees) {
+  if(degrees===0) return 1;
+  const radians=degrees*Math.PI/180;
+  const cos=Math.abs(Math.cos(radians)),sin=Math.abs(Math.sin(radians));
+  return Math.min(1,306/(width*cos+height*sin),206/(width*sin+height*cos));
+}
+
 export function projectTerritory(rings) {
   if(!Array.isArray(rings)||rings.length<1||rings.length>64) return null;
   let total=0,minX=Infinity,maxX=-Infinity,minY=Infinity,maxY=-Infinity,anchor;
@@ -264,7 +275,7 @@ export function projectTerritory(rings) {
     +(180+(x-cx)*cosine*scale).toFixed(2)+' '+(130-(y-cy)*scale).toFixed(2)).join(' ')+' Z').join(' ');
   // Midpoint of the unwrapped bounds, independent of pan and zoom.
   const longitude=((cx+540)%360)-180;
-  return {outline,center:cy.toFixed(5)+','+longitude.toFixed(5)};
+  return {outline,center:cy.toFixed(5)+','+longitude.toFixed(5),width:(maxX-minX)*cosine*scale,height:(maxY-minY)*scale};
 }
 
 // A visually wrapped code may arrive from mobile mail with ASCII whitespace.
@@ -280,7 +291,7 @@ function pasteInvitationCode(event,input,otpId){
  return true;
 }
 
-export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null, showMine=false, showMap=false, showActions=false, returnOnly=false, reviewOnReturn=false, showAvailable=false, autoLoadAvailable=false, showClaim=showAvailable, mapBrowserBack=false, localOnly=false, mountIbList=null, mountIbNote=null, mountIbCases=null, editIb=false, mountProposal=null, mountStatistics=null, mountCongregation=null, renderS12=null, readS12Back=null, shellLanguage=null, activatePasskeyOnSignIn=false,deviceInvitation=false,onDeviceAdded=()=>{}}={}) {
+export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null, showMine=false, showMap=false, showActions=false, returnOnly=false, reviewOnReturn=false, showAvailable=false, autoLoadAvailable=false, showClaim=showAvailable, mapBrowserBack=false, localOnly=false, mountIbList=null, mountIbNote=null, mountIbCases=null, editIb=false, mountProposal=null, mountStatistics=null, mountCongregation=null, renderS12=null, readS12Back=null, shellLanguage=null, activatePasskeyOnSignIn=false,deviceInvitation=false,managePasskeys=false,onDeviceAdded=()=>{},restoredClient=null,onForgetSession=()=>{}}={}) {
   if (!root || root.children.length || typeof createReadyClient !== 'function'
       || (shellLanguage!==null && (!(shellLanguage instanceof HTMLSelectElement) || shellLanguage.ownerDocument!==root.ownerDocument))
       || (mountProposal !== null && (typeof mountProposal!=='function' || showMine || showAvailable))
@@ -296,6 +307,8 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     throw new TypeError('Trusted Portal login composition required');
   if(typeof deviceInvitation!=='boolean'||(deviceInvitation&&otpId!==null)||typeof onDeviceAdded!=='function')
     throw new TypeError('Invalid additional passkey setup');
+  if(typeof managePasskeys!=='boolean') throw new TypeError('Invalid passkey management composition');
+  const passkeyPanel=managePasskeys ? '<section class="territory-account-card" data-own-passkeys hidden><h3></h3><button type="button" data-load-passkeys></button><p data-passkey-count></p><p role="status"></p><div data-passkey-rows></div></section>' : '';
   let deviceMode=deviceInvitation;
   // Constant markup. No account IDs, codes, server errors or receipts enter HTML.
   root.innerHTML = `<h2 data-auth-copy="title"></h2>
@@ -325,6 +338,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       <h2 id="portal-account-title"></h2>
       <p class="territory-section-intro" data-account-state></p>
       <section class="territory-account-card"><h3 data-account-access></h3><p data-account-key-help></p></section>
+      ${passkeyPanel}
       ${shellLanguage ? `<section class="territory-account-card territory-account-display"><h3 data-account-display></h3>
         <label><span data-account-language-label></span><select data-account-language>
           <option value="da" lang="da">Dansk</option><option value="en" lang="en">English</option>
@@ -332,6 +346,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       <section class="territory-account-card territory-account-guidance"><h3 data-account-shortcut-title></h3><p data-account-shortcut></p></section>
       <button type="button" data-auth-logout data-auth-copy="logout" hidden></button>
     </section><p data-claim-navigation-result role="status" hidden></p>` : ''}
+    ${autoLoadAvailable ? '' : passkeyPanel}
     ${mountProposal ? '<section class="mine-territories" data-proposal hidden></section>' : ''}
     ${mountStatistics && showMine ? '<button type="button" data-stats-toggle aria-expanded="false" aria-controls="portal-fixture-statistics" hidden></button>' : ''}
     ${mountCongregation ? '<button type="button" data-stats-toggle aria-expanded="false" aria-controls="portal-congregation" hidden></button><section id="portal-congregation" class="mine-territories" data-congregation hidden></section>' : ''}
@@ -463,13 +478,41 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   }
   const navigationResult=q('[data-claim-navigation-result]');
   let territoryTab='mine',statsOpen=false;
+  const reconnectReads=new Set();
+  function retryVisibleCardListOnReconnect(){
+    // Retry an offline read, not a protected denial or any mutation.
+    if(stage!=='confirmed'||disposed||statsOpen||passkeyPending||mapRow||actionDraft||claimRow||
+       mineRead||availableRead||mapRead||actionRead) return;
+    if(!reconnectReads.delete(territoryTab))return;
+    if(territoryTab==='mine'&&mineState==='mineError')void loadMine();
+    if(territoryTab==='available'&&availableState==='availableError')void loadAvailable();
+  }
+
+  function waitingForSelectedCardList(tab){
+    return !!(mobileNav && territoryTab===tab && stage==='confirmed' && !statsOpen &&
+      (tab==='mine' ? !mineState&&availableRead : tab==='available'&&!availableState&&mineRead));
+  }
+
+  async function loadSelectedCardList(tab){
+    if(tab!=='mine'&&tab!=='available')return;
+    const owner=client, pending=mineRead||availableRead;
+    // Keep the shared authenticated request single-flight. Never abort a
+    // request just because a tab changed; only the current tab may queue next.
+    if(pending)try{await pending;}catch{}
+    if(!owner || client!==owner || stage!=='confirmed' || disposed || territoryTab!==tab ||
+       statsOpen || mapRow || actionDraft || claimRow || passkeyPending) return;
+    if(tab==='mine'&&!mineState)await loadMine();
+    if(tab==='available'&&!availableState)await loadAvailable();
+  }
   mobileNav?.addEventListener('click', event=>{
     const button=event.target.closest('button[data-territory-tab]');
-    if(!button||stage!=='confirmed'||disposed||mapRow||actionDraft||claimRow||statsOpen) return;
+    if(!button||stage!=='confirmed'||disposed||mapRow||actionDraft||claimRow||statsOpen||passkeyPending) return;
+    if(territoryTab==='account' && button.dataset.territoryTab!=='account') clearPasskeyLabels();
     territoryTab=button.dataset.territoryTab;
     if(!Object.hasOwn(navIcons,territoryTab))return;
     if(navigationResult){navigationResult.hidden=true;navigationResult.textContent='';}
     paint();
+    void loadSelectedCardList(territoryTab);
   });
   for(const back of root.querySelectorAll('[data-list-return]')){
     back.addEventListener('click',()=>{
@@ -486,6 +529,94 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   const auxiliaryOps=mountCongregation?['groups.mine','statistics.congregation','groups.publisher.propose','groups.publisher.receipt']:
     mountStatistics?['statistics.congregation']:['groups.mine','groups.publisher.propose','groups.publisher.fixture.receipt'];
   let proposalPanel=null,proposalPending=null;
+  const passkeySection=q('[data-own-passkeys]'), loadPasskeys=q('[data-load-passkeys]');
+  const passkeyList=q('[data-passkey-rows]'), passkeyStatus=passkeySection?.querySelector('[role=status]');
+  let passkeyRows=[],passkeyPending=null,passkeyMessage='',passkeyGeneration=0;
+  function clearPasskeyLabels() {
+    passkeyGeneration++;
+    passkeyRows=[];passkeyMessage='';
+    passkeyList?.replaceChildren();
+  }
+  function paintPasskeyLabels(lang,rebuild=false) {
+    if(!passkeySection) return;
+    const en=lang==='en';
+    passkeySection.hidden=stage!=='confirmed'||(mobileNav&&(territoryTab!=='account'||statsOpen));
+    passkeySection.querySelector('h3').textContent=en?'Your passkeys':'Dine adgangsnøgler';
+    loadPasskeys.textContent=passkeyRows.length?(en?'Refresh passkeys':'Opdatér adgangsnøgler'):(en?'Show passkeys':'Vis adgangsnøgler');
+    loadPasskeys.disabled=!!(passkeyPending||mineRead||availableRead||mapRead||actionRead||proposalPending);
+    passkeySection.querySelector('[data-passkey-count]').textContent=passkeyRows.length ? (en?`Active passkeys: ${passkeyRows.length}`:`Aktive adgangsnøgler: ${passkeyRows.length}`) : '';
+    passkeyStatus.textContent=({
+      loading:en?'Checking passkeys…':'Kontrollerer adgangsnøgler…',
+      saved:en?'Name saved.':'Navnet er gemt.',
+      failed:en?'Could not confirm the change. Reload the passkey list before trying again.':'Ændringen kunne ikke bekræftes. Hent nøglerne igen, før du prøver igen.',
+      unavailable:en?'Passkeys could not be loaded.':'Adgangsnøglerne kunne ikke hentes.'
+    })[passkeyMessage] || '';
+    if(!rebuild && passkeyList.dataset.language===lang) {
+      for(const field of passkeyList.querySelectorAll('input,button')) field.disabled=loadPasskeys.disabled||(field.hasAttribute('data-remove-passkey')&&passkeyRows.length<2);
+      return;
+    }
+    passkeyList.dataset.language=lang;
+    passkeyList.replaceChildren(...passkeyRows.map((row,index)=>{
+      const editor=document.createElement('form'), label=document.createElement('label');
+      const field=document.createElement('input'), save=document.createElement('button'), remove=document.createElement('button');
+      const fallback=en?`Passkey ${index+1}`:`Adgangsnøgle ${index+1}`;
+      label.textContent=fallback;
+      field.type='text';field.maxLength=48;field.required=true;field.autocomplete='off';
+      field.placeholder=fallback;field.value=row.label;
+      label.append(field);
+      save.type='submit';save.textContent=en?'Save name':'Gem navn';
+      field.disabled=save.disabled=loadPasskeys.disabled;
+      remove.type='button';remove.dataset.removePasskey='';
+      remove.textContent=en?'Remove passkey':'Fjern adgangsnøgle';
+      remove.disabled=loadPasskeys.disabled||passkeyRows.length<2;
+      if(passkeyRows.length<2) remove.title=en?'Your last passkey must be kept.':'Din sidste adgangsnøgle skal bevares.';
+      remove.addEventListener('click',()=>{
+        if(remove.disabled||!passkeyRows.includes(row))return;
+        if(!window.confirm(en?`Remove “${row.label||fallback}”? Portal signs out on all devices. Make sure you can use another passkey.`
+          :`Fjern “${row.label||fallback}”? Portal logger ud på alle enheder. Vær sikker på, at du kan bruge en anden nøgle.`)) return;
+        void requestPasskeys(row,'',true);
+      });
+      editor.append(label,save,remove);
+      editor.addEventListener('submit',event=>{
+        event.preventDefault();
+        if(field.value.trim() && field.value.trim()!==row.label) void requestPasskeys(row,field.value);
+      });
+      return editor;
+    }));
+  }
+  async function requestPasskeys(row=null,label='',remove=false) {
+    if(!passkeySection||passkeySection.hidden||stage!=='confirmed'||!client||disposed
+       ||passkeyPending||mineRead||availableRead||mapRead||actionRead||proposalPending
+       ||(row&&!passkeyRows.includes(row))) return;
+    const current=client,generation=passkeyGeneration;
+    const live=()=>!disposed&&current===client&&stage==='confirmed'&&generation===passkeyGeneration;
+    if(remove&&(!row||passkeyRows.length<2)) return;
+    const pending=Promise.resolve().then(()=>current.send(remove?'passkeys.remove':row?'passkeys.rename':'passkeys.mine',
+      remove?{ref:row.ref}:row?{ref:row.ref,label}:{}));
+    passkeyPending=pending;passkeyMessage='loading';paint();
+    try {
+      const result=await pending;
+      if(!live()) return;
+      if(remove) {
+        if(result?.removed!==true||result?.closed!==true)throw new Error('Unconfirmed passkey removal');
+        reset('keyRemoved');
+        return;
+      }
+      if(!Array.isArray(result?.passkeys)||result.passkeys.length<1||result.passkeys.length>16
+        ||result.passkeys.some(item=>!item||Object.keys(item).length!==2
+          ||typeof item.ref!=='string'||!/^[a-f0-9]{64}$/.test(item.ref)
+          ||typeof item.label!=='string'||[...item.label].length>48)
+        ||new Set(result.passkeys.map(x=>x.ref)).size!==result.passkeys.length) throw new Error('Unconfirmed passkeys');
+      passkeyRows=result.passkeys;passkeyMessage=row?'saved':'';
+    } catch {
+      if(live()) {passkeyRows=[];passkeyMessage=row?'failed':'unavailable';}
+    } finally {
+      if(passkeyPending===pending)passkeyPending=null;
+      if(live()){paintPasskeyLabels(document.documentElement.lang,true);paint();}
+    }
+  }
+  loadPasskeys?.addEventListener('click',()=>void requestPasskeys());
+
   const mine = q('[aria-labelledby="mine-territories-title"]'), mineStatus = q('[data-mine-status]');
   const mineList = q('[data-mine-list]'), mineRetry = q('[data-mine-retry]'), mineHelp = q('[data-mine-help]');
   let mineState = '', mineRows = [], mineRead = null, mineAbort = null, mineVersion = 0;
@@ -498,7 +629,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   let claimRow=null, claimMessage='', claimBlocked=false;
   const map=q('.territory-map'), mapTitle=q('#territory-map-title'), mapPath=q('[data-map-outline]');
   const mapStatus=q('[data-map-status]'), mapView=q('[data-map-viewport]'), mapTransform=q('[data-map-transform]');
-  let mapRow=null,mapState='',path='',mapRead=null,mapAbort=null,mapVersion=0,mapPosition={x:0,y:0,z:1,a:0},mapLocked=false,mapCenter=null;
+  let mapRow=null,mapState='',path='',mapRead=null,mapAbort=null,mapVersion=0,mapPosition={x:0,y:0,z:1,a:0},mapLocked=false,mapCenter=null,mapFit=null;
   const pointers=new Map();
   // The reviewed HAOS view and the fictional trial opt in. History stores an opaque
   // view marker, never a card identifier, geometry, address or credential.
@@ -645,6 +776,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     root.querySelector('#portal-invitation-setup').hidden = !settingUp;
     if (settingUp) next.setAttribute('aria-describedby','portal-invitation-setup-help');
     else next.removeAttribute('aria-describedby');
+    paintPasskeyLabels(lang);
     logout.hidden = stage !== 'confirmed' || (mobileNav && territoryTab!=='account');
     if (mobileNav) {
       const nav=navCopy[lang];
@@ -707,9 +839,10 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     paintAvailable(t);
     if ((statsOpen || (mobileNav && territoryTab!=='available')) && available) available.hidden=true;
     if (!mine) return;
-    mine.hidden = stage !== 'confirmed' || !mineState || !!mapRow || !!actionDraft || statsOpen || (mobileNav && territoryTab!=='mine');
-    mineList.setAttribute('aria-busy', String(mineState === 'mineLoading'));
-    mineStatus.textContent = t[mineState] || '';
+    const mineWaiting=waitingForSelectedCardList('mine');
+    mine.hidden = stage !== 'confirmed' || (!mineState&&!mineWaiting) || !!mapRow || !!actionDraft || statsOpen || (mobileNav && territoryTab!=='mine');
+    mineList.setAttribute('aria-busy', String(mineWaiting||mineState === 'mineLoading'));
+    mineStatus.textContent = mineWaiting?t.cardListWaiting:t[mineState] || '';
     const cardsBusy = !!(mineRead||availableRead||mapRead||actionRead);
     mineRetry.hidden = !mineState || actionMessage==='problem';
     mineRetry.textContent = t[mineState==='mineError' ? 'mineRetry' : 'mineRefresh'];
@@ -806,7 +939,9 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     map.querySelector('[data-map-retry]').hidden=mapState!=='error';
     map.querySelector('[data-map-retry]').disabled=!!mapRead;
     map.querySelector('[data-map-body]').hidden=mapState!=='ready';
-    map.querySelector('[data-map-lock]').textContent=mapLocked?t.unlock:t.lock;
+    const lockButton=map.querySelector('[data-map-lock]');
+    lockButton.textContent=mapLocked?t.unlock:t.lock;
+    lockButton.setAttribute('aria-describedby','territory-map-help');
     map.querySelector('[data-map-copy="instructions"]').textContent=mapLocked?t.locked:t.instructions;
     map.querySelectorAll('[data-map-command]').forEach(button=>{button.disabled=mapLocked;});
     if(frontButton) {
@@ -830,8 +965,9 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   }
   function paintMapTransform() {
     const {x,y,z,a}=mapPosition;
-    map.querySelector('[data-map-zoom]').hidden=z<=1;
-    mapTransform.setAttribute('transform','translate('+x+' '+y+') translate(180 130) rotate('+a+') scale('+z+') translate(-180 -130)');
+    const scale=z*(mapFit ? fitTerritoryRotation(mapFit.width,mapFit.height,a) : 1);
+    map.querySelector('[data-map-zoom]').hidden=z<=1 && x===0 && y===0;
+    mapTransform.setAttribute('transform','translate('+x+' '+y+') translate(180 130) rotate('+a+') scale('+scale+') translate(-180 -130)');
   }
   function closeMap(refocus=true) {
     if (!map) return;
@@ -840,7 +976,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     forgetMapEntry();
     if(mapDialog.open){mapDialog.close();mapDialog.after(mapBody);}
     ibAddress?.clear();ibNote?.clear();clearS12();mapVersion++; mapAbort?.abort();ibPanel?.clear();ibCases?.clear();
-    mapRow=null;mapState='';path='';mapCenter=null;pointers.clear();mapLocked=false;mapPosition={x:0,y:0,z:1,a:0};
+    mapRow=null;mapState='';path='';mapCenter=null;mapFit=null;pointers.clear();mapLocked=false;mapPosition={x:0,y:0,z:1,a:0};
     paintMap();
     if (refocus) {
       paint();mineList.querySelector('[data-map-index="'+idx+'"]')?.focus({preventScroll:true});
@@ -860,7 +996,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     }
     const current=client,version=++mapVersion,controller=new AbortController();
     const live=()=>!disposed&&client===current&&stage==='confirmed'&&mapVersion===version;
-    mapAbort=controller;mapRow=row;mapState='loading';path='';mapCenter=null;paint();mapTitle.focus({preventScroll:!opening});
+    mapAbort=controller;mapRow=row;mapState='loading';path='';mapCenter=null;mapFit=null;paint();mapTitle.focus({preventScroll:!opening});
     const read=Promise.resolve().then(()=>current.send('cards.detail',row.binding,undefined,controller.signal));
     mapRead=read;
     const limit=setTimeout(()=>controller.abort(),10000);
@@ -871,7 +1007,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
         mapKeys.some(key=>detail[key]!==row.binding[key])) throw new Error('Unconfirmed map');
       const geometry=projectTerritory(detail.boundary_simplified);
       if(!geometry) throw new Error('Unavailable map');
-      path=geometry.outline;mapCenter=geometry.center;mapState='ready';
+      path=geometry.outline;mapCenter=geometry.center;mapFit={width:geometry.width,height:geometry.height};mapState='ready';
       if(row.type==='digital'){ibPanel?.setCard(row.binding);ibCases?.setCard(row.binding);ibNote?.open();ibAddress?.open(detail.addresses);}
     } catch { if(live()) mapState='error'; }
     finally {
@@ -894,7 +1030,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     paintMapTransform();
   }
   function commandMap(action) {
-    if (mapState!=='ready') return;
+    if (mapLocked||mapState!=='ready') return;
     if(action==='plus') mapPosition.z=Math.min(6,mapPosition.z*1.25);
     if(action==='minus') mapPosition.z=Math.max(.55,mapPosition.z/1.25);
     if(action==='turn') mapPosition.a=(mapPosition.a+45)%360;
@@ -904,14 +1040,15 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   function paintAvailable(t) {
     if (!available) return;
     available.hidden=stage!=='confirmed'||!!mapRow||!!actionDraft;
-    availableStatus.textContent=t[availableState]||'';
+    const availableWaiting=waitingForSelectedCardList('available');
+    availableStatus.textContent=availableWaiting?t.cardListWaiting:t[availableState]||'';
     if(availableHelp){
       const denied=availableState==='availableError'&&availableStatus.dataset.readFailure==='protected-rejected';
       availableHelp.hidden=!denied;
       availableHelp.textContent=denied?t.cardReadDenied:'';
     }
     availableList.hidden=!availableRows.length;
-    availableList.setAttribute('aria-busy',String(availableState==='availableLoading'));
+    availableList.setAttribute('aria-busy',String(availableWaiting||availableState==='availableLoading'));
     availableLoad.textContent=t[availableState==='availableError'?'mineRetry':availableState?'availableRefresh':'availableLoad'];
     const busy=!!(availableRead||mineRead||mapRead||actionRead);
     availableLoad.disabled=busy||!!claimRow;
@@ -947,6 +1084,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     }));
   }
   function clearAvailable() {
+    reconnectReads.delete('available');
     if (availableStatus) delete availableStatus.dataset.readFailure;
     availableVersion++;
     availableAbort?.abort();
@@ -965,6 +1103,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     const current=client, version=++availableVersion, controller=new AbortController();
     const live=()=>!disposed&&client===current&&version===availableVersion&&stage==='confirmed';
     availableAbort=controller;
+    reconnectReads.delete('available');
     delete availableStatus.dataset.readFailure;
     availableRows=[];availableState='availableLoading';
     const read=Promise.resolve().then(()=>current.send('cards.available',{},undefined,controller.signal));
@@ -984,6 +1123,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
         // Deliberately coarse: a rejection before a payload reaches this
         // view does not establish an HTTP failure or a network outage.
         availableStatus.dataset.readFailure=timedOut?'timeout':protectedRejected?'protected-rejected':responseArrived?'response-validation':'request-rejected';
+        if (!responseArrived && navigator.onLine===false) reconnectReads.add('available');
         availableState='availableError';
       }
     }
@@ -1051,6 +1191,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     }
   });
   function clearMine() {
+    reconnectReads.delete('mine');
     if (mineStatus) delete mineStatus.dataset.readFailure;
     closeMap(false);clearActions();
     mineVersion++;
@@ -1064,9 +1205,10 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     }
   }
   async function loadMine() {
-    if (statsOpen||!mine || stage !== 'confirmed' || !client || disposed || mineRead || mapRead || actionRead || availableRead || mapRow || actionDraft || claimRow) return;
+    if (passkeyPending||statsOpen||!mine || stage !== 'confirmed' || !client || disposed || mineRead || mapRead || actionRead || availableRead || mapRow || actionDraft || claimRow) return;
     const current = client, version = ++mineVersion;
     const live = () => !disposed && client === current && version === mineVersion && stage === 'confirmed';
+    reconnectReads.delete('mine');
     delete mineStatus.dataset.readFailure;
     mineRows = []; mineState = 'mineLoading';
     const controller = new AbortController();
@@ -1102,6 +1244,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
         // Deliberately coarse: a rejection before a payload reaches this
         // view does not establish an HTTP failure or a network outage.
         mineStatus.dataset.readFailure=timedOut?'timeout':protectedRejected?'protected-rejected':responseArrived?'response-validation':'request-rejected';
+        if (!responseArrived && navigator.onLine===false) reconnectReads.add('mine');
         mineState='mineError';
       }
     }
@@ -1135,13 +1278,13 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     paint();
   });
   function leaving() {
-    clearMine(); clearAvailable();
+    clearMine(); clearAvailable(); clearPasskeyLabels();
     if (proposalRoot && stage==='confirmed') reset('closed');
   }
   function returned(event) {
     if (!event.persisted || disposed || stage !== 'confirmed') return;
     const current = client;
-    const read=mineRead??mapRead??actionRead??availableRead;
+    const read=mineRead??mapRead??actionRead??availableRead??passkeyPending;
     if (read) read.catch(() => {}).finally(() => {
       if (client === current) {paint();void loadMine();}
     });
@@ -1150,12 +1293,13 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   function drop() {
     clearTimeout(timer);
     statsOpen=false;
+    clearPasskeyLabels();
     territoryTab='mine';
     if(navigationResult){navigationResult.hidden=true;navigationResult.textContent='';}
     options = null;
     expires = 0;
     clearMine(); clearAvailable();clearProposal();claimBlocked=false;
-    const current = client, read = mineRead ?? mapRead ?? actionRead ?? availableRead ?? proposalPending;
+    const current = client, read = mineRead ?? mapRead ?? actionRead ?? availableRead ?? proposalPending ?? passkeyPending;
     client = null; mineRead = null; mineAbort = null; mapRead=null;mapAbort=null;actionRead=null; proposalPending=null;
     const discard = () => { try { current?.discard(); } catch {} };
     if (read) read.catch(() => {}).finally(discard);
@@ -1210,6 +1354,12 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
       }
     } catch { if (!disposed) reset('uncertain'); }
   }
+  function showConfirmed(current,focus){
+    stage = 'confirmed'; note = showMine ? 'verified' : 'confirmed'; paint();
+    if(focus)(mobileNav?.querySelector('[data-territory-tab="mine"]')??logout).focus();
+    if (mobileNav) void loadSelectedCardList(territoryTab);
+    else void loadMine();
+  }
   async function complete() {
     if (stage !== 'ready' || disposed) return;
     if (performance.now() >= expires) { reset('expired'); return; }
@@ -1231,17 +1381,7 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
         return;
       }
       if (result.kind !== 'authenticated') { reset('denied'); return; }
-      stage = 'confirmed'; note = showMine ? 'verified' : 'confirmed'; paint();
-      (mobileNav?.querySelector('[data-territory-tab="mine"]')??logout).focus();
-      // Share the same authenticated client without overlapping requests.
-      // No automatic read is added to the preview/fixture compositions.
-      if (autoLoadAvailable) {
-        void loadMine().then(() => {
-          if (client === current) return loadAvailable();
-        });
-      } else {
-        void loadMine();
-      }
+      showConfirmed(current,true);
     } catch (error) {
       if (!disposed) reset(error?.name === 'NotAllowedError' ? 'cancelled'
         : error?.message === 'WEBAUTHN_UNAVAILABLE' ? 'unavailable' : 'uncertain');
@@ -1269,12 +1409,13 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   logout.addEventListener('click', async () => {
     if (stage !== 'confirmed') return;
     const current = client;
-    stage = 'checking'; note = ''; clearMine(); clearAvailable(); paint();
+    onForgetSession();
+    stage = 'checking'; note = ''; clearMine(); clearAvailable(); clearPasskeyLabels(); paint();
     let wait;
     try {
       // The B62 client handles one request at a time. Hide rows immediately
       // and try to close the authenticated transport after the read finishes.
-      const pending=mineRead??mapRead??actionRead??availableRead??proposalPending;
+      const pending=mineRead??mapRead??actionRead??availableRead??proposalPending??passkeyPending;
       if (pending) await Promise.race([
         pending.catch(() => {}),
         new Promise((_,reject) => { wait=setTimeout(() => reject(new Error('Pending read')), 5000); })
@@ -1496,7 +1637,8 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
     });
   }
   if (mine || available || proposalRoot) {
-    window.addEventListener('pagehide', leaving);
+    window.addEventListener('online',retryVisibleCardListOnReconnect);
+  window.addEventListener('pagehide', leaving);
     window.addEventListener('pageshow', returned);
   }
   if (mapHistoryKey) window.addEventListener('popstate',mapPopped);
@@ -1504,10 +1646,15 @@ export function mountPortalLogin(root, {accountId, createReadyClient, otpId=null
   root.hidden = false;
   paint();
   if(deviceMode) showForm(true);
+  else if(restoredClient){
+    client=restoredClient;
+    showConfirmed(client,false);
+  }
   return () => {
     accountShortcut?.remove();
     disposed = true; showForm(false); drop();ibPanel?.dispose();ibCases?.dispose();ibNote?.dispose();ibAddress?.dispose();
     document.removeEventListener('portal-language-change', paint);
+    window.removeEventListener('online',retryVisibleCardListOnReconnect);
     window.removeEventListener('pagehide', leaving);
     window.removeEventListener('pageshow', returned);
     if (mapHistoryKey) window.removeEventListener('popstate',mapPopped);

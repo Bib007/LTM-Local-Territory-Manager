@@ -719,16 +719,33 @@ def pair_from_options(role, options, *, listening=lambda: None, reviewed_portal_
     version = options.get("version_origin", "")
     peer = options.get("peer_fingerprint", "")
     token, setup_key = options.get("version_token"), options.get("version_setup_key")
+    existing = os.path.lexists(root / FILE)
+    current = HAOSDeployment.load(root, role=role) if existing else None
+    if existing:
+        require(reviewed_portal_witness is None and current is not None
+                and (not version or current.data_version_origin == version))
+    if existing and setup_key and role == "desktop":
+        # A first-pairing setup key must not affect a restart once the normal
+        # Desktop credential has already been installed. Do not ignore it on
+        # an incomplete store or accept replacement credentials.
+        marker = BetaDataVersion.from_haos_file(root, role=role)
+        if marker is not None and marker.origin == current.data_version_origin:
+            setup_key = None
+    if existing and version == "" and token and not setup_key:
+        # Legacy upgrades may retain the account credential while removing the
+        # duplicated host. Only accept an exact already-installed role slot:
+        # never create or change a credential from an address inferred here.
+        marker = BetaDataVersion.from_haos_file(root, role=role)
+        require(marker is not None and marker.origin == current.data_version_origin
+                and marker == BetaDataVersion(current.data_version_origin, role, token))
+        version = current.data_version_origin
     if token or setup_key:
         require(version == "https://" + _version_host()
                 and type(token) is str and _TOKEN.fullmatch(token))
         if setup_key:
             require(role == "desktop" and type(setup_key) is str and _TOKEN.fullmatch(setup_key)
                     and setup_key != token)
-    if os.path.lexists(root / FILE):
-        require(reviewed_portal_witness is None)
-        current = HAOSDeployment.load(root, role=role)
-        require(current is not None and (not version or current.data_version_origin == version))
+    if existing:
         if peer:
             trusted = root / (role + "-peer") / "ca.pem"
             _private(trusted)
@@ -796,13 +813,13 @@ def _managed_local_after_pair(options):
     policy = PortalOriginPolicy(slot, **identity, eligible=frozenset({"off","local"}), initial="off")
     if not policy.desktop_owns_local():
         return False
-    if "paired_local_origin" in options:
-        if options["paired_local_origin"] is not True:
-            # Explicit old operator-off wins and cancels adoption, even if the
-            # current desired mode is already off. Removing the option later
-            # must not silently restore that revoked capability.
-            PortalOriginPolicy(slot, **identity, eligible=frozenset({"off"}), initial="off").status()
+    if "paired_local_origin" in options and options["paired_local_origin"] is not True:
+        # Explicit old operator-off wins and cancels adoption, even if the
+        # current desired mode is already off. Removing the option later
+        # must not silently restore that revoked capability.
+        PortalOriginPolicy(slot, **identity, eligible=frozenset({"off"}), initial="off").status()
         return False
+    # A leftover legacy "on" must not override a reviewed Desktop mode.
     return True
 
 
@@ -911,14 +928,13 @@ def serve_portal_pairing(options,state,*,open_owned_accounts=None,open_owned_ori
                 state.pair_help = "Portal venter i 90 sekunder. Start Desktop med Portalens fingeraftryk nu."
 
             if review_only:
-                # The default package only prepares an identity. No connection
-                # is accepted until Ingress approval or a matching prior receipt.
+                # The default package restores only an already reviewed setup.
                 require(open_owned_accounts is None and not isolated_owned_login_image()
                         and options.get("private_device_login") is False
                         and set(options) <= {"private_device_login", "fictional_catalog_followup"})
                 if os.path.lexists(PORTAL / FILE):
                     active_options = dict(options, congregation_peer_transport=True)
-                    require(_portal_received_witness(active_options))
+                    require(_portal_received_witness(active_options) or _managed_local_after_pair(active_options))
                     result = pair_from_options("portal", active_options, listening=waiting)
                     require(result == "existing")
                 else:
@@ -952,6 +968,10 @@ def serve_portal_pairing(options,state,*,open_owned_accounts=None,open_owned_ori
             paired = True
             accounts_factory, origin_factory = open_owned_accounts, open_owned_origin
             managed_local = False
+            if accounts_factory is not None and options.get("paired_local_origin") is True and not stopped.is_set():
+                from .container.haos_public_beta_tunnel import serve_local_congregation_origin
+                if origin_factory is serve_local_congregation_origin:
+                    managed_local = _managed_local_after_pair(active_options)
             if accounts_factory is None and not stopped.is_set():
                 received_witness = _portal_received_witness(active_options)
                 require(not _portal_first_pair_eligible(active_options) or received_witness)
