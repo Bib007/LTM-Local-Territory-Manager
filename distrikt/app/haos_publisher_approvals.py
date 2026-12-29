@@ -12,11 +12,15 @@ from time import monotonic
 from uuid import uuid4
 
 from haos_publisher_selection import PublisherSelection, reviewed_portal_role, verified_selection
-from portal.access_policy import require
+from portal.access_policy import AccessDenied, require
 from portal.haos_deployment import HAOSDeployment
 from portal.haos_first_publisher import ENROLLMENT_SECONDS
 from portal.haos_version_gate import HAOSVersionGate, VersionPointer
 from portal.storage import _check_files, _create_file, _private, _safe_ancestors, _slot_lock
+
+class CardRecipientApprovalUnavailable(AccessDenied):
+    """The authorized Desktop operator selected a recipient without current approval."""
+
 
 APPLICATION_ID = 0x4C544144
 SCHEMA_VERSION = 1
@@ -1100,6 +1104,33 @@ class DesktopPublisherApprovals:
 
         return transfer_publisher_enrollment(export, revalidate=revalidate, mail_handoff=mail_handoff)
 
+    def approved_common_card_members(self, store, accounts, token):
+        """Return local IDs only; each actual enrollment must recheck the live pair."""
+        from haos_publisher_selection import RIGHTS
+        from profile_accounts import ProfileAccounts
+        from portal.haos_deployment import BETA_ORIGIN
+
+        require(type(accounts) is ProfileAccounts and accounts.root.resolve() == store.root.resolve())
+        with accounts.authorized_session(token) as actor, store.lock, self._open() as db:
+            rights = RIGHTS | {"cards.view","loans.view","loans.issue"}
+            config = store.require("settings","config")
+            require(not actor["desk_only"] and rights <= actor["permissions"]
+                    and config.get("portal_opt_in") is True
+                    and config.get("portal_browser_origin") == BETA_ORIGIN
+                    and self._access_table(db))
+            candidates = db.execute("""SELECT p.local_id,p.group_name
+                FROM people p JOIN portal_access a USING(local_id)
+                WHERE a.enabled=1 AND EXISTS (
+                    SELECT 1 FROM approvals r WHERE r.local_id=p.local_id AND r.guarded=1)
+                ORDER BY p.local_id""").fetchall()
+            result = []
+            for local_id,group in candidates:
+                row = store.get("publishers",local_id)
+                if (row is not None and row.get("name") and row.get("group") == group
+                        and row.get("group_role") not in ("assistant","overseer")):
+                    result.append(local_id)
+            return tuple(result)
+
     @contextmanager
     def _checked_card_target(self, store, accounts, token, publisher_id, *, selection=False):
         """Hold profile, person, and approval journal stable until the caller exits."""
@@ -1113,7 +1144,8 @@ class DesktopPublisherApprovals:
                     FROM people p WHERE p.local_id=? AND EXISTS (
                         SELECT 1 FROM approvals a WHERE a.local_id=p.local_id AND a.guarded=1)
                     """, (actual.publisher_id,)).fetchone()
-                require(row is not None and row[3] == actual.group)
+                if row is None or row[3] != actual.group:
+                    raise CardRecipientApprovalUnavailable()
                 ids = tuple(map(uuid,row[:3]))
                 yield (ids,db,actual) if selection else (ids,db)
 

@@ -11,10 +11,11 @@ from .haos_reviewed_browser_read import _ReviewedBrowserRead, _ReviewedEmptyBrow
 
 
 def _approved_reader(reader):
+    from .haos_congregation_browser_read import _CongregationBrowserRead
     from .haos_offer_child_browser import _ReviewedChildCatalogRead
     from .haos_offer_ack_browser import _ReviewedAckCatalogRead, _ReviewedV3CatalogRead, _ReviewedV3MemberRehearsal, _ReviewedOwnedV3Claim
 
-    return type(reader) in (_ReviewedBrowserRead,_ReviewedEmptyBrowserRead,_ReviewedChildCatalogRead,_ReviewedAckCatalogRead,_ReviewedV3CatalogRead,_ReviewedV3MemberRehearsal,_ReviewedOwnedV3Claim)
+    return type(reader) in (_CongregationBrowserRead,_ReviewedBrowserRead,_ReviewedEmptyBrowserRead,_ReviewedChildCatalogRead,_ReviewedAckCatalogRead,_ReviewedV3CatalogRead,_ReviewedV3MemberRehearsal,_ReviewedOwnedV3Claim)
 
 
 class HAOSReviewedBrowserLease:

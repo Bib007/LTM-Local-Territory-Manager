@@ -99,7 +99,7 @@ class DeliveredAccountScope:
     delivered_commit_id: str
 
 
-def read_delivered_account_scope(store, *, account_id, publisher_id, group_id, role, revision=None, now=None, _normal_haos=False):
+def read_delivered_account_scope(store, *, account_id, publisher_id, group_id, role, revision=None, now=None, _normal_haos=False, _current_review=None):
     """Read the exact current, acknowledged D66 account snapshot.
 
     Compare against current Desktop records to refuse stale access before
@@ -107,7 +107,7 @@ def read_delivered_account_scope(store, *, account_id, publisher_id, group_id, r
     separately authenticate the peer, challenge and independent version, and
     validate Portal's adopted state; this function cannot confer access.
     """
-    require(type(_normal_haos) is bool)
+    require(type(_normal_haos) is bool and (_current_review is None or (_normal_haos and callable(_current_review))))
     if _normal_haos:
         from portal.haos_pair_setup import DESKTOP
         require(store.root == DESKTOP/"card-journal"/"workspace"
@@ -150,7 +150,15 @@ def read_delivered_account_scope(store, *, account_id, publisher_id, group_id, r
                 and (revision is None or body["auth_revision"] == revision))
         issued = datetime.fromisoformat(body["issued_at"].replace("Z","+00:00"))
         expires = datetime.fromisoformat(body["expires_at"].replace("Z","+00:00"))
-        require(issued <= stamp < expires and timedelta(0) < expires-issued <= timedelta(seconds=60))
+        require(issued <= stamp and timedelta(0) < expires-issued <= timedelta(seconds=60))
+        if _current_review is None:
+            require(stamp < expires)
+        else:
+            # One acknowledged opening snapshot is evidence of who was
+            # enrolled, not authority to renew access. The caller must hold
+            # the currently live operator-approved scope for this person.
+            require(delivered == row[0] == 1)
+            _current_review()
         commit = db.execute("SELECT commit_id FROM main.d21_delivery WHERE last_sequence=?",
                             (delivered,)).fetchone()
         require(commit is not None and outbox.verify() == current)

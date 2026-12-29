@@ -1038,12 +1038,15 @@ def serve_portal_pairing(options,state,*,open_owned_accounts=None,open_owned_ori
                     from .haos_card_startup import serve_portal_card_startup
 
                     try:
-                        from .haos_offer_publish_config import catalog_followup_requested
+                        from .haos_offer_publish_config import (catalog_followup_requested,
+                                                                     congregation_card_rehearsal_requested)
 
                         followup = catalog_followup_requested(options,paired_fictional=(
                             os.environ.get("LTM_PRIVATE_PAIR_CANDIDATE")=="1" and runtime is not None))
                         state.card_startup = lifetime.enter_context(serve_portal_card_startup(
                             runtime=runtime,catalog_followup_opt_in=followup,
+                            congregation_card_rehearsal=congregation_card_rehearsal_requested(
+                                options,paired_fictional=runtime is not None),
                             catalog_v3_rehearsal=(followup and
                                 os.environ.get("LTM_CATALOG_SUPERVISOR_REHEARSAL")=="1" and
                                 os.environ.get("LTM_CATALOG_V3_SUPERVISOR_REHEARSAL")=="1")))

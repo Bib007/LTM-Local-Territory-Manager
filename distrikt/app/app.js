@@ -316,7 +316,7 @@ function internalCardName(c){return c?.internal_name?`<small class="internalCard
 function portalCardIsOut(c){
  if(c.haos_paper_blocked!==true||c.haos_portal_progress_unverified===true||c.in_folder||loanFor(c.id))return false;
  const progress=c.haos_portal_progress?.state;
- if(progress)return progress==='retained';
+ if(progress)return progress==='retained'||progress==='claimed';
  return c.haos_portal_publication==='personal'||state.portal_card_delivery?.[c.id]==='portal_received';
 }
 function cardDisplayStatus(c){return portalCardIsOut(c)?'Ude · Portal':position(c);}
@@ -335,9 +335,11 @@ function isPublishedForGroup(c){
 }
 function portalPlanBadge(c){
  const progress=c.haos_portal_progress;
+ if(progress?.state==='claimed')return `<span class="badge">${ui('Portal: udlevering bekræftet')} · ${fmt(progress.date)}</span>`;
  if(progress?.state==='retained')return `<span class="badge">${ui('Portal: gennemgået, kort beholdt')} · ${fmt(progress.date)}</span>`;
  if(progress?.state==='returned')return `<span class="badge">${ui('Portal: aflevering bekræftet')} · ${fmt(progress.date)}</span>`;
  if(isPublishedForGroup(c))return `<span class="badge" title="${esc(I18n.text('Portal har kvitteret. Se Portal for den aktuelle udlånsstatus.'))}">${ui('Portal: udgivet til gruppe')}</span>`;
+ if(portalPlanIds()!==null&&c.haos_portal_publication==='congregation')return `<span class="badge">${ui('Portal: på den fælles kortliste')}</span>`;
  if(portalPlanIds()!==null&&c.haos_portal_publication==='personal')return `<span class="badge">${ui('Portal har modtaget kortet')}</span>`;
  if(portalPlanIds()!==null&&c.haos_portal_publication==='unconfirmed')return `<span class="badge">${ui('Afventer kvittering fra Portal')}</span>`;
  return isPlannedForPortal(c)?`<span class="badge">${ui('Portal: klargjort lokalt')}</span>`:'';
@@ -356,6 +358,7 @@ function portalReconciliationText(c,snapshot){
  let key='Desktop har ingen bekræftet aflevering i denne visning. Kontrollér den digitale status, før du gør mere.';
  if(c.haos_portal_progress_unverified===true)key='Desktop kunne ikke læse den gemte Portal-kvittering sikkert.';
  else if(c.haos_portal_progress?.state==='returned')key='Afleveringen er bekræftet i Desktop. Det er ikke en frigivelse til papirudlån.';
+ else if(c.haos_portal_progress?.state==='claimed')key='Udleveringen fra Portal er bekræftet i Desktop.';
  else if(c.haos_portal_progress?.state==='retained')key='Gennemgangen er bekræftet i Desktop. Kortet er stadig beholdt digitalt.';
  else if(c.haos_portal_publication==='unconfirmed')key='Kvitteringen for overførslen mangler. Kortet kan allerede være modtaget i Portal.';
  const localConflict=c.in_folder===true||(snapshot.loans||[]).some(row=>row.card_id===c.id&&!row.returned);
@@ -873,7 +876,7 @@ function portalPlanCardAllowed(c){
    Array.isArray(setup.planned_portal_cards)&&portalPlanCards(setup).some(card=>card.id===c.id);
 }
 function portalPlanCardButton(c){
- return portalPlanCardAllowed(c)?`<button type="button" data-action="portal-plan-card" data-id="${esc(c.id)}">${ui('Læg klar på Portal')}</button>`:'';
+ return portalPlanCardAllowed(c)?`<button type="button" data-action="portal-plan-card" data-id="${esc(c.id)}">${ui('Gem som Portal-kladde')}</button>`:'';
 }
 function dailyPortalSuggestions(cards){
  const visible=cards.filter(portalPlanCardAllowed);
@@ -881,7 +884,7 @@ function dailyPortalSuggestions(cards){
  const remaining=20-state.settings.portal_setup.planned_portal_cards.length;
  return `<section class="panel" data-portal-card-plan data-daily-portal-suggestions aria-labelledby="daily-portal-suggestions-title">
  <h2 id="daily-portal-suggestions-title">${ui('Forslag til Portal')}</h2>
- <p class="hint">${ui('Forslagene er andre kort end dem til papirmappen. Klargøring gemmer kun kortet i Desktop, indtil du gør det ledigt i Portal.')}</p>
+ <p class="hint">${ui('Forslagene er andre kort end dem til papirmappen. De gemmes kun som kladder i Desktop.')}</p>
  <ul>${visible.map(c=>`<li><b>${esc(c.number)}</b> · ${esc(c.name||c.kind)} ${portalPlanCardButton(c)}</li>`).join('')}</ul>
  ${visible.length>1?`<button type="button" data-action="portal-plan-all"${remaining<visible.length?' disabled':''}>${ui('Læg alle forslag klar til Portal')}</button>
  ${remaining<visible.length?`<p class="hint">${ui('Der er ikke plads til alle forslag. Fjern først kort fra klargøring.')}</p>`:''}`:''}
@@ -907,69 +910,15 @@ function portalCardPlan(setup,selectedCard=null){
   return `<li>${esc(title)} <button type="button" data-portal-unplan="${esc(id)}">${ui('Fjern fra klargøring')}</button></li>`;
  });
  return `<section class="settingsSection" data-portal-card-plan${selectedCard?' data-portal-plan-dialog':''}>
- <h3>${ui('Klargøring til Ledige i Portal')}</h3>
+ <h3>${ui('Kladdeliste til Portal')}</h3>
  <p class="hint">${ui('Valgene gemmes kun i Desktop. Kortene bliver ikke synlige i Portal eller spærret for papirudlån endnu.')}</p>
  ${!selectedCard&&queue.length?`<ul>${queue.join('')}</ul>`:''}
  ${cards.length?`<form id="portalCardPlanForm"><label>${ui('Distriktskort')} <select name="card_id" required><option value="">${ui('Vælg kort')}</option>
  ${suggested.length?`<optgroup label="${esc(I18n.text('Forslag til Portal'))}">${suggested.map(option).join('')}</optgroup>`:''}
  ${cards.filter(card=>!suggestedIds.has(card.id)).map(option).join('')}</select></label>
- <button type="submit">${ui('Læg klar på Portal')}</button></form>`:''}
+ <button type="submit">${ui('Gem som Portal-kladde')}</button></form>`:''}
  <p class="hint" role="status" data-portal-plan-status></p>
- ${selectedCard?'':portalSharedGroupForm(setup,all.filter(card=>planned.has(card.id)&&!card.haos_paper_blocked))}
- ${selectedCard?'':portalCatalogFollowupForm(setup,all.filter(card=>planned.has(card.id)&&!card.haos_paper_blocked))}
- ${selectedCard?'':portalCatalogSetupReviewForm(setup,all.filter(card=>planned.has(card.id)&&!card.haos_paper_blocked))}
  </section>`;
-}
-function portalSharedGroupForm(setup,cards){
- if(setup.can_issue_beta_card!==true||!cards.length)return '';
- const people=(state.publishers||[]).filter(person=>person.group);
- if(people.length<2)return '';
- const select=(name,label)=>`<label>${ui(label)} <select name="${name}" required><option value="">${ui('Vælg en person')}</option>
-   ${people.map(person=>`<option value="${esc(person.id)}">${esc(person.group)} · ${esc(person.name)}</option>`).join('')}</select></label>`;
- return `<form id="portalSharedGroupForm" class="settingsField">
-  <h3>${ui('Gør et kort ledigt for en gruppe i Portal')}</h3>
-  <p class="hint">${ui('Vælg to godkendte brugere fra samme gruppe. Når du bekræfter, skal papirkortet tages ud af omløb.')}</p>
-  <label>${ui('Klargjort distriktskort')} <select name="card_id" required><option value="">${ui('Vælg kort')}</option>
-   ${cards.map(card=>`<option value="${esc(card.id)}">${esc(card.number)} · ${esc(card.name||'')}</option>`).join('')}</select></label>
-  ${select('publisher_id','Første godkendte bruger')}
-  ${select('second_publisher_id','Anden godkendte bruger')}
-  <button type="submit">${ui('Kontrollér gruppe og kort')}</button>
-  <p class="hint" role="status" data-portal-card-result></p>
- </form>`;
-}
-function portalCatalogFollowupForm(setup,cards){
- if(setup.can_issue_catalog_followup!==true||!cards.length)return '';
- const people=(state.publishers||[]).filter(person=>person.group);
- if(!people.length)return '';
- return `<form id="portalCatalogFollowupForm" class="settingsField">
-  <h3>${ui('Gør endnu et kort ledigt for samme gruppe')}</h3>
-  <label>${ui('Klargjort distriktskort')} <select name="card_id" required><option value="">${ui('Vælg kort')}</option>
-   ${cards.map(card=>`<option value="${esc(card.id)}">${esc(card.number)} · ${esc(card.name||'')}</option>`).join('')}</select></label>
-  <label>${ui('Forkynder til Portal')} <select name="publisher_id" required><option value="">${ui('Vælg en person')}</option>
-   ${people.map(person=>`<option value="${esc(person.id)}">${esc(person.group)} · ${esc(person.name)}</option>`).join('')}</select></label>
-  <button type="submit">${ui('Kontrollér gruppe og kort')}</button>
-  <p class="hint" role="status" data-portal-card-result></p>
- </form>`;
-}
-function portalCatalogSetupReviewForm(setup,cards){
- if(setup.can_review_catalog_setup!==true||!cards.length)return '';
- const people=(state.publishers||[]).filter(person=>person.group);
- if(!people.length)return '';
- return `<form id="portalCatalogSetupReviewForm" class="settingsField">
-  <h3>${ui('Gennemgå opsætning for flere kort i Portal')}</h3>
-  <p class="hint">${ui('Viser det valgte kort, gruppen og Portals offentlige nøglefingeraftryk. Intet godkendes eller udgives.')}</p>
-  <label>${ui('Klargjort distriktskort')} <select name="card_id" required><option value="">${ui('Vælg kort')}</option>
-   ${cards.map(card=>`<option value="${esc(card.id)}">${esc(card.number)} · ${esc(card.name||'')}</option>`).join('')}</select></label>
-  <label>${ui('Forkynder til Portal')} <select name="publisher_id" required><option value="">${ui('Vælg en person')}</option>
-   ${people.map(person=>`<option value="${esc(person.id)}">${esc(person.group)} · ${esc(person.name)}</option>`).join('')}</select></label>
-  <label>${ui('Anden forkynder til gruppegennemgang')} <select name="second_publisher_id"><option value="">${ui('Vælg en person')}</option>
-   ${people.map(person=>`<option value="${esc(person.id)}">${esc(person.group)} · ${esc(person.name)}</option>`).join('')}</select></label>
-  <button type="submit">${ui('Vis gennemgang')}</button>
-  <button type="submit" data-owned-catalog-group-review>${ui('Gennemgå gruppen uden at udgive')}</button>
-  <button type="submit" data-owned-catalog-group-issue>${ui('Kontrollér fælles kort til udgivelse')}</button>
-  <button type="submit" data-owned-catalog-issue>${ui('Kontrollér det gennemgåede kort til udgivelse')}</button>
-  <p class="hint" role="status" data-portal-card-result></p>
- </form>`;
 }
 async function savePortalCardPlan(button, card_id, planned){
  const panel=button.closest('[data-portal-card-plan]'), output=panel?.querySelector('[data-portal-plan-status]');
@@ -993,73 +942,6 @@ document.addEventListener('submit',event=>{
 document.addEventListener('click',event=>{
  const button=event.target.closest('[data-portal-unplan]');
  if(button)void savePortalCardPlan(button,button.dataset.portalUnplan,false);
-});
-document.addEventListener('submit',async event=>{
- const form=event.target;
- const shared=form.id==='portalSharedGroupForm';
- const catalog=form.id==='portalCatalogFollowupForm';
- const owned=form.id==='portalCatalogSetupReviewForm'&&event.submitter?.hasAttribute('data-owned-catalog-issue');
- const groupReview=form.id==='portalCatalogSetupReviewForm'&&event.submitter?.hasAttribute('data-owned-catalog-group-review');
- const groupIssue=form.id==='portalCatalogSetupReviewForm'&&event.submitter?.hasAttribute('data-owned-catalog-group-issue');
- const review=form.id==='portalCatalogSetupReviewForm'&&!owned&&!groupReview&&!groupIssue;
- if(!shared&&!catalog&&!review&&!owned&&!groupReview&&!groupIssue)return;
- event.preventDefault();
- const output=form.querySelector('[data-portal-card-result]'),button=event.submitter||form.querySelector('button');
- const buttons=Array.from(form.querySelectorAll('button[type=submit]'));
- if(button.disabled||!form.reportValidity())return;
- buttons.forEach(item=>item.disabled=true);
- try{
-  const card=form.elements.card_id.value, person=form.elements.publisher_id.value;
-  if(review)output.textContent='';
-  const second=shared||groupReview||groupIssue?form.elements.second_publisher_id.value:null;
-  if((shared||groupReview||groupIssue)&&(!second||second===person)){output.textContent=I18n.text('Vælg to forskellige brugere fra samme gruppe.');return;}
-  const preview=await(await api('/api/portal/card-preview',{card_id:card,publisher_id:person,
-     ...(shared?{second_publisher_id:second}:catalog?{catalog_followup:true}:review?{catalog_review:true,prepare_local_review:true}:groupReview?{catalog_shared_group_review:true,second_publisher_id:second}:groupIssue?{catalog_shared_reviewed_issue:true,second_publisher_id:second}:owned?{catalog_owned_reviewed_issue:true}:{})})).json();
-  if(!form.isConnected||form.elements.card_id.value!==card||form.elements.publisher_id.value!==person||
-     ((shared||groupReview||groupIssue)&&form.elements.second_publisher_id.value!==second))return;
-  if(groupReview){
-   if(preview.status!=='shared_group_review_only'||Object.hasOwn(preview,'confirmation')||
-      !Array.isArray(preview.members)||preview.members.length!==2||typeof preview.shared_review_confirmation!=='string')
-     throw new Error(I18n.text('Portal kunne ikke bekræfte kortet.'));
-   const description=[preview.card,preview.group,...preview.members,preview.portal_admin_fingerprint].join(' · ');
-   output.textContent=description;
-   if(!window.confirm(description+'\n'+I18n.text('Gem kun den lokale gennemgang? Kortet udgives ikke.')))return;
-   const recorded=await(await api('/api/portal/card-preview',{
-    confirm_shared_group_review:preview.shared_review_confirmation,acknowledge_review_only:true})).json();
-   if(form.isConnected&&recorded.status==='paired_shared_group_review_recorded')
-    output.textContent=description+' · '+I18n.text('Gennemgangen er bekræftet i Desktop og Portal. Kortet er ikke udgivet.');
-   else if(form.isConnected&&recorded.status==='desktop_shared_group_review_recorded')
-    output.textContent=description+' · '+I18n.text('Lokal gennemgang gemt i Desktop. Kortet er ikke udgivet.');
-   return;
-  }
-  if(review){
-   if(preview.status!=='review_only'||Object.hasOwn(preview,'confirmation')||
-      ![preview.card,preview.group,preview.publisher].every(value=>typeof value==='string'&&value)||
-      typeof preview.portal_admin_fingerprint!=='string'||!/^[a-f0-9]{64}$/.test(preview.portal_admin_fingerprint))
-    throw new Error(I18n.text('Portal kunne ikke bekræfte kortet.'));
-   const scope=[preview.card,preview.publisher,preview.group,preview.portal_admin_fingerprint].join(' · ');
-   output.textContent=scope;
-   if(typeof preview.review_confirmation!=='string'||!preview.review_confirmation||
-      !window.confirm(scope+'\n'+I18n.text('Gem kun den lokale gennemgang? Kortet udgives ikke.')))return;
-   const recorded=await(await api('/api/portal/card-preview',{
-    confirm_catalog_review:preview.review_confirmation,acknowledge_review_only:true})).json();
-   if(form.isConnected&&recorded.status==='paired_review_recorded')
-    output.textContent=scope+' · '+I18n.text('Gennemgangen er bekræftet i Desktop og Portal. Kortet er ikke udgivet.');
-   else if(form.isConnected&&recorded.status==='desktop_review_recorded')
-    output.textContent=scope+' · '+I18n.text('Lokal gennemgang gemt i Desktop. Kortet er ikke udgivet.');
-   return;
-  }
-  const destination=shared||catalog||owned||groupIssue?preview.group:preview.publisher;
-  if(typeof destination!=='string'||!destination)return;
-  if(!window.confirm(preview.card+' · '+destination+'\n'+I18n.text('Bekræft, at papirkortet er taget ud af omløb.')))return;
-  const result=await(await api('/api/portal/card-issue',{confirmation:preview.confirmation,paper_removed:true})).json();
-  if(!form.isConnected)return;
-  output.textContent=I18n.text(({received:(shared||catalog||owned||groupIssue)?'Portal har bekræftet kortet for gruppen.':'Portal har kvitteret for kortet.',
-   receipt_unknown:'Kvitteringen mangler. Kortet er fortsat spærret for papirudlån.',
-   not_sent:'Kortet blev ikke sendt.'})[result.status]||'Portal kunne ikke bekræfte kortet.');
-  if(result.status!=='not_sent'){form.elements.card_id.disabled=true;return;}
- }catch(error){if(form.isConnected)output.textContent=error.message;}
- finally{buttons.forEach(item=>item.disabled=false);}
 });
 function portalPublisherPreview(setup,{inPortalAdmin=false}={}){
  if(setup.can_preview_publisher!==true)return '';
@@ -2328,7 +2210,7 @@ function portalCardReceiptState(card,statuses){
  const delivered=statuses&&Object.hasOwn(statuses,card.id)?statuses[card.id]:null;
  const progress=card.haos_portal_progress;
  if(card.haos_portal_progress_unverified===true)return 'unverified';
- if(progress?.state==='retained'||progress?.state==='returned')return progress.state;
+ if(['claimed','retained','returned'].includes(progress?.state))return progress.state;
  if(delivered==='portal_received')return 'portal_received';
  return delivered==='awaiting_receipt'||card.haos_portal_publication==='unconfirmed'?'awaiting_receipt':null;
 }
@@ -2366,6 +2248,7 @@ function portalCardDeliverySettings(cards, statuses){
   ['awaiting_receipt','Afventer kvittering fra Portal',[]],
   ['unverified','Kvitteringen kunne ikke bekræftes',[]],
   ['portal_received','Portal har modtaget kortet',[]],
+  ['claimed','Portal: udlevering bekræftet',[]],
   ['retained','Portal: gennemgået, kort beholdt',[]],
   ['returned','Portal: aflevering bekræftet',[]]
  ];
@@ -2373,7 +2256,7 @@ function portalCardDeliverySettings(cards, statuses){
  for(const card of cards){
   const progress=card.haos_portal_progress;
   const status=portalCardReceiptState(card,statuses);
-  const verified=status==='retained'||status==='returned';
+  const verified=['claimed','retained','returned'].includes(status);
   if(!status)continue;
   const date=verified&&status===progress.state&&progress.date?` · ${esc(fmt(progress.date))}`:'';
   byStatus.get(status).push(`<li>${esc(card.number||card.name)}${date}</li>`);
@@ -3157,12 +3040,19 @@ async function submitOrdinaryIssue(form, fields, fd){
  if(!exact())return;
  if(![preview?.card,preview?.publisher,preview?.confirmation].every(value=>typeof value==='string'&&value))
   throw new RequestError('Portal kunne ikke bekræfte kortet.');
- if(!window.confirm(preview.card+' · '+preview.publisher+'\n'+I18n.text('Bekræft, at papirkortet er taget ud af omløb.')))return;
+ const destination=preview.audience==='congregation'?I18n.text('Fælles kortliste i Portal'):preview.publisher;
+ if(!window.confirm(preview.card+' · '+destination+'\n'+I18n.text('Bekræft, at papirkortet er taget ud af omløb.')))return;
  if(!exact())return;
  const result=await (await api('/api/portal/card-issue',{confirmation:preview.confirmation,paper_removed:true})).json();
- if(result?.status==='not_sent')throw new RequestError('Kortet blev ikke sendt.');
+ if(result?.status==='not_sent'){
+  const message=result.reason==='first_account_expired'
+   ?'Kortet blev ikke sendt. Den tidligere godkendelse af kortoverførslen er udløbet. Behold papirkortet i omløb.'
+   :'Kortet blev ikke sendt.';
+  throw new RequestError(message);
+ }
  const confirmed=result?.status==='received';
- const message=confirmed?'Portal har kvitteret for kortet.':'Kvitteringen mangler. Kontrollér kortets digitale status, før du prøver igen.';
+ const message=confirmed?(result.members_pending===true?'Portal har kortet. Nogle konti afventer stadig tilknytning.':'Portal har kvitteret for kortet.')
+   :'Kvitteringen mangler. Kontrollér kortets digitale status, før du prøver igen.';
  if(!confirmed)WriteGuard.requireRefresh(new RequestError(message,'response'));
  const sameForm=form.isConnected!==false;
  if(sameForm)closeDialog();

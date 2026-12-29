@@ -177,22 +177,38 @@ def _answer_reviewed_read(link, *, peers, credential_id, witness_key, deadline,
                 authorize()
                 return True
             with _desktop_browser_stage("offer-selection"):
-                if not (current["stream_sequence"] == high and high in (4,5)):
+                from portal.haos_congregation_member import MAX_COMMON_SEQUENCE
+
+                if not (current["stream_sequence"] == high and 4 <= high <= MAX_COMMON_SEQUENCE):
                     print("LTM-CARD-DESKTOP-HANDOFF no-supported-offer "
                           f"revision={current['guard_revision']} "
                           f"journal_sequence={current['stream_sequence']} acknowledged={high}", flush=True)
-                require(current["stream_sequence"] == high and high in (4,5))
+                require(current["stream_sequence"] == high and 4 <= high <= MAX_COMMON_SEQUENCE)
                 row = outbox.db.execute("SELECT binding FROM d20_targeted_recipients WHERE first_sequence=2").fetchone()
                 require(row is not None)
-                shared = json.loads(row[0]).get("kind") == "haos-beta-shared-reservation-1"
-                require(shared or high == 4)
+                kind = json.loads(row[0]).get("kind")
+                extension = outbox.db.execute("SELECT binding FROM d20_targeted_recipients WHERE first_sequence=5").fetchone()
+                common_append = (extension is not None and
+                                 json.loads(extension[0]).get("kind") == "haos-beta-congregation-reservation-1")
+                common = kind == "haos-beta-congregation-reservation-1" or common_append
+                shared = kind == "haos-beta-shared-reservation-1" and not common_append
+                require(common or (shared and high in (4,5)) or high == 4)
                 from distrikt.app.desktop_inbox import high as adopted_high
                 adopted = adopted_high(outbox.db) if shared else 0
-                offer = (shared_group_offer if shared else _targeted_journal_offer)(outbox.db,current,2)
+                if common:
+                    import os
+                    from desktop_outbox import _congregation_journal_offer
+
+                    require(os.environ.get("LTM_CONGREGATION_CARD_REHEARSAL") == "1")
+                    offer = _congregation_journal_offer(outbox.db,current,5 if common_append else 2,pending=False)
+                else:
+                    offer = (shared_group_offer if shared else _targeted_journal_offer)(outbox.db,current,2)
         with _desktop_browser_stage("snapshot-validation"):
             evidence = _capture_snapshot(store,peers,link,credential_id,
-                                         shared_group=offer if shared else None,targeted=None if shared else offer,
-                                         owned_card_profile=True,terminal_return=True)
+                                         shared_group=offer if shared else None,
+                                         targeted=None if shared or common else offer,
+                                         congregation=offer if common else None,
+                                         owned_card_profile=True,terminal_return=not common)
             require(evidence["state"] == current)
         with _desktop_browser_stage("offer-and-snapshot-send"):
             authorize()
@@ -201,7 +217,21 @@ def _answer_reviewed_read(link, *, peers, credential_id, witness_key, deadline,
         with _desktop_browser_stage("reader-ack"):
             compare()
             result = _read(link,1,deadline)
-            require(result in ((b"1",b"3",b"4") if shared else (b"1",b"2")))
+            require(result in ((b"1",b"7") if common else (b"1",b"3",b"4") if shared else (b"1",b"2")))
+        if common and result == b"7":
+            from desktop_outbox import checked_uuid
+            from desktop_inbox import high as adopted_high
+
+            account = checked_uuid(_frame(link,b"U",36,deadline).decode("ascii"))
+            authorize()
+            require(outbox.verify() == current)
+            if adopted_high(outbox.db) == 0:
+                return ("common_claim_ready",account)
+            from haos_normal_desktop_issue import _record_adopted_card_progress
+            from portal.haos_pair_setup import DESKTOP
+
+            _record_adopted_card_progress(store,DESKTOP,common_claim=True)
+            return True
         if result in (b"3",b"4"):
             # The terminal snapshot above verified a contiguous one-card
             # prefix: claim=1, then one event per completed cycle. A normal

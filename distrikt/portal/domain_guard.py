@@ -70,7 +70,21 @@ def _verified_scope(db, inbox, connection, source, window, original, old, commit
         from .haos_shared_card_intake import SharedCardIntake
         from .haos_shared_card_source import SharedCardSource
 
-        if type(inbox) is SharedCardIntake:
+        from .haos_congregation_intake import CongregationCardIntake,CongregationCardSource
+        from .haos_congregation_browser_read import _CongregationClaimInbox
+
+        if type(inbox) is CongregationCardIntake:
+            context = inbox._common.get()
+            require(connection is not None and type(source) is CongregationCardSource
+                    and not source.acknowledged and context is not None
+                    and context[0] is source and context[1] is connection and commit_id is not None)
+        elif type(inbox) is _CongregationClaimInbox:
+            context = inbox._member.get()
+            require(connection is not None and type(source) is CongregationCardSource
+                    and source.acknowledged and context is not None
+                    and context[0] is source and context[3] is connection
+                    and context[4] == ("mine" if commit_id is None else "claim"))
+        elif type(inbox) is SharedCardIntake:
             context = inbox._shared_context.get()
             action = inbox._normal_card_action.get()
             require(connection is not None and type(source) is SharedCardSource

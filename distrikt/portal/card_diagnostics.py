@@ -1,5 +1,6 @@
 """Private HAOS card diagnostics. No request IDs, tickets, hashes or card data."""
 from collections import deque
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from hashlib import sha256
 from threading import Lock
@@ -15,9 +16,16 @@ _CODES = {
     "LTM-CARD-203": "local-journal-not-confirmed",
     "LTM-CARD-204": "local-commit-outcome-unknown",
     "LTM-CARD-205": "stopped-before-database-commit",
+    "LTM-CARD-301": "desktop-plan",
+    "LTM-CARD-302": "desktop-preview",
+    "LTM-CARD-303": "desktop-submit",
+    "LTM-CARD-311": "desktop-first-account",
+    "LTM-CARD-312": "desktop-card-delivery",
+    "LTM-CARD-313": "desktop-first-account-expired",
 }
 _RESULTS = frozenset({
-    "ok", "not-confirmed", "witness-access-refused", "witness-route-missing",
+    "ok", "not-confirmed", "rejected", "journal-unconfirmed", "stage-failed",
+    "first-account-expired", "witness-access-refused", "witness-route-missing",
     "witness-pair-conflict", "witness-rate-limit", "witness-http-unconfirmed",
     "witness-response-format", "witness-state-unconfirmed", "witness-tls-failed",
     "witness-timeout", "witness-connection-failed",
@@ -66,6 +74,17 @@ def emit_card_event(role, code, result, *, revision=None, desktop=None, portal=N
     except Exception:
         # A broken log sink must not change success, fail-closed or retry behavior.
         pass
+
+
+@contextmanager
+def observe_desktop_card_failure(code, *, classify=None):
+    """Report only a fixed phase and result; preserve the original exception."""
+    try:
+        yield
+    except Exception as error:
+        result = classify(error) if classify is not None else "stage-failed"
+        emit_card_event("desktop", code, result)
+        raise
 
 
 def _read_local_snapshot(role, folder, *, evidence=None):

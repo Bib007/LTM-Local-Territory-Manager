@@ -8,7 +8,7 @@ from desktop_outbox import (_targeted_journal_offer, canonical, delivery_config,
                             require)
 from portal.card_delivery import MAX_SYNC, NORMAL_CARD_HISTORY_LIMIT
 from portal.haos_card_delivery_transport import send_reviewed_card_frames
-from portal.haos_card_startup import _REVIEWED_RETURN, _REVIEWED_SURRENDER
+from portal.haos_card_startup import _REVIEWED_RETURN, _REVIEWED_SURRENDER, _REVIEWED_ACTIVE_CLAIM
 from portal.haos_targeted_reservation import decode_targeted_offer
 from portal.peer_pairing import Binding
 
@@ -21,7 +21,7 @@ def _check_selected_return(target, expected, recheck):
         recheck()
 
 
-def _seal_closing_receipt(store, *, target, authorize, witness_key, challenge, deadline, release=False):
+def _seal_closing_receipt(store, *, target, authorize, witness_key, challenge, deadline, release=False, active_claim=False):
     """Capture the exact adopted D23 return without returning stored loan content."""
     import json
 
@@ -29,7 +29,7 @@ def _seal_closing_receipt(store, *, target, authorize, witness_key, challenge, d
     from portal.haos_return_closure import seal_addressed_return_receipt
     from scripts.ltm2_fictional_pair_marker import _pointer
 
-    require(type(release) is bool)
+    require(type(release) is type(active_claim) is bool and not (release and active_claim))
     binding = authorize()
     require(binding.identity()[:3] == (target.desktop_id,target.installation_id,target.epoch_id))
     outbox = store._desktop_outbox
@@ -40,7 +40,7 @@ def _seal_closing_receipt(store, *, target, authorize, witness_key, challenge, d
         saved,_ = decode_targeted_offer(_targeted_journal_offer(outbox.db,state,2))
         require(saved == target)
         cursor = high(outbox.db)
-        require(2+int(release) <= cursor <= NORMAL_CARD_HISTORY_LIMIT-int(not release))
+        require(cursor==1 if active_claim else 2+int(release) <= cursor <= NORMAL_CARD_HISTORY_LIMIT-int(not release))
         first = outbox.db.execute("SELECT envelope FROM main.d23_inbox WHERE sequence=1").fetchone()
         row = outbox.db.execute("""SELECT envelope,envelope_sha256,commit_id FROM main.d23_inbox
             WHERE sequence=?""",(cursor,)).fetchone()
@@ -56,7 +56,13 @@ def _seal_closing_receipt(store, *, target, authorize, witness_key, challenge, d
             returned = terminal
         portal_stream,_ = delivery_config(outbox.db)
         card_scope = (target.card_id,target.generation)
-        require(claim["event_type"] == "digital.claim" and returned["event_type"] == "digital.return"
+        if active_claim:
+            from desktop_outbox import _common_append_predecessor
+
+            predecessor,_,durable_claim = _common_append_predecessor(outbox.db,state)
+            require(predecessor==target and durable_claim["claim"]==claim)
+        require(claim["event_type"] == "digital.claim"
+                and returned["event_type"] == ("digital.claim" if active_claim else "digital.return")
                 and (claim["payload"]["account_id"],claim["payload"]["publisher_id"]) == (target.account_id,target.publisher_id)
                 and tuple(claim["payload"][k] for k in ("card_id","generation")) == card_scope
                 and tuple(returned["payload"][k] for k in ("card_id","generation")) == card_scope
@@ -70,13 +76,13 @@ def _seal_closing_receipt(store, *, target, authorize, witness_key, challenge, d
                    committed_watermark=cursor,commit_id=row[2])
         result = seal_addressed_return_receipt(key=witness_key,target=target,desktop=_pointer("desktop",state),
                                               challenge=challenge,return_event_digest=row[1],ack=ack,
-                                              stage="surrender" if release else "return")
+                                              stage="claim" if active_claim else "surrender" if release else "return")
         require(monotonic()<deadline and outbox.verify()==state and authorize()==binding)
         return result
 
 
 def _exchange_return(store, *, peers, connection, credential_id, authorize, compare_versions,
-                     witness_key, deadline, record_progress=None, surrender_only=False, expected=None, recheck=None):
+                     witness_key, deadline, record_progress=None, surrender_only=False, active_claim=False, expected=None, recheck=None):
     binding = authorize()
     outbox = store._desktop_outbox
     with outbox.lock:
@@ -103,8 +109,9 @@ def _exchange_return(store, *, peers, connection, credential_id, authorize, comp
     # Desktop verifies and deduplicates each previously adopted event.
     ids = {key:str(uuid4()) for key in ("request_id","operation_id","idempotency_key")}
     require(type(surrender_only) is bool and (not surrender_only or 2<=cursor<NORMAL_CARD_HISTORY_LIMIT))
+    require(type(active_claim) is bool and (not active_claim or (not surrender_only and cursor in (0,1))))
     body = {"receive_after":{"stream_id":portal_stream,"sequence":cursor if surrender_only else 0},
-            "max_events":1 if surrender_only else NORMAL_CARD_HISTORY_LIMIT}
+            "max_events":1 if (surrender_only or active_claim) else NORMAL_CARD_HISTORY_LIMIT}
     request = canonical(dict(installation_id=binding.desktop_id,peer_id=binding.portal_id,
         security_epoch_id=binding.epoch_id,contract_version=binding.contract_version,endpoint="/v1/sync/exchange",
         occurred_at=origin["occurred_at"],payload_sha256=digest(body),body=body,**ids))
@@ -132,18 +139,29 @@ def _exchange_return(store, *, peers, connection, credential_id, authorize, comp
                 and event["event_type"]=="reservation.surrender"
                 and (event["payload"]["card_id"],event["payload"]["generation"],event["payload"]["handover_id"])
                     == (target.card_id,target.generation,target.handover_id))
+    if active_claim:
+        import json
+        from portal.haos_congregation_claim_progress import check_common_claim_events
+
+        result = json.loads(response)["result"]
+        batch = result["batch"]
+        require(result.get("more_available") is False and batch["from_sequence"]==batch["to_sequence"]==1)
+        check_common_claim_events(batch["events"],audience=target,account_id=target.account_id,
+                                   publisher_id=target.publisher_id,stream=portal_stream)
     ack = adopt_portal_poll(poll,response,proof)
     require(ack is not None and cursor <= ack["contiguous_sequence"] <= NORMAL_CARD_HISTORY_LIMIT)
     if surrender_only:
         with outbox.lock:
             state = outbox.verify()
             require(high(outbox.db)==cursor+1 and state["stream_sequence"]==5 and delivery_high(outbox.db)==4)
+    if active_claim:
+        require(ack["contiguous_sequence"]==1)
     if record_progress is not None:
         record_progress(store)
     return ack
 
 
-def pull_reviewed_card_return(connection, *, peers, credential_id, witness_key, deadline, surrender_only=False, expected=None, recheck=None):
+def pull_reviewed_card_return(connection, *, peers, credential_id, witness_key, deadline, surrender_only=False, active_claim=False, expected=None, recheck=None):
     """Fetch one verified terminal return on an existing HAOS peer link."""
     from distrikt.app.haos_card_workspace import _open_haos_desktop_card_store
     from distrikt.app.haos_peer_registry import HAOSDesktopCardPeerRegistry
@@ -152,7 +170,7 @@ def pull_reviewed_card_return(connection, *, peers, credential_id, witness_key, 
     from portal.haos_pair_setup import DESKTOP
 
     def record_progress(store):
-        _record_adopted_card_progress(store,DESKTOP)
+        _record_adopted_card_progress(store,DESKTOP,common_claim=active_claim)
 
     require(type(peers) is HAOSDesktopCardPeerRegistry and monotonic() < deadline)
     before = peers.authorize_transport(connection,credential_id)
@@ -160,7 +178,12 @@ def pull_reviewed_card_return(connection, *, peers, credential_id, witness_key, 
     require(remaining > 0)
     connection.settimeout(min(remaining,3))
     require(type(surrender_only) is bool)
-    connection.sendall(_REVIEWED_SURRENDER if surrender_only else _REVIEWED_RETURN)
+    require(type(active_claim) is bool and not (active_claim and surrender_only))
+    if active_claim:
+        import os
+        require(os.environ.get("LTM_CONGREGATION_CARD_REHEARSAL")=="1")
+    connection.sendall(_REVIEWED_ACTIVE_CLAIM if active_claim else
+                       _REVIEWED_SURRENDER if surrender_only else _REVIEWED_RETURN)
     with _open_haos_desktop_card_store(connection,peers=peers,credential_id=credential_id,
                                       deadline=deadline) as store:
         owned, registry, credential, authorize, compare, _ = store._haos_card_exchange
@@ -168,7 +191,7 @@ def pull_reviewed_card_return(connection, *, peers, credential_id, witness_key, 
                 and authorize() == Binding(*(getattr(before,k) for k in Binding.__dataclass_fields__)))
         return _exchange_return(store,peers=peers,connection=connection,credential_id=credential_id,
             authorize=authorize,compare_versions=compare,witness_key=witness_key,deadline=deadline,record_progress=None if surrender_only else record_progress,
-            surrender_only=surrender_only,expected=expected,recheck=recheck)
+            surrender_only=surrender_only,active_claim=active_claim,expected=expected,recheck=recheck)
 
 
 def fetch_reviewed_card_return(*, deadline):
@@ -186,101 +209,113 @@ def fetch_reviewed_card_surrender(*, deadline, expected=None, recheck=None):
     return _run_pending_exchange(partial(pull_reviewed_card_return,surrender_only=True,expected=expected,recheck=recheck),deadline=deadline)
 
 
-def send_reviewed_return_ack(connection, *, peers, credential_id, witness_key, deadline, release=False, expected=None, recheck=None):
+def send_reviewed_return_ack(connection, *, peers, credential_id, witness_key, deadline, release=False, active_claim=False, expected=None, recheck=None):
     """Send the stored addressed return receipt once, without returning paper custody."""
-    from datetime import datetime, timezone
-    import json
-
     from distrikt.app.haos_card_workspace import _open_haos_desktop_card_store
     from distrikt.app.haos_peer_registry import HAOSDesktopCardPeerRegistry
-    from portal.access_policy import uuid
-    from portal.haos_card_delivery_transport import _frame
-    from portal.haos_card_startup import _REVIEWED_CLOSING_ACK, _REVIEWED_RELEASE
+    from portal.haos_card_startup import _REVIEWED_CLOSING_ACK, _REVIEWED_RELEASE, _REVIEWED_CLAIM_ACK
 
     require(type(peers) is HAOSDesktopCardPeerRegistry and type(release) is bool and monotonic()<deadline)
     before = peers.authorize_transport(connection,credential_id)
     remaining = deadline-monotonic()
     require(remaining>0)
     connection.settimeout(min(remaining,3))
-    connection.sendall(_REVIEWED_RELEASE if release else _REVIEWED_CLOSING_ACK)
+    require(type(active_claim) is bool and not (active_claim and release))
+    if active_claim:
+        import os
+        require(os.environ.get("LTM_CONGREGATION_CARD_REHEARSAL")=="1")
+    connection.sendall(_REVIEWED_CLAIM_ACK if active_claim else _REVIEWED_RELEASE if release else _REVIEWED_CLOSING_ACK)
     with _open_haos_desktop_card_store(connection,peers=peers,credential_id=credential_id,deadline=deadline) as store:
         owned, registry, credential, authorize, compare, initial = store._haos_card_exchange
         binding = authorize()
         require((owned,registry,credential)==(connection,peers,credential_id)
                 and binding==Binding(*(getattr(before,k) for k in Binding.__dataclass_fields__)))
-        outbox = store._desktop_outbox
+        return _exchange_addressed_ack(store,peers=peers,connection=connection,credential_id=credential_id,
+            authorize=authorize,compare=compare,initial=initial,witness_key=witness_key,deadline=deadline,
+            release=release,active_claim=active_claim,expected=expected,recheck=recheck)
+
+
+def _exchange_addressed_ack(store, *, peers, connection, credential_id, authorize, compare, initial, witness_key,
+                              deadline, release=False, active_claim=False, expected=None, recheck=None):
+    from datetime import datetime, timezone
+    import json
+    from portal.access_policy import uuid
+    from portal.haos_card_delivery_transport import _frame
+
+    binding = authorize()
+    outbox = store._desktop_outbox
+    with outbox.lock:
+        state = outbox.verify()
+        require(state["stream_sequence"]==4+int(release) and delivery_high(outbox.db)==4)
+        offer = _targeted_journal_offer(outbox.db,state,2)
+    target,_ = decode_targeted_offer(offer)
+    _check_selected_return(target,expected,recheck)
+    snapshot = _capture_snapshot(store,peers,connection,credential_id,targeted=offer,
+                                 owned_card_profile=True,terminal_return=True,addressed_release=release)
+    require(snapshot["state"]==state)
+    _frame(connection,b"T",MAX_SYNC,deadline,offer)
+    _frame(connection,b"O",MAX_SYNC,deadline,canonical(snapshot))
+    challenge = uuid(_frame(connection,b"H",36,deadline).decode("ascii"))
+    wire = _seal_closing_receipt(store,target=target,authorize=authorize,witness_key=witness_key,
+                                 challenge=challenge,deadline=deadline,release=release,active_claim=active_claim)
+    from scripts.ltm2_fictional_pair_marker import _pointer
+    ack_body = json.loads(wire)["body"]
+    require(ack_body["desktop"]==initial._pair["desktop"]==_pointer("desktop",state))
+    ids = {key:str(uuid4()) for key in ("request_id","operation_id","idempotency_key")}
+    endpoint = "/v1/sync/exchange" if release else "/v1/sync/ack"
+    timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if release:
+        from assignment_sync import _prepare_committed_exchange
+        from desktop_outbox import delivery_batch
+
         with outbox.lock:
-            state = outbox.verify()
-            require(state["stream_sequence"]==4+int(release) and delivery_high(outbox.db)==4)
-            offer = _targeted_journal_offer(outbox.db,state,2)
-        target,_ = decode_targeted_offer(offer)
-        _check_selected_return(target,expected,recheck)
-        snapshot = _capture_snapshot(store,peers,connection,credential_id,targeted=offer,
-                                     owned_card_profile=True,terminal_return=True,addressed_release=release)
-        require(snapshot["state"]==state)
-        _frame(connection,b"T",MAX_SYNC,deadline,offer)
-        _frame(connection,b"O",MAX_SYNC,deadline,canonical(snapshot))
-        challenge = uuid(_frame(connection,b"H",36,deadline).decode("ascii"))
-        wire = _seal_closing_receipt(store,target=target,authorize=authorize,witness_key=witness_key,
-                                     challenge=challenge,deadline=deadline,release=release)
-        from scripts.ltm2_fictional_pair_marker import _pointer
-        ack_body = json.loads(wire)["body"]
-        require(ack_body["desktop"]==initial._pair["desktop"]==_pointer("desktop",state))
-        ids = {key:str(uuid4()) for key in ("request_id","operation_id","idempotency_key")}
-        endpoint = "/v1/sync/exchange" if release else "/v1/sync/ack"
-        timestamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        if release:
-            from assignment_sync import _prepare_committed_exchange
-            from desktop_outbox import delivery_batch
+            require(outbox.verify()==state)
+            batch,_ = delivery_batch(outbox.db,state,5,5,None)
+        event,=batch["events"]
+        require(event==snapshot["events"][-1] and event["event_type"]=="reservation.release")
+        ids = {"request_id":event["request_id"],"operation_id":event["operation_id"],
+               "idempotency_key":event["event_id"]}
+        timestamp=event["occurred_at"]
+        body=dict(batch=batch,receive_after={"stream_id":ack_body["ack"]["stream_id"],"sequence":0},max_events=1)
+    else:
+        body={"ack":ack_body["ack"]}
+    message = dict(installation_id=binding.desktop_id,peer_id=binding.portal_id,
+        security_epoch_id=binding.epoch_id,contract_version=binding.contract_version,endpoint=endpoint,
+        occurred_at=timestamp,payload_sha256=digest(body),body=body,**ids)
+    request=canonical(message)
+    if release:
+        attempt=_prepare_committed_exchange(store,peers,connection,credential_id,request,witness_key=witness_key)
+    authorize()
+    _check_selected_return(target,expected,recheck)
+    _frame(connection,b"C",2048,deadline,wire)
+    _frame(connection,b"Q",8192,deadline,request)
+    before_write = compare()
+    after_write = compare()
+    require(before_write._pair["desktop"]==after_write._pair["desktop"]==ack_body["desktop"]
+            and after_write._pair["portal"]["revision"]in (before_write._pair["portal"]["revision"],before_write._pair["portal"]["revision"]+1))
+    raw = _frame(connection,b"E",MAX_SYNC,deadline)
+    if release:
+        from assignment_sync import _accept_committed_ack
 
-            with outbox.lock:
-                require(outbox.verify()==state)
-                batch,_ = delivery_batch(outbox.db,state,5,5,None)
-            event,=batch["events"]
-            require(event==snapshot["events"][-1] and event["event_type"]=="reservation.release")
-            ids = {"request_id":event["request_id"],"operation_id":event["operation_id"],
-                   "idempotency_key":event["event_id"]}
-            timestamp=event["occurred_at"]
-            body=dict(batch=batch,receive_after={"stream_id":ack_body["ack"]["stream_id"],"sequence":0},max_events=1)
-        else:
-            body={"ack":ack_body["ack"]}
-        message = dict(installation_id=binding.desktop_id,peer_id=binding.portal_id,
-            security_epoch_id=binding.epoch_id,contract_version=binding.contract_version,endpoint=endpoint,
-            occurred_at=timestamp,payload_sha256=digest(body),body=body,**ids)
-        request=canonical(message)
-        if release:
-            attempt=_prepare_committed_exchange(store,peers,connection,credential_id,request,witness_key=witness_key)
-        authorize()
-        _check_selected_return(target,expected,recheck)
-        _frame(connection,b"C",2048,deadline,wire)
-        _frame(connection,b"Q",8192,deadline,request)
-        before_write = compare()
-        after_write = compare()
-        require(before_write._pair["desktop"]==after_write._pair["desktop"]==ack_body["desktop"]
-                and after_write._pair["portal"]["revision"]in (before_write._pair["portal"]["revision"],before_write._pair["portal"]["revision"]+1))
-        raw = _frame(connection,b"E",MAX_SYNC,deadline)
-        if release:
-            from assignment_sync import _accept_committed_ack
+        proof_raw=_frame(connection,b"R",16384,deadline)
+        proof=json.loads(proof_raw)
+        require(canonical(proof)==proof_raw and proof["proof"]["guard_revision"]==after_write._pair["portal"]["revision"])
+        def check():
+            require(authorize()==binding)
+            _check_selected_return(target,expected,recheck)
 
-            proof_raw=_frame(connection,b"R",16384,deadline)
-            proof=json.loads(proof_raw)
-            require(canonical(proof)==proof_raw and proof["proof"]["guard_revision"]==after_write._pair["portal"]["revision"])
-            def check():
-                require(authorize()==binding)
-                _check_selected_return(target,expected,recheck)
-
-            receipt=_accept_committed_ack(attempt,raw,proof,recheck=check)
-            with outbox.lock:
-                require(receipt["contiguous_sequence"]==delivery_high(outbox.db)==5)
-                outbox.verify()
-            return True
-        result = json.loads(raw)
-        require(type(result) is dict and canonical(result)==raw and result.get("status")=="committed"
-                and all(result.get(field)==message[field] for field in
-                        ("request_id","operation_id","endpoint","contract_version"))
-                and result.get("result",{}).get("accepted_ack")==body["ack"]
-                and authorize()==binding and monotonic()<deadline)
+        receipt=_accept_committed_ack(attempt,raw,proof,recheck=check)
+        with outbox.lock:
+            require(receipt["contiguous_sequence"]==delivery_high(outbox.db)==5)
+            outbox.verify()
         return True
+    result = json.loads(raw)
+    require(type(result) is dict and canonical(result)==raw and result.get("status")=="committed"
+            and all(result.get(field)==message[field] for field in
+                    ("request_id","operation_id","endpoint","contract_version"))
+            and result.get("result",{}).get("accepted_ack")==body["ack"]
+            and authorize()==binding and monotonic()<deadline)
+    return True
 
 
 def acknowledge_reviewed_card_return(*, deadline, expected=None, recheck=None):

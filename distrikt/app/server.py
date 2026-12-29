@@ -44,7 +44,7 @@ from update_notice import UpdateChecker
 from connection_backup import export as export_connections,restore as restore_connections
 
 APP=app_dir()
-VERSION='2.0.0-beta.12'
+VERSION='2.0.0-beta.13'
 # Preview installers can share a version number. Do not reuse an older
 # server after any shipped application-code or UI change.
 IMPORT_BUILD=desktop_build_id(APP) if '-beta.' in VERSION else None
@@ -653,27 +653,33 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                         or self.profile_user.get('desk_only') or not callable(publish)):
                     raise PermissionError()
                 return self.send(publish(self.profile_token(),data))
-            if self.path=='/api/portal/card-plan':
-                plan=self.server.haos_card_plan_save
-                if (not self.server.profiles.enabled or not self.profile_user
-                        or self.profile_user.get('desk_only') or not callable(plan)):
-                    raise PermissionError()
+            if self.path in ('/api/portal/card-plan','/api/portal/card-preview','/api/portal/card-issue'):
                 from desktop_outbox import OutboxQuarantined
+                from haos_publisher_approvals import CardRecipientApprovalUnavailable
+                from portal.card_diagnostics import observe_desktop_card_failure
+
+                code, callback = {
+                    '/api/portal/card-plan': ('LTM-CARD-301', self.server.haos_card_plan_save),
+                    '/api/portal/card-preview': ('LTM-CARD-302', self.server.haos_card_offer_preview),
+                    '/api/portal/card-issue': ('LTM-CARD-303', self.server.haos_card_offer_issue),
+                }[self.path]
+                def classify(error):
+                    if isinstance(error, OutboxQuarantined):
+                        return 'journal-unconfirmed'
+                    if isinstance(error, (PermissionError, ValueError, KeyError, TypeError)):
+                        return 'rejected'
+                    return 'stage-failed'
                 try:
-                    return self.send(plan(self.profile_token(),data))
+                    with observe_desktop_card_failure(code, classify=classify):
+                        if (not self.server.profiles.enabled or not self.profile_user
+                                or self.profile_user.get('desk_only') or not callable(callback)):
+                            raise PermissionError()
+                        result = callback(self.profile_token(),data)
+                except CardRecipientApprovalUnavailable:
+                    return self.send({'error':'Forkynderens adgang til Portal kan ikke bekræftes. Kontrollér adgangen i forkynderoversigten.'},status=409)
                 except OutboxQuarantined:
                     return self.send({'error':'Kortets digitale status kunne ikke bekræftes.'},status=409)
-            if self.path in ('/api/portal/card-preview','/api/portal/card-issue'):
-                offer = (self.server.haos_card_offer_preview if self.path.endswith('preview')
-                         else self.server.haos_card_offer_issue)
-                if (not self.server.profiles.enabled or not self.profile_user
-                        or self.profile_user.get('desk_only') or not callable(offer)):
-                    raise PermissionError()
-                from desktop_outbox import OutboxQuarantined
-                try:
-                    return self.send(offer(self.profile_token(),data))
-                except OutboxQuarantined:
-                    return self.send({'error':'Kortets digitale status kunne ikke bekræftes.'},status=409)
+                return self.send(result)
             if self.path=='/api/portal/fixture-owned-card-scope':
                 isolated_scope=getattr(self.server,'isolated_owned_card_scope',None)
                 if isolated_scope is None or self.client_address[0]!='127.0.0.1':

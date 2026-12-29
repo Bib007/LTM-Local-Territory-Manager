@@ -21,8 +21,9 @@ def _message(*, target, desktop, challenge, return_event_digest, ack, stage="ret
     require(type(ack) is dict and ack.keys() == {"stream_id", "security_epoch_id", "contiguous_sequence",
                                                "committed_watermark", "commit_id"})
     cursor = positive(ack["contiguous_sequence"])
-    require(stage in ("return","surrender")
-            and 2+int(stage=="surrender") <= cursor <= NORMAL_CARD_HISTORY_LIMIT-int(stage=="return")
+    require((stage=="claim" and cursor==1
+             or stage in ("return","surrender")
+             and 2+int(stage=="surrender") <= cursor <= NORMAL_CARD_HISTORY_LIMIT-int(stage=="return"))
             and positive(ack["committed_watermark"]) == cursor
             and uuid(ack["security_epoch_id"]) == target.epoch_id)
     require(bool(uuid(ack["stream_id"])) and bool(uuid(ack["commit_id"])))
@@ -52,8 +53,9 @@ def verify_addressed_return_receipt(raw, *, key, target, desktop, challenge, ret
         require(False)
     require(type(packet) is dict and packet.keys() == {"body", "tag"} and _pack(packet) == raw)
     claimed = packet["body"]
-    require(stage in ("return","surrender") and type(claimed) is dict and type(returned) is dict
-            and returned.get("event_type") == ("digital.return" if stage=="return" else "reservation.surrender"))
+    expected = {"claim":"digital.claim","return":"digital.return","surrender":"reservation.surrender"}
+    require(type(stage) is str and stage in expected and type(claimed) is dict and type(returned) is dict
+            and returned.get("event_type") == expected[stage])
     body = _message(target=target, desktop=desktop, challenge=challenge,
                     return_event_digest=sha256(_pack(returned)).hexdigest(), ack=claimed.get("ack"), stage=stage)
     require(claimed == body and hmac.compare_digest(_digest(packet["tag"]), _tag(body, key)))
@@ -63,6 +65,8 @@ def verify_addressed_return_receipt(raw, *, key, target, desktop, challenge, ret
             and type(returned.get("stream_sequence")) is int
             and (returned.get("stream_id"), returned.get("security_epoch_id"), returned["stream_sequence"])
                 == (ack["stream_id"], ack["security_epoch_id"], ack["contiguous_sequence"]))
+    if stage=="claim":
+        require((event.get("account_id"),event.get("publisher_id"))==(target.account_id,target.publisher_id))
     if stage=="surrender":
         require(event.get("handover_id")==target.handover_id and event.get("tombstone") is True)
     return ack

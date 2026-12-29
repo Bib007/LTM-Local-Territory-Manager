@@ -7,6 +7,29 @@ from desktop_outbox import checked_uuid, require
 from haos_publisher_approvals import DesktopPublisherApprovals, PublisherAccess
 
 
+class ExpiredFirstCardApproval(ValueError):
+    """The acknowledged first account is present, but no card was staged."""
+
+
+def _expired_acknowledged_first_account(db, current, acknowledged, *, now):
+    if (current["guard_revision"], current["commit_watermark"], current["stream_sequence"],
+            acknowledged) != (3, 2, 1, 1):
+        return False
+    import json
+    from portal.card_assignments import _time
+
+    rows = db.execute("SELECT body FROM main.d20_events ORDER BY sequence LIMIT 2").fetchall()
+    if len(rows) != 1:
+        return False
+    event = json.loads(rows[0][0])
+    payload = event.get("payload", {})
+    if ((event.get("event_type"), event.get("stream_sequence"), payload.get("role"))
+            != ("authorization.snapshot", 1, "publisher") or payload.get("enabled") is not True):
+        return False
+    expiry = _time(payload.get("expires_at"))
+    return expiry <= now
+
+
 @dataclass(frozen=True)
 class _InitialCardAccount:
     """Bound to the one open Desktop card workspace; not a public request."""
@@ -38,7 +61,7 @@ class _InitialCardAccount:
 
 
 def stage_normal_first_card_account(card_store, store, accounts, journal, token, *, publisher_id,
-                                     gate, portal_pointer, deadline, shared_member=False, expected_access=None):
+                                     gate, portal_pointer, deadline, shared_member=False, expected_access=None, congregation_member=False):
     """Use a separate, live approval; never copy the profile or its credentials.
 
     Only the explicitly selected, enabled publisher may be staged. V1 and V2
@@ -65,8 +88,17 @@ def stage_normal_first_card_account(card_store, store, accounts, journal, token,
             datetime.now(timezone.utc).replace(microsecond=0),deadline).checked()
         recheck()
         outbox = card_store._desktop_outbox
+        if not (shared_member or congregation_member):
+            from desktop_outbox import delivery_high
+            from portal.card_diagnostics import emit_card_event
+
+            with outbox.lock:
+                if _expired_acknowledged_first_account(outbox.db, outbox.verify(),
+                        delivery_high(outbox.db), now=datetime.now(timezone.utc)):
+                    emit_card_event("desktop", "LTM-CARD-313", "first-account-expired")
+                    raise ExpiredFirstCardApproval()
         with card_store.transaction():
-            outbox._stage_first_haos_account(decision,shared_member=shared_member)
+            outbox._stage_first_haos_account(decision,shared_member=shared_member,congregation_member=congregation_member)
             # Only minimum local references, no name, login key, or profile copy.
             card_store.put("publishers",{"id":decision.local_id,"group":decision.group})
         return "awaiting_account_receipt"

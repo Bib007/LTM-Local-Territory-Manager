@@ -101,8 +101,14 @@ def _write_once(path, payload):
         os.close(parent)
 
 
-def paired_existing_profile(volume, revision):
-    """Reopen only a witnessed fictional copy of the exact prior Beta volume."""
+_NORMAL_PREVIOUS_PROFILE_ADMISSIONS = {
+    # The published Beta 12 preparation used this exact source tree.
+    "2.0.0-beta.13": "8fe2157002799452d608603c3bc0ea5ce72d30cb",
+}
+
+
+def paired_existing_profile(volume, revision, *, normal_version=None):
+    """Reopen a witnessed fictional profile or an explicitly supported previous admission."""
     from secrets import token_hex
 
     if not re.fullmatch(r"[a-f0-9]{40}",revision):
@@ -133,8 +139,10 @@ def paired_existing_profile(volume, revision):
     with sentinel.open("rb") as source:
         marker = source.read(66)
     saved = json.loads(raw)
+    previous = _NORMAL_PREVIOUS_PROFILE_ADMISSIONS.get(normal_version)
+    candidates = (expected,) if previous is None else (expected,dict(expected,candidate=previous))
     if (len(raw)>2048 or type(saved) is not dict or saved.keys()!=expected.keys()|{"profile_identity"}
-            or any(saved[k]!=v for k,v in expected.items())
+            or not any(all(saved[k]==v for k,v in allowed.items()) for allowed in candidates)
             or not re.fullmatch(r"[a-f0-9]{64}\n",marker.decode("ascii"))
             or saved["profile_identity"]!=marker.decode("ascii").strip()):
         raise ValueError("The exact existing fictional Beta admission could not be verified")
@@ -518,8 +526,10 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
                 if held is None:
                     raise ValueError("The same-app upgrade is already running")
                 lifetime.enter_context(closing(held))
-                if operator_root is None and paired_existing_profile(volume,revision) != root:
-                    raise ValueError("Unexpected admitted profile")
+                if operator_root is None:
+                    normal_version = expected_version if normal_private_beta else None
+                    if paired_existing_profile(volume,revision,normal_version=normal_version) != root:
+                        raise ValueError("Unexpected admitted profile")
             lock = acquire_lock(root / "app.lock")
             if lock is None:
                 raise ValueError("Fictional profile already open")
@@ -626,7 +636,8 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
                 bind_owned_card_scope_export(server,deployment_root)
             else:
                 from haos_normal_desktop_issue import bind_fictional_card_issue
-                from portal.haos_offer_publish_config import catalog_followup_requested
+                from portal.haos_offer_publish_config import (catalog_followup_requested,
+                                                             congregation_card_rehearsal_requested)
 
                 followup = catalog_followup_requested(options,paired_fictional=(
                     normal_private_beta and same_profile and getattr(store,"_haos_approved_existing_profile",False) is True))
@@ -635,7 +646,12 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
                     from haos_normal_catalog_issue import DesktopV3ReceiptHandoff
 
                     server.haos_v3_read_handoff = DesktopV3ReceiptHandoff(deployment_root)
-                bind_fictional_card_issue(server,deployment_root,catalog_followup_opt_in=followup)
+                common = congregation_card_rehearsal_requested(
+                    options,paired_fictional=(normal_private_beta and
+                        (store.root == volume/"ltm-2.0-beta-fictional"/"workspace"
+                         or (same_profile and getattr(store,"_haos_approved_existing_profile",False) is True))))
+                bind_fictional_card_issue(server,deployment_root,catalog_followup_opt_in=followup,
+                                          common_rehearsal=common)
                 if followup and callable(getattr(server,"haos_card_offer_issue",None)):
                     from haos_normal_catalog_issue import DesktopReviewedCatalogIssueWorker
 
@@ -704,7 +720,8 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
                     result = supply_pending_card_read(deadline=monotonic()+3)
                     shared = type(result) is tuple and len(result) == 2 and result[0] == "shared_return_ready"
                     catalog = type(result) is tuple and len(result) == 2 and result[0] == "catalog_progress_ready"
-                    if result != "return_ready" and not (shared or catalog):
+                    common = type(result) is tuple and len(result) == 2 and result[0] == "common_claim_ready"
+                    if result != "return_ready" and not (shared or catalog or common):
                         return
                     # Both operations use the same local card port. Continue
                     # in the single-flight card worker; the independent V1
@@ -714,6 +731,10 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
                             from distrikt.app.haos_ack_catalog_reconcile import fetch_ack_catalog_progress
 
                             fetch_ack_catalog_progress(result[1],deadline=monotonic()+7)
+                        elif common:
+                            from distrikt.app.haos_congregation_claim_adoption import fetch_congregation_claim
+
+                            fetch_congregation_claim(result[1],deadline=monotonic()+7)
                         elif shared:
                             fetch_shared_group_return(result[1],deadline=monotonic()+7)
                         else:
