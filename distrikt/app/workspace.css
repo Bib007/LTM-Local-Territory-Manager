@@ -658,3 +658,41 @@ html[data-theme=light] .recap{--recap-in:#216346}
  #headerCongregation{margin-inline-start:4px;padding-inline-start:6px;border-inline-start:0}
  .betaChannel:has(#headerCongregation:not([hidden])) header .brand b{font-size:.75rem}
 }
+
+/* Carry the district-card controls through the map and navigation. */
+#app>.top{min-width:0;gap:12px;flex-wrap:wrap}
+#app>.top h1{line-height:1.2;overflow-wrap:anywhere}
+#sidebar #nav [data-navigation]{min-height:44px;border-radius:6px}
+#sidebar #nav [data-navigation]:focus-visible{outline:2px solid var(--link);outline-offset:-2px}
+#sidebar #nav [aria-current=page]{box-shadow:inset 3px 0 var(--link)}
+.overviewPage .overviewFilters,.overviewPage .overviewAdvanced>.toolbar{
+ min-width:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,11rem),1fr));
+}
+.overviewPage .overviewFilters>label,.overviewPage .overviewAdvanced>.toolbar>label{min-width:0}
+.overviewPage .overviewFilters :is(input,select),.overviewPage .overviewAdvanced>.toolbar :is(input,select){
+ width:100%;min-width:0;max-width:100%;min-height:44px;
+}
+.overviewPage #overviewAdvancedFilters>summary{display:list-item;padding-inline:12px}
+.overviewPage #overviewAdvancedFilters[open]>summary{margin-bottom:12px}
+
+#dialog:has(.historyTrend){width:min(980px,95vw)}
+.historyTrendControls{margin-block:12px;align-items:end;gap:10px;flex-wrap:wrap}
+.historyTrendControls label{margin:0;width:auto}
+.historyTrendControls .actions{gap:6px;margin:0}
+.historyTrendControls button{min-height:44px}
+#historyTrendScroll{max-width:100%;overflow-x:auto;border:1px solid var(--line);border-radius:8px;overscroll-behavior-inline:contain}
+#historyTrendScroll:focus-visible{outline:2px solid var(--link);outline-offset:2px}
+#historyTrendScroll svg{display:block;max-width:none}
+.historyTrendMonth,.historyTrendCount{fill:currentColor;text-anchor:middle;font-size:11px}
+.historyTrendCount{font-weight:600}
+#historyTrendData .tablewrap{max-height:17rem;overflow:auto}
+.monthlyComparison .between>.actions{align-items:center;gap:6px;margin:0}
+
+.splitSteps{display:flex;flex-wrap:wrap;gap:8px 18px;margin:0 0 14px;padding-inline-start:24px;color:var(--muted)}
+.splitSteps [aria-current=step]{color:var(--text);font-weight:700}
+.splitSteps [aria-current=step]::marker{color:var(--link)}
+#partitionAddressReview{margin-block:12px;padding:10px;border:1px solid var(--line);border-radius:8px}
+#partitionAddressReview summary{cursor:pointer;min-height:36px;font-weight:600;line-height:1.35}
+.partitionAddressRows ul{list-style:none;padding:0;max-height:12rem;overflow:auto}
+.partitionAddressRows li{padding:4px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.partitionAddressRows label{margin:0}
