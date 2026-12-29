@@ -1,5 +1,15 @@
 # Ændringslog for LTM 2.0 HAOS Beta / LTM 2.0 HAOS Beta changelog
 
+## 2.0.0-beta.15
+
+### Dansk
+- Godkendte forkyndere kan se fælles kort under **Ledige kort**. Når to prøver at tage samme kort, får kun én det; den andens afvisning blokerer ikke kortlisten.
+- Opdatér både Desktop og Portal til Beta 15. Til betatest med fiktive data.
+
+### English
+- Approved publishers can see shared cards under **Available cards**. If two people try to claim one card, only one gets it; the rejected attempt does not block the card list.
+- Update both Desktop and Portal to Beta 15. For beta testing with fictional data.
+
 ## 2.0.0-beta.14
 
 ### Dansk

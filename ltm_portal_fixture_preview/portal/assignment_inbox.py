@@ -707,6 +707,9 @@ class SyntheticInbox(TargetedInboxMixin):
                 and db.execute("PRAGMA temp_store").fetchone() == (2,)
                 and db.execute("PRAGMA foreign_keys").fetchone() == (1,))
 
+    def _before_guarded_domain_write(self, db, source):
+        """Read-only check under the owned slot lock, before any journal prepare."""
+
     @contextmanager
     def _guarded_transaction(self, *, connection, source, write, owner=None):
         """Private transaction boundary for owned fixture code, never a request adapter.
@@ -745,6 +748,8 @@ class SyntheticInbox(TargetedInboxMixin):
                 self._identity(db,old["state"],domain=True)
                 commit_id = str(uuid4()) if write else None
                 if write:
+                    self._before_guarded_domain_write(db,source)
+                    require(not db.in_transaction and _mark(db)==old)
                     self._independent_fixture_marker("prepare", commit_id, old)
                     _write_guard(self.pending,{"status":"pending","next_commit_id":commit_id})
                     _write_guard(self.guard,{"status":"pending","previous":old,"next_commit_id":commit_id})

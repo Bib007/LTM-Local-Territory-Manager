@@ -180,6 +180,22 @@ def _remember_confirmed_publication(root, card_id, *, group, congregation=False)
                         dict(fence,audience="congregation" if congregation else "group" if group else "personal"))
 
 
+def _common_card_publication(root, card_id, *, record=False):
+    """Display-only acknowledgment keyed to the exact second paper hold."""
+    held = _read_card_sidecar(root/_PAPER_HOLDS_V1,_card_hold_name(card_id),{"card_id","handoff_id"})
+    if held is None or held["card_id"]!=card_id:
+        require(not record)
+        return None
+    name = "common-publication-"+_card_hold_name(card_id)
+    receipt = dict(held,audience="congregation")
+    if record:
+        try:
+            _write_card_sidecar(root,name,receipt)
+        except FileExistsError:
+            require(_read_card_sidecar(root,name,set(receipt))==receipt)
+    return "congregation" if _read_card_sidecar(root,name,set(receipt))==receipt else None
+
+
 def _portal_publication_state(root):
     fence = _read_card_sidecar(root,"paper-handoff.json",{"card_id","handoff_id"})
     if fence is None:
@@ -400,7 +416,8 @@ def _fictional_source(store, deployment):
                 and store.root in (volume/"distrikt-beta", volume/"ltm-operator-beta10"/"workspace")))
 
 def freeze_fictional_desktop_card(card_store, store, accounts, journal, token, *, publisher_id,
-                                  expected, paper_removed, gate, portal_pointer, deadline, shared_group=None, congregation=False, append_legacy=False):
+                                  expected, paper_removed, gate, portal_pointer, deadline, shared_group=None, congregation=False, append_legacy=False,
+                                  direct_common=False):
     """Fence original paper record, then stage the same minimized card.
 
     A cross-store interruption leaves the original unavailable to paper;
@@ -416,7 +433,8 @@ def freeze_fictional_desktop_card(card_store, store, accounts, journal, token, *
             and getattr(card_store,"_haos_card_exchange",None) is not None
             and type(journal) is DesktopPublisherApprovals and journal.root == DESKTOP
             and type(expected) is CardOfferCandidate and paper_removed is True and monotonic() < deadline
-            and type(append_legacy) is type(congregation) is bool and (not append_legacy or congregation)
+            and type(append_legacy) is type(congregation) is type(direct_common) is bool
+            and (not (append_legacy or direct_common) or congregation)
             and (not congregation or shared_group is None
                 and os.environ.get("LTM_CONGREGATION_CARD_REHEARSAL") == "1"))
     authorize = card_store._haos_card_exchange[3]
@@ -428,7 +446,7 @@ def freeze_fictional_desktop_card(card_store, store, accounts, journal, token, *
         if shared_group is not None:
             require(shared_group == access.group_id
                     and expected.card_id in _planned_portal_cards(store.require("settings","config")))
-        if congregation:
+        if congregation and not direct_common:
             require(expected.card_id in _planned_portal_cards(store.require("settings","config")))
         outbox = card_store._desktop_outbox
         if append_legacy:
@@ -577,6 +595,7 @@ def bind_fictional_paper_fence(store, deployment_root):
 
     store._haos_paper_fence = paper_is_held
     store._haos_portal_publication_state = lambda: _portal_publication_state(deployment_root)
+    store._haos_common_card_publication = lambda card_id: _common_card_publication(deployment_root,card_id)
     store._haos_portal_progress_state = lambda card_id: _portal_progress_state(deployment_root,card_id)
     store._haos_portal_report_state = lambda scoped: _portal_report_state(deployment_root,scoped)
     return True
@@ -704,7 +723,12 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
     def available():
         return first_available() or append_predecessor() is not None
 
-    append_mode = object()
+    from dataclasses import dataclass
+
+    @dataclass(frozen=True)
+    class CommonPublication:
+        predecessor: str | None
+        direct: bool
 
     setup_pending = {}
 
@@ -902,6 +926,33 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
                 pending[permit]=(token,request["publisher_id"],reviewed.candidate,None,None,(worker,reviewed),now+30)
             return dict(confirmation=permit,card=str(card["number"]),group=group)
 
+        direct = type(request) is dict and request.keys()=={"card_id","publish_common"}
+        if direct:
+            from functools import partial
+            from distrikt.app.haos_congregation_card_sender import choose_congregation_publication_member
+            from distrikt.app.haos_reviewed_card_sender import _run_pending_exchange
+            from haos_card_offer import _eligible_card
+
+            require(request["publish_common"] is True and common_rehearsal and available())
+            with store.lock:
+                _eligible_card(store,request["card_id"])
+                selected_card = store.require("cards",request["card_id"])
+                _check_first_card_content(store,selected_card)
+                require(not _paper_fence(deployment_root,request["card_id"]))
+            approved = journal.approved_common_card_members(store,accounts,token)
+            if not approved:
+                raise ValueError("Ingen eksisterende Portal-adgang kunne bruges til at gøre kortet ledigt.")
+            require(active.acquire(blocking=False))
+            try:
+                publisher_id = _run_pending_exchange(partial(choose_congregation_publication_member,
+                    approved=approved,appending=append_predecessor() is not None),deadline=monotonic()+7)
+            except (OSError,ValueError,TypeError,RuntimeError) as error:
+                raise ValueError("Portal kunne ikke bekræfte den fælles kortliste. Intet kort er reserveret.") from error
+            finally:
+                active.release()
+            require(publisher_id in approved)
+            request = {"card_id":request["card_id"],"publisher_id":publisher_id}
+
         require(type(request) is dict and request.keys() in (
             {"card_id","publisher_id"},{"card_id","publisher_id","second_publisher_id"},
             {"card_id","publisher_id","catalog_followup"},{"card_id","publisher_id","catalog_expansion"}))
@@ -937,7 +988,7 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
                         target.card_id in _planned_portal_cards(store.require("settings","config"))
                         and not _paper_fence(deployment_root,target.card_id))
             if expand or common:
-                if target.card_id not in _planned_portal_cards(store.require("settings","config")):
+                if not direct and target.card_id not in _planned_portal_cards(store.require("settings","config")):
                     raise ValueError("Klargør det valgte kort til Portal i Distrikter, før det udleveres digitalt.")
                 require(not _paper_fence(deployment_root,target.card_id))
             if shared:
@@ -1000,7 +1051,7 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
                 raise ValueError(unavailable) from error
             finally:
                 active.release()
-        preview = (append_mode,predecessor) if predecessor is not None else None
+        preview = CommonPublication(predecessor,direct) if predecessor is not None or direct else None
         if expand:
             require(active.acquire(blocking=False))
             try:
@@ -1017,7 +1068,8 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
             pending[permit] = (token,request["publisher_id"],target,second,prepared_catalog,preview,time+(30 if expand else 60))
         return {"confirmation":permit,"card":str(card["number"]),
                 **({"audience":"congregation"} if common else {}),
-                **({"group":recipient["group"]} if shared or catalog or expand else {"publisher":recipient["name"]})}
+                **({} if direct else
+                   {"group":recipient["group"]} if shared or catalog or expand else {"publisher":recipient["name"]})}
 
     def send(token, request):
         require(type(request) is dict and request.keys() == {"confirmation","paper_removed"}
@@ -1041,7 +1093,7 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
                 require(delivered=={"status":"desktop-adopted","acknowledged":11})
                 record_catalog_publication(deployment_root,target.card_id)
                 return {"status":"received"}
-            if type(preview) is tuple and preview[0] is not append_mode:
+            if type(preview) is tuple:
                 worker,reviewed = preview
                 phase = "owned-reviewed-issue"
                 require(type(worker) is DesktopReviewedCatalogIssueWorker
@@ -1052,8 +1104,9 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
                 require(delivered=={"status":"desktop-adopted","acknowledged":11})
                 record_catalog_publication(deployment_root,target.card_id)
                 return {"status":"received"}
-            appending = type(preview) is tuple and preview[0] is append_mode
-            if preview is not None and not appending:
+            common_preview = type(preview) is CommonPublication
+            appending = common_preview and preview.predecessor is not None
+            if preview is not None and not common_preview:
                 from haos_normal_catalog_issue import issue_provisioned_v3_catalog
 
                 phase = "catalog-expansion"
@@ -1069,7 +1122,7 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
                 arm.issue(ready,token=token,publisher_id=publisher_id,expected=target)
                 record_catalog_publication(deployment_root,target.card_id)
                 return {"status":"received"}
-            require((appending and append_predecessor()==preview[1]) or (not appending and first_available()))
+            require((appending and append_predecessor()==preview.predecessor) or (not appending and first_available()))
             phase = "version-settings"
             gate = HAOSVersionGate.load(deployment_root,role="desktop")
             phase = "account-pointer"
@@ -1087,16 +1140,18 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
 
                 require(common and second is None)
                 result = rehearse_append_congregation_offer(store,accounts,journal,token,
-                    deadline=monotonic()+29,predecessor=preview[1],**args)
+                    deadline=monotonic()+29,predecessor=preview.predecessor,direct_common=preview.direct,**args)
                 require(result["contiguous_sequence"]==7)
-                # The original publication sidecar remains the original personal card.
+                # Never replace the earlier personal card's display receipt.
                 require(_paper_fence(deployment_root,target.card_id))
+                if preview.direct:
+                    _common_card_publication(deployment_root,target.card_id,record=True)
                 return {"status":"received","members_pending":True}
             if common:
                 from distrikt.app.haos_congregation_card_sender import rehearse_first_congregation_offer
 
                 result = rehearse_first_congregation_offer(store,accounts,journal,token,
-                                                           deadline=monotonic()+14,**args)
+                                                           deadline=monotonic()+14,direct_common=common_preview and preview.direct,**args)
                 require(result["contiguous_sequence"] == 4)
             elif second is None:
                 result = issue_one_fictional_card(store,accounts,journal,token,deadline=monotonic()+14,**args)
@@ -1152,6 +1207,7 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
     server.haos_card_plan_ids = lambda: _planned_portal_cards(store.require("settings","config"))
     server.haos_card_offer_preview,server.haos_card_offer_issue = prepare,send
     server.haos_card_offer_available = available
+    server.haos_common_publication_available = lambda: common_rehearsal and available()
     server.haos_catalog_issue_available = lambda:catalog_ready() is not None
     if catalog_followup_opt_in:
         server.haos_catalog_owner_paired_admin = True
