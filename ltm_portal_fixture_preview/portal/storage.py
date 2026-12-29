@@ -119,6 +119,22 @@ def d21_transfer_admission_table(db):
     return row is not None
 
 
+_D21_CONGREGATION_OFFERS = """CREATE TABLE d21_congregation_offers (
+    card_id TEXT NOT NULL, generation INTEGER NOT NULL CHECK(generation>0),
+    offer_sha256 TEXT NOT NULL CHECK(length(offer_sha256)=64),
+    PRIMARY KEY(card_id,generation),
+    FOREIGN KEY(card_id,generation) REFERENCES c64_reservations(card_id,generation)
+) STRICT"""
+
+
+def congregation_offer_table(db):
+    from .access_policy import require
+
+    row = db.execute("SELECT sql FROM sqlite_schema WHERE name='d21_congregation_offers'").fetchone()
+    require(row is None or row == (_D21_CONGREGATION_OFFERS,))
+    return row is not None
+
+
 def require_open_d21_admission(db, session):
     """After exact retry, before creating new work. Never restrict returns."""
     from .access_policy import require
@@ -151,6 +167,11 @@ def _validate(connection, scripts, version, *, full=False):
             if version != SCHEMA_VERSION or fixture_contract(connection)!=V2 or not d21_transfer_admission_table(connection):
                 raise ValueError("Unexpected side-journal transfer stage")
             expected.execute(_SIDE_GROUP_REMAP)
+        if congregation_offer_table(connection):
+            if (version < 27 or fixture_contract(connection) != V2
+                    or connection.execute("SELECT count(*) FROM d21_state").fetchone() != (1,)):
+                raise ValueError("Unexpected D21 congregation offer journal")
+            expected.execute(_D21_CONGREGATION_OFFERS)
         if _schema(connection) != _schema(expected):
             raise ValueError("Unknown portal schema")
     if connection.execute("SELECT version,checksum FROM schema_migrations ORDER BY version").fetchall() != _journal(scripts, version):

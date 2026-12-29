@@ -51,8 +51,12 @@ _REVIEWED_CARD = b"LTM-CARD-REVIEWED-1"
 _REVIEWED_GROUP = b"LTM-CARD-GROUP----1"
 _GROUP_CAPABILITY = b"LTM-CARD-GCHECK---1"
 _SHARED_MEMBER = b"LTM-CARD-MEMBER---1"
+_COMMON_MEMBER = b"LTM-CARD-CMEMBER--1"
+_COMMON_CLAIM = b"LTM-CARD-CCLAIM---1"
 _SHARED_RETURN = b"LTM-CARD-GRETURN--1"
 _REVIEWED_RETURN = b"LTM-CARD-RETURN---1"
+_REVIEWED_ACTIVE_CLAIM = b"LTM-CARD-OLDCLAIM-1"
+_REVIEWED_CLAIM_ACK = b"LTM-CARD-CLAIMACK-1"
 _REVIEWED_CLOSING_ACK = b"LTM-CARD-CLOSEACK-1"
 _REVIEWED_SURRENDER = b"LTM-CARD-SURREND--1"
 _REVIEWED_RELEASE = b"LTM-CARD-RELSE----1"
@@ -608,6 +612,22 @@ class _CardCheck(socketserver.BaseRequestHandler):
 
                 with _browser_card_checkpoint("reader-validation"):
                     kind = json.loads(offer).get("kind")
+                    if kind == "haos-beta-congregation-offer-1":
+                        from .haos_congregation_browser_read import open_congregation_browser_read
+
+                        require(getattr(server,"_fictional_congregation_card_rehearsal",False) is True)
+                        with open_congregation_browser_read(snapshot,offer,connection=link,witness_key=key,
+                                read_live_scope=scope,deadline=deadline,**inputs) as reader:
+                            serve(reader)
+                        authorize()
+                        if reader._claim_ready:
+                            from .access_policy import uuid
+
+                            link.sendall(b"7")
+                            _frame(link,b"U",36,deadline,uuid(reader._scope.account_id).encode("ascii"))
+                        else:
+                            link.sendall(b"1")
+                        return
                     shared = kind == "haos-beta-shared-group-offer-1"
                     opener = open_shared_browser_read if shared else open_reviewed_browser_read
                     extras = {"allow_return":True} if shared else {}
@@ -668,10 +688,74 @@ class _CardCheck(socketserver.BaseRequestHandler):
                 _report_reviewed_card_failure(error)
                 raise
             return
-        if request in (_ACCOUNT,_REVIEWED_CARD,_REVIEWED_RETURN,_REVIEWED_CLOSING_ACK,_REVIEWED_SURRENDER,_REVIEWED_RELEASE,_REVIEWED_GROUP,_SHARED_MEMBER,_SHARED_RETURN,_GROUP_CAPABILITY):
+        from .haos_congregation_card_transport import (CONGREGATION_CAPABILITY, CONGREGATION_APPEND_CAPABILITY,
+                                                       CONGREGATION_CARD,
+                                                       receive_congregation_frames)
+
+        if request in (CONGREGATION_CAPABILITY,CONGREGATION_APPEND_CAPABILITY,CONGREGATION_CARD,_COMMON_MEMBER,_COMMON_CLAIM):
+            # Unavailable to ordinary installations until both member reads
+            # and the full card lifecycle are wired and exercised.
+            require(getattr(server,"_fictional_congregation_card_rehearsal",False) is True
+                    and server.runtime is not None)
+            from .haos_card_activation import _authorize_portal
+            from .haos_card_journal import _negotiate_portal_card_journal, _open_portal_card_snapshot
+
+            authorize()
+            secret = server.registry.path.parent.parent / "card-startup-receipt.key"
+            with open(private_key_path(secret),"rb") as file:
+                key = file.read(33)
+            require(len(key) == 32)
+            readiness,_ = _negotiate_portal_card_journal(link,deadline=deadline,**inputs)
+            with _open_portal_card_snapshot(server.registry,binding) as (db,current):
+                observed = current()
+                from .haos_congregation_member import MAX_COMMON_SEQUENCE
+
+                allowed = ((0,1) if request == CONGREGATION_CAPABILITY else
+                           (4,) if request == CONGREGATION_APPEND_CAPABILITY else
+                           range(4,MAX_COMMON_SEQUENCE+1) if request in (_COMMON_MEMBER,_COMMON_CLAIM) else (1,4,7))
+                require(db.execute("PRAGMA user_version").fetchone()[0] >= 27
+                        and observed["state"]["watermark"] in allowed)
+                if request == CONGREGATION_APPEND_CAPABILITY:
+                    from .assignment_inbox import portal_outbox_high
+
+                    slot = observed["state"]
+                    require(portal_outbox_high(db,binding,slot["portal_stream"])==1)
+                    require(db.execute("""SELECT count(*) FROM c64_loans l JOIN c64_reservation_recipients r
+                         USING(card_id,generation) WHERE l.active=1 AND l.account_id=r.account_id
+                           AND l.publisher_id=r.publisher_id""").fetchone() == (1,))
+                _authorize_portal(db,link,**inputs)
+                require(readiness.participant("portal")("verify",None,observed) is True)
+                _authorize_portal(db,link,**inputs)
+            if request == CONGREGATION_CAPABILITY:
+                link.sendall(b"1" if observed["state"]["watermark"] == 0 else b"2")
+                return
+            link.sendall(b"1")
+            if request == CONGREGATION_APPEND_CAPABILITY:
+                return
+            if request == _COMMON_CLAIM:
+                from .haos_congregation_claim_progress import receive_congregation_claim_poll
+
+                receive_congregation_claim_poll(link,runtime=server.runtime,witness_key=key,
+                                               deadline=deadline,**inputs)
+            elif request == _COMMON_MEMBER:
+                from .haos_card_delivery_transport import receive_congregation_member_frames
+
+                ready = _read(link,1,deadline)
+                require(ready in (b"0",b"1"))
+                if ready == b"0":
+                    return
+                receive_congregation_member_frames(link,runtime=server.runtime,witness_key=key,
+                                                   deadline=deadline,**inputs)
+            else:
+                receive_congregation_frames(link,runtime=server.runtime,witness_key=key,
+                                            deadline=deadline,**inputs)
+            authorize()
+            return
+        if request in (_ACCOUNT,_REVIEWED_CARD,_REVIEWED_RETURN,_REVIEWED_ACTIVE_CLAIM,_REVIEWED_CLAIM_ACK,_REVIEWED_CLOSING_ACK,_REVIEWED_SURRENDER,_REVIEWED_RELEASE,_REVIEWED_GROUP,_SHARED_MEMBER,_SHARED_RETURN,_GROUP_CAPABILITY):
             from .haos_card_delivery_transport import (receive_first_account_frames, receive_reviewed_card_frames,
                                                         receive_reviewed_return_frames, receive_reviewed_closing_ack_frames,
                                                         receive_reviewed_surrender_frames,receive_reviewed_release_frames,
+                                                        receive_reviewed_active_claim_frames,
                                                         receive_shared_group_reservation_frames,
                                                         receive_shared_member_frames,
                                                         receive_shared_group_return_frames)
@@ -680,6 +764,8 @@ class _CardCheck(socketserver.BaseRequestHandler):
             phase = "version-marker"
             try:
                 require(server.runtime is not None)
+                if request in (_REVIEWED_ACTIVE_CLAIM,_REVIEWED_CLAIM_ACK):
+                    require(os.environ.get("LTM_CONGREGATION_CARD_REHEARSAL")=="1")
                 authorize()
                 secret = server.registry.path.parent.parent / "card-startup-receipt.key"
                 with open(private_key_path(secret),"rb") as file:
@@ -705,6 +791,9 @@ class _CardCheck(socketserver.BaseRequestHandler):
                         return
                 receive = {_ACCOUNT:receive_first_account_frames,_REVIEWED_CARD:receive_reviewed_card_frames,
                            _REVIEWED_RETURN:receive_reviewed_return_frames,
+                           _REVIEWED_ACTIVE_CLAIM:receive_reviewed_active_claim_frames,
+                           _REVIEWED_CLAIM_ACK:lambda link,**kwargs:receive_reviewed_closing_ack_frames(
+                               link,active_claim=True,**kwargs),
                            _REVIEWED_CLOSING_ACK:receive_reviewed_closing_ack_frames,
                            _REVIEWED_SURRENDER:receive_reviewed_surrender_frames,
                            _REVIEWED_RELEASE:receive_reviewed_release_frames,
@@ -774,7 +863,8 @@ def _arm_disposable_v3_browser(server):
 
 
 @contextmanager
-def serve_portal_card_startup(*, runtime=None, catalog_followup_opt_in=False, catalog_v3_rehearsal=False):
+def serve_portal_card_startup(*, runtime=None, catalog_followup_opt_in=False, catalog_v3_rehearsal=False,
+                              congregation_card_rehearsal=False):
     """Expose baseline checks and the bounded private first-account exchange."""
     from .haos_pair_setup import PORTAL
     from .haos_peer_registry import HAOSPortalPeerRegistry
@@ -798,6 +888,9 @@ def serve_portal_card_startup(*, runtime=None, catalog_followup_opt_in=False, ca
     with _CardServer((portal,_CARD_PORT),_CardCheck) as server:
         server.desktop_ip, server.registry, server.pair = desktop, registry, pair
         server.runtime = runtime
+        require(type(congregation_card_rehearsal) is bool
+                and (not congregation_card_rehearsal or os.environ.get("LTM_CONGREGATION_CARD_REHEARSAL") == "1"))
+        server._fictional_congregation_card_rehearsal = congregation_card_rehearsal
         server.tls = BoundPortalTLS(**_paths(PORTAL/"portal-peer"))
         require(type(catalog_followup_opt_in) is bool)
         if catalog_followup_opt_in:

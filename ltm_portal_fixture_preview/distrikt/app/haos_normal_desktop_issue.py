@@ -1,6 +1,6 @@
 """One fictional Desktop card, moved out of paper before using Portal."""
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 from time import monotonic
 from uuid import uuid4
@@ -136,16 +136,48 @@ def _mirror_legacy_paper_fence(root, *, opt_in):
     return legacy["card_id"]
 
 
-def _remember_confirmed_publication(root, card_id, *, group):
+
+def _hold_common_append_paper(store,root,card_id,*,predecessor,handoff_id,expires):
+    """Add a second paper fence without migrating or replacing the first."""
+    import os
+    from portal.storage import _private, _safe_ancestors
+
+    keys = {"card_id","handoff_id"}
+    first = _read_card_sidecar(root,"paper-handoff.json",keys)
+    require(first is not None and first["card_id"] == predecessor and card_id != predecessor
+            and first["handoff_id"] != handoff_id and not _paper_fence(root,card_id))
+    folder = root/_PAPER_HOLDS_V1
+    try:
+        folder.mkdir(mode=0o700)
+    except FileExistsError:
+        pass
+    _safe_ancestors(folder)
+    _private(folder,directory=True)
+    require(all(p.name == _card_hold_name(predecessor) for p in folder.iterdir()))
+    with store.transaction():
+        original,reviewed = _snapshot(store,card_id)
+        require(datetime.now(timezone.utc) < expires)
+        store.put("cards",dict(original,haos_portal_hold=handoff_id))
+        _write_card_sidecar(folder,_card_hold_name(card_id),dict(card_id=card_id,handoff_id=handoff_id))
+        fd = os.open(root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        require(_read_card_sidecar(root,"paper-handoff.json",keys) == first)
+    return reviewed
+
+def _remember_confirmed_publication(root, card_id, *, group, congregation=False):
     """Record the UI receipt after the transport has durably checked its ack.
 
     This sidecar is display evidence only. Its absence, corruption or loss
     never affects (or releases) the independently committed paper fence.
     """
     fence = _read_card_sidecar(root,"paper-handoff.json",{"card_id","handoff_id"})
-    require(fence is not None and fence["card_id"] == card_id and type(group) is bool)
+    require(fence is not None and fence["card_id"] == card_id and type(group) is type(congregation) is bool
+            and not (group and congregation))
     _write_card_sidecar(root,"portal-card-publication.json",
-                        dict(fence,audience="group" if group else "personal"))
+                        dict(fence,audience="congregation" if congregation else "group" if group else "personal"))
 
 
 def _portal_publication_state(root):
@@ -158,14 +190,18 @@ def _portal_publication_state(root):
         receipt = None
     audience = (receipt and receipt["card_id"] == fence["card_id"]
                 and receipt["handoff_id"] == fence["handoff_id"] and receipt.get("audience"))
-    return fence["card_id"], audience if audience in ("group","personal") else "unconfirmed"
+    return fence["card_id"], audience if audience in ("group","personal","congregation") else "unconfirmed"
 
 
-def _record_adopted_card_progress(store, root):
+def _record_adopted_card_progress(store, root, *, common_claim=False, common_card=None):
     """Project a verified receipt to the normal Desktop card view, never paper ownership."""
     from portal.card_delivery import NORMAL_CARD_HISTORY_LIMIT
 
-    fence = _read_card_sidecar(root,"paper-handoff.json",{"card_id","handoff_id"})
+    require(common_card is None or common_claim is True)
+    fence = (_read_card_sidecar(root,"paper-handoff.json",{"card_id","handoff_id"})
+             if common_card is None else _read_card_sidecar(root/_PAPER_HOLDS_V1,_card_hold_name(common_card),
+                                                            {"card_id","handoff_id"}))
+    require(common_card is None or (fence is not None and fence["card_id"] == common_card))
     if fence is None:
         return
     outbox = store._desktop_outbox
@@ -174,28 +210,33 @@ def _record_adopted_card_progress(store, root):
         rows = outbox.db.execute("""SELECT i.sequence,i.envelope,i.local_loan_id
             FROM main.d23_inbox i JOIN main.d20_cards c
               ON c.card_id=json_extract(i.envelope,'$.payload.card_id')
-            WHERE c.local_id=? AND json_extract(i.envelope,'$.event_type') IN ('digital.retain','digital.return')
-            ORDER BY i.sequence DESC LIMIT 1""",(fence["card_id"],)).fetchall()
+            WHERE c.local_id=? AND (json_extract(i.envelope,'$.event_type') IN ('digital.retain','digital.return')
+                OR (?=1 AND json_extract(i.envelope,'$.event_type')='digital.claim'))
+            ORDER BY i.sequence DESC LIMIT 1""",(fence["card_id"],int(common_claim))).fetchall()
         if not rows:
             return
         sequence,raw,loan_id = rows[0]
-        require(2 <= sequence <= NORMAL_CARD_HISTORY_LIMIT)
         event = json.loads(raw)
+        claimed = event["event_type"] == "digital.claim"
+        require(1 <= sequence <= NORMAL_CARD_HISTORY_LIMIT and claimed == (sequence == (1 if common_card is None else 2))
+                and (not claimed or common_claim is True))
         retained = event["event_type"] == "digital.retain"
         loan = store.require("loans",loan_id)
-        require(loan["card_id"] == fence["card_id"] and bool(loan["returned"]) != retained
+        require(loan["card_id"] == fence["card_id"] and bool(loan["returned"]) != (retained or claimed)
                 and outbox.verify() == current)
         previous_completed = store.require("cards",fence["card_id"]).get("last_completed")
-        date = loan["cycle_start"] if retained else loan["returned"]
+        date = loan["cycle_start"] if retained or claimed else loan["returned"]
         from datetime import date as calendar_day
         require(calendar_day.fromisoformat(date).isoformat() == date)
         require(not previous_completed or calendar_day.fromisoformat(previous_completed).isoformat()==previous_completed)
-        status = dict(fence,sequence=sequence,state="retained" if retained else "returned",
+        status = dict(fence,sequence=sequence,state="claimed" if claimed else "retained" if retained else "returned",
                       date=date,completed=previous_completed or None)
+        progress_file = (f"portal-card-progress-{sequence}.json" if common_card is None
+                         else "common-progress-"+_card_hold_name(common_card))
         try:
-            _write_card_sidecar(root,f"portal-card-progress-{sequence}.json",status)
+            _write_card_sidecar(root,progress_file,status)
         except FileExistsError:
-            require(_read_card_sidecar(root,f"portal-card-progress-{sequence}.json",set(status))==status)
+            require(_read_card_sidecar(root,progress_file,set(status))==status)
         # Report data is another minimized read model, not an ordinary loan
         # in the paper workspace. Include only completions from exact adopted receipts.
         completions = outbox.db.execute("""SELECT c.local_id FROM main.d23_inbox i
@@ -211,7 +252,8 @@ def _record_adopted_card_progress(store, root):
                                    for (ident,) in completions
                                    for entry in [store.require("completions",ident)]])
         require(outbox.verify() == current)
-        file = f"portal-card-report-{sequence}.json"
+        file = (f"portal-card-report-{sequence}.json" if common_card is None
+                else "common-report-"+_card_hold_name(common_card))
         try:
             _write_card_sidecar(root,file,report)
         except FileExistsError:
@@ -224,16 +266,27 @@ def _portal_progress_state(root, card_id):
 
     fence = _read_card_sidecar(root,"paper-handoff.json",{"card_id","handoff_id"})
     if fence is None or fence["card_id"] != card_id:
-        return None
+        held = _read_card_sidecar(root/_PAPER_HOLDS_V1,_card_hold_name(card_id),{"card_id","handoff_id"})
+        progress = _read_card_sidecar(root,"common-progress-"+_card_hold_name(card_id),
+                                      {"card_id","handoff_id","sequence","state","date","completed"})
+        if progress is None:
+            return None
+        require(held is not None and (progress["card_id"],progress["handoff_id"]) ==
+                (card_id,held["handoff_id"]) and held["card_id"] == card_id
+                and progress["sequence"] == 2 and progress["state"] == "claimed"
+                and date.fromisoformat(progress["date"]).isoformat() == progress["date"]
+                and (progress["completed"] is None or
+                     date.fromisoformat(progress["completed"]).isoformat() == progress["completed"]))
+        return {key:progress[key] for key in ("state","date","completed")}
     keys = {"card_id","handoff_id","sequence","state","date","completed"}
-    for sequence in range(NORMAL_CARD_HISTORY_LIMIT,1,-1):
+    for sequence in range(NORMAL_CARD_HISTORY_LIMIT,0,-1):
         progress = _read_card_sidecar(root,f"portal-card-progress-{sequence}.json",keys)
         if progress is None:
             continue
         required_date = progress["date"]
         completed = progress["completed"]
         require(progress["card_id"] == card_id and progress["handoff_id"] == fence["handoff_id"]
-                and progress["sequence"] == sequence and progress["state"] in ("retained","returned")
+                and progress["sequence"] == sequence and (progress["state"] == "claimed" if sequence == 1 else progress["state"] in ("retained","returned"))
                 and date.fromisoformat(required_date).isoformat() == required_date
                 and (completed is None or date.fromisoformat(completed).isoformat() == completed))
         return {key:progress[key] for key in ("state","date","completed")}
@@ -253,7 +306,7 @@ def _portal_report_state(root, state):
     def valid_day(value):
         return type(value) is str and date.fromisoformat(value).isoformat() == value
 
-    for sequence in range(NORMAL_CARD_HISTORY_LIMIT, 1, -1):
+    for sequence in range(NORMAL_CARD_HISTORY_LIMIT, 0, -1):
         report = _read_card_sidecar(root,f"portal-card-report-{sequence}.json",
             {"card_id","handoff_id","sequence","loan","completions"},limit=32768)
         if report is None:
@@ -292,18 +345,33 @@ def portal_report_rows(store, state):
     return {"loans":[],"completions":[]}
 
 
+def _portal_card_outline(card, *, planning=False):
+    """Use the same boundary validation before confirmation and before fencing."""
+    polygon = card.get("geo_polygon")
+    if not polygon:
+        raise ValueError(
+            "Tegn og gem kortets distriktsgrænse, før det lægges klar til Portal." if planning else
+            "Tegn og gem kortets distriktsgrænse, før det udleveres digitalt.")
+    if type(polygon) is list and polygon[0] == polygon[-1]:
+        polygon = polygon[:-1]
+    return valid_polygon(polygon,limit=5000)
+
+
+def _check_first_card_content(store, card):
+    # The first-card transfer cannot carry existing DNC entries. Check this
+    # before creating the short-lived account journal event, not after.
+    if store.db.execute("""SELECT 1 FROM ib.records WHERE deleted_at IS NULL
+        AND json_extract(payload,'$.card_id')=? LIMIT 1""",(card["id"],)).fetchone() is not None:
+        raise ValueError("Kortet har IB-oplysninger, som denne beta ikke kan overføre ved digital udlevering. Behold papirkortet i omløb.")
+    return _portal_card_outline(card)
+
+
 def _snapshot(store, card_id):
     require(store.db.in_transaction and store._desktop_outbox is None)
     card = store.require("cards",card_id)
     _eligible_card(store,card_id)
     require(card.get("haos_portal_hold") is None)
-    require(store.db.execute("""SELECT 1 FROM ib.records WHERE deleted_at IS NULL
-        AND json_extract(payload,'$.card_id')=? LIMIT 1""",(card_id,)).fetchone() is None)
-    polygon = card.get("geo_polygon")
-    require(type(polygon) is list)
-    if polygon and polygon[0] == polygon[-1]:
-        polygon = polygon[:-1]
-    outline = valid_polygon(polygon,limit=5000)
+    outline = _check_first_card_content(store,card)
     return card, {"id":card_id,"name":card.get("name") or "","number":card["number"],
                   "geo_polygon":outline,"last_completed":card.get("last_completed") or None,
                   "in_folder":False,"archived":False,"planned":False}
@@ -332,12 +400,13 @@ def _fictional_source(store, deployment):
                 and store.root in (volume/"distrikt-beta", volume/"ltm-operator-beta10"/"workspace")))
 
 def freeze_fictional_desktop_card(card_store, store, accounts, journal, token, *, publisher_id,
-                                  expected, paper_removed, gate, portal_pointer, deadline, shared_group=None):
+                                  expected, paper_removed, gate, portal_pointer, deadline, shared_group=None, congregation=False, append_legacy=False):
     """Fence original paper record, then stage the same minimized card.
 
     A cross-store interruption leaves the original unavailable to paper;
     never automatically unlock when the outcome is uncertain.
     """
+    import os
     from desktop_directory import read_delivered_account_scope
     from haos_publisher_approvals import DesktopPublisherApprovals
     from portal.haos_pair_setup import DESKTOP
@@ -346,7 +415,10 @@ def freeze_fictional_desktop_card(card_store, store, accounts, journal, token, *
             and store._desktop_outbox is None and card_store.root == DESKTOP/"card-journal"/"workspace"
             and getattr(card_store,"_haos_card_exchange",None) is not None
             and type(journal) is DesktopPublisherApprovals and journal.root == DESKTOP
-            and type(expected) is CardOfferCandidate and paper_removed is True and monotonic() < deadline)
+            and type(expected) is CardOfferCandidate and paper_removed is True and monotonic() < deadline
+            and type(append_legacy) is type(congregation) is bool and (not append_legacy or congregation)
+            and (not congregation or shared_group is None
+                and os.environ.get("LTM_CONGREGATION_CARD_REHEARSAL") == "1"))
     authorize = card_store._haos_card_exchange[3]
     require(authorize().desktop_id == journal.settings.installation)
     with journal.checked_live_card_target(store,accounts,token,publisher_id=publisher_id,
@@ -356,15 +428,38 @@ def freeze_fictional_desktop_card(card_store, store, accounts, journal, token, *
         if shared_group is not None:
             require(shared_group == access.group_id
                     and expected.card_id in _planned_portal_cards(store.require("settings","config")))
-        evidence = read_delivered_account_scope(card_store,account_id=access.account_id,
-            publisher_id=access.publisher_id,group_id=access.group_id,role="publisher",_normal_haos=True)
-        grant = json.loads(evidence.event)["payload"]
-        expires = datetime.fromisoformat(grant["expires_at"].replace("Z","+00:00"))
+        if congregation:
+            require(expected.card_id in _planned_portal_cards(store.require("settings","config")))
+        outbox = card_store._desktop_outbox
+        if append_legacy:
+            from desktop_outbox import _common_append_predecessor, delivery_high
+
+            with outbox.lock:
+                state = outbox.verify()
+                require(state["stream_sequence"] == delivery_high(outbox.db) == 4)
+                target,old,_ = _common_append_predecessor(outbox.db,state)
+                require((target.account_id,target.publisher_id,target.group_id) ==
+                        (access.account_id,access.publisher_id,access.group_id)
+                        and state == outbox.verify() and old != expected.card_id)
+                grant = {"auth_revision":target.authorization_revision}
+        else:
+            evidence = read_delivered_account_scope(card_store,account_id=access.account_id,
+                publisher_id=access.publisher_id,group_id=access.group_id,role="publisher",_normal_haos=True,
+                _current_review=verify if congregation else None)
+            grant = json.loads(evidence.event)["payload"]
+        expires = (datetime.now(timezone.utc)+timedelta(seconds=max(0,min(5,deadline-monotonic())))
+                   if congregation else datetime.fromisoformat(grant["expires_at"].replace("Z","+00:00")))
         verify()
         handoff_id = str(uuid4())
-        reviewed = _hold_paper_source(store,DESKTOP,expected.card_id,handoff_id=handoff_id,expires=expires)
+        if append_legacy:
+            reviewed = _hold_common_append_paper(store,DESKTOP,expected.card_id,predecessor=old,
+                                                handoff_id=handoff_id,expires=expires)
+        else:
+            reviewed = _hold_paper_source(store,DESKTOP,expected.card_id,handoff_id=handoff_id,expires=expires)
 
         def recheck():
+            if congregation:
+                verify()
             require(monotonic() < deadline and datetime.now(timezone.utc) < expires
                     and store.require("cards",expected.card_id).get("haos_portal_hold") == handoff_id
                     and store.active_loan(expected.card_id) is None and _paper_fence(DESKTOP,expected.card_id))
@@ -372,7 +467,7 @@ def freeze_fictional_desktop_card(card_store, store, accounts, journal, token, *
         proof = _HeldFictionalCard(reviewed,handoff_id,recheck)
         outbox = card_store._desktop_outbox
         with card_store.transaction():
-            outbox._stage_held_haos_card(expected.card_id,handoff_id,proof)
+            outbox._stage_held_haos_card(expected.card_id,handoff_id,proof,common_append=append_legacy)
             card_store.put("cards",reviewed)
         card_revision = _eligible_card(card_store,expected.card_id)
         require(type(card_revision) is int)
@@ -380,18 +475,23 @@ def freeze_fictional_desktop_card(card_store, store, accounts, journal, token, *
             recheck()
             reviewed_candidate = replace(expected,workspace_revision=card_store.revision)
             outbox.stage_reviewed_haos_assignment(card_store,reviewed_candidate,expected_revision=card_revision,
-                paper_removed=True,authorization_revision=grant["auth_revision"],shared_group=shared_group)
+                paper_removed=True,authorization_revision=grant["auth_revision"],shared_group=shared_group,
+                congregation=congregation)
         return "awaiting_card_receipt"
 
 
 def issue_one_fictional_card(store, accounts, journal, token, *, publisher_id, expected, paper_removed,
                              gate, portal_pointer, deadline):
     """Stage approval, receive its receipt, then fence and send one selected card."""
+    require(type(expected) is CardOfferCandidate and paper_removed is True and monotonic() < deadline)
+    with store.lock:
+        require(expected.workspace_revision == store.revision)
+        _check_first_card_content(store,store.require("cards",expected.card_id))
+
     from distrikt.app.haos_card_account_sender import send_committed_first_card_account
     from distrikt.app.haos_reviewed_card_sender import _run_pending_exchange, send_committed_reviewed_card
     from haos_card_authorization import stage_normal_first_card_account
 
-    require(type(expected) is CardOfferCandidate and paper_removed is True and monotonic() < deadline)
     args = dict(publisher_id=publisher_id,gate=gate,portal_pointer=portal_pointer)
 
     def verify_account(link, **wire):
@@ -402,8 +502,12 @@ def issue_one_fictional_card(store, accounts, journal, token, *, publisher_id, e
         return send_committed_reviewed_card(link,**wire,_prepare=lambda checked:freeze_fictional_desktop_card(
             checked,store,accounts,journal,token,expected=expected,paper_removed=True,deadline=wire["deadline"],**args))
 
-    _run_pending_exchange(verify_account,deadline=deadline)
-    return _run_pending_exchange(issue,deadline=deadline)
+    from portal.card_diagnostics import observe_desktop_card_failure
+
+    with observe_desktop_card_failure("LTM-CARD-311"):
+        _run_pending_exchange(verify_account,deadline=deadline)
+    with observe_desktop_card_failure("LTM-CARD-312"):
+        return _run_pending_exchange(issue,deadline=deadline)
 
 
 def issue_one_fictional_group_card(store, accounts, journal, token, *, publisher_id, second_id, expected,
@@ -442,8 +546,12 @@ def issue_one_fictional_group_card(store, accounts, journal, token, *, publisher
             checked,store,accounts,journal,token,publisher_id=second_id,shared_member=True,deadline=wire["deadline"],**args))
 
     require(_run_pending_exchange(check_empty_shared_group_pair,deadline=deadline) is True)
-    require(_run_pending_exchange(first,deadline=deadline)["contiguous_sequence"] == 1)
-    require(_run_pending_exchange(issue,deadline=deadline)["contiguous_sequence"] == 4)
+    from portal.card_diagnostics import observe_desktop_card_failure
+
+    with observe_desktop_card_failure("LTM-CARD-311"):
+        require(_run_pending_exchange(first,deadline=deadline)["contiguous_sequence"] == 1)
+    with observe_desktop_card_failure("LTM-CARD-312"):
+        require(_run_pending_exchange(issue,deadline=deadline)["contiguous_sequence"] == 4)
     return _run_pending_exchange(second,deadline=deadline)
 
 
@@ -490,39 +598,49 @@ def _planned_portal_cards(config):
 
 def _save_portal_card_plan(store, accounts, root, token, request):
     """Only save Desktop preselection; never reserve, publish or transfer a card."""
-    from portal.access_policy import require
+    from portal.access_policy import AccessDenied, require
     from portal.haos_deployment import BETA_ORIGIN
 
-    require(type(request) is dict and _fictional_source(store,root)
-            and store._desktop_outbox is None)
+    require(_fictional_source(store,root) and store._desktop_outbox is None)
+    if type(request) is not dict:
+        raise ValueError("Vælg et distriktskort til klargøring.")
     if request.keys() == {"card_id","planned"}:
         ids = [request["card_id"]]
-    else:
-        require(request.keys() == {"card_ids","planned"} and request["planned"] is True)
+    elif request.keys() == {"card_ids","planned"} and request["planned"] is True:
         ids = request["card_ids"]
+    else:
+        raise ValueError("Vælg et distriktskort til klargøring.")
     planned = request["planned"]
-    require(type(planned) is bool and type(ids) is list and 1 <= len(ids) <= _CARD_PLAN_LIMIT
-            and all(type(card_id) is str and len(card_id) in (32,36) for card_id in ids)
-            and len(set(ids)) == len(ids))
+    if (type(planned) is not bool or type(ids) is not list or not 1 <= len(ids) <= _CARD_PLAN_LIMIT
+            or any(type(card_id) is not str or len(card_id) not in (32,36) for card_id in ids)
+            or len(set(ids)) != len(ids)):
+        raise ValueError("Vælg et distriktskort til klargøring.")
     with accounts.authorized_session(token) as operator, store.transaction():
         require(not operator["desk_only"] and set(_CARD_PLAN_RIGHTS) <= operator["permissions"])
         config = store.require("settings","config")
-        require(config.get("portal_opt_in") is True and config.get("portal_browser_origin") == BETA_ORIGIN)
+        if config.get("portal_opt_in") is not True or config.get("portal_browser_origin") != BETA_ORIGIN:
+            raise ValueError("Portal er ikke klargjort i Desktop. Kontrollér Portalstatus.")
         current = _planned_portal_cards(config)
         if planned:
-            require(len(set(current).union(ids)) <= _CARD_PLAN_LIMIT)
+            if len(set(current).union(ids)) > _CARD_PLAN_LIMIT:
+                raise ValueError("Der er ikke plads til flere kort. Fjern først kort fra klargøring.")
             for card_id in ids:
-                _eligible_card(store,card_id)
+                try:
+                    _eligible_card(store,card_id)
+                except AccessDenied:
+                    raise ValueError("Kortet skal være aktivt og ledigt i kassen.") from None
                 card = store.require("cards",card_id)
-                require(card.get("geo_polygon") and not card.get("haos_portal_hold")
-                        and not _paper_fence(root,card_id))
+                _portal_card_outline(card, planning=True)
+                if card.get("haos_portal_hold") or _paper_fence(root,card_id):
+                    raise ValueError("Kortet har allerede en digital spærring. Kontrollér kortkvitteringen.")
         next_ids = sorted(set(current).union(ids) if planned else set(current).difference(ids))
         if next_ids != current:
             store.put("settings",dict(config,**{_CARD_PLAN_KEY:next_ids}))
     return {"status":"planned_locally" if planned else "removed"}
 
 
-def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_in=False):
+def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_in=False,
+                               common_rehearsal=False):
     """Offer the first Beta handoff only in the distinct fictional profile."""
     from secrets import token_urlsafe
     from threading import Lock
@@ -533,6 +651,7 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
     from portal.haos_version_gate import HAOSVersionGate, VersionPointer
 
     store,accounts = server.store,server.accounts
+    require(type(common_rehearsal) is bool and not (common_rehearsal and catalog_followup_opt_in))
     if not bind_fictional_paper_fence(store, deployment_root):
         return
     if (not (deployment_root/"beta-card-data-version.json").is_file()
@@ -557,9 +676,35 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
         except (OSError,ValueError,TypeError,RuntimeError):
             return None
 
-    def available():
+    def first_available():
         import os
         return not os.path.lexists(deployment_root/"paper-handoff.json")
+
+    def append_predecessor():
+        if not common_rehearsal or first_available():
+            return None
+        # The sidecar only chooses which read-only preflight to run.
+        # It never authorizes or reserves a card by itself.
+        from portal.storage import _private, _safe_ancestors
+
+        try:
+            selected = _portal_publication_state(deployment_root)
+            if selected is None or selected[1]!="personal":
+                return None
+            folder = deployment_root/_PAPER_HOLDS_V1
+            if folder.exists() or folder.is_symlink():
+                _safe_ancestors(folder)
+                _private(folder,directory=True)
+                if any(p.name!=_card_hold_name(selected[0]) for p in folder.iterdir()):
+                    return None
+            return selected[0]
+        except (OSError,ValueError,TypeError,RuntimeError):
+            return None
+
+    def available():
+        return first_available() or append_predecessor() is not None
+
+    append_mode = object()
 
     setup_pending = {}
 
@@ -772,9 +917,12 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
         catalog = "catalog_followup" in request
         prepared_catalog = catalog_ready() if catalog else None
         require((catalog and request["catalog_followup"] is True and prepared_catalog is not None)
-                or expand or (not catalog and available()))
+                or expand or (not catalog and (first_available() or
+                    ("second_publisher_id" not in request and append_predecessor() is not None))))
         shared = "second_publisher_id" in request
         second = request.get("second_publisher_id")
+        common = common_rehearsal and not (shared or catalog or expand)
+        predecessor = append_predecessor() if common else None
         if shared and (type(second) is not str or second == request["publisher_id"]):
             raise ValueError("Vælg to forskellige brugere fra samme gruppe.")
         target = inspect_card_offer(store,accounts,journal,token,card_id=request["card_id"],
@@ -788,7 +936,7 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
                 require(prepared_catalog[1].group==target.group_id and
                         target.card_id in _planned_portal_cards(store.require("settings","config"))
                         and not _paper_fence(deployment_root,target.card_id))
-            if expand:
+            if expand or common:
                 require(target.card_id in _planned_portal_cards(store.require("settings","config"))
                         and not _paper_fence(deployment_root,target.card_id))
             if shared:
@@ -797,24 +945,52 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
                     raise ValueError("Vælg to forskellige brugere fra samme gruppe.")
                 if target.card_id not in _planned_portal_cards(store.require("settings","config")):
                     raise ValueError("Klargør kortet i Desktop først.")
-            require(target.workspace_revision == store.revision and card.get("haos_portal_hold") is None
-                    and card.get("geo_polygon"))
-        if shared:
+            require(target.workspace_revision == store.revision and card.get("haos_portal_hold") is None)
+            if not (catalog or expand):
+                _check_first_card_content(store,card)
+            else:
+                _portal_card_outline(card)
+        if shared or common:
             from distrikt.app.haos_reviewed_card_sender import _run_pending_exchange
             from distrikt.app.haos_shared_group_sender import check_empty_shared_group_pair
 
             # Do not ask the operator to remove the paper card before the
             # paired Portal has proved readiness. Sending checks it again.
-            unavailable = "Portal er ikke klar til gruppekort. Behold papirkortet i omløb."
+            if common:
+                from distrikt.app.haos_congregation_card_sender import (
+                    check_congregation_append_pair,check_congregation_first_offer_pair)
+
+            unavailable = ("Portal er ikke klar til det fælles kort. Behold papirkortet i omløb."
+                           if common else "Portal er ikke klar til gruppekort. Behold papirkortet i omløb.")
             if not active.acquire(blocking=False):
                 raise ValueError(unavailable)
             try:
-                require(_run_pending_exchange(check_empty_shared_group_pair,deadline=monotonic()+7) is True)
+                if common:
+                    gate = HAOSVersionGate.load(deployment_root,role="desktop")
+                    with server.portal_probe_lock:
+                        pointer = read_verified_portal_pointer()
+
+                    def check_common(link,**wire):
+                        with journal.checked_live_card_target(store,accounts,token,
+                                publisher_id=request["publisher_id"],gate=gate,portal_pointer=pointer,
+                                deadline=wire["deadline"]) as (access,verify):
+                            require((access.account_id,access.publisher_id,access.group_id,store.revision) ==
+                                    (target.account_id,target.publisher_id,target.group_id,target.workspace_revision))
+                            if predecessor is not None:
+                                return check_congregation_append_pair(link,**wire,expected=target,
+                                                                      predecessor=predecessor,recheck=verify)
+                            return check_congregation_first_offer_pair(link,**wire,
+                                reviewed_actor=(access.account_id,access.publisher_id,access.group_id,verify))
+
+                    observed = _run_pending_exchange(check_common,deadline=monotonic()+7)
+                    require(observed is True if predecessor is not None else observed in ("empty","account_acknowledged"))
+                else:
+                    require(_run_pending_exchange(check_empty_shared_group_pair,deadline=monotonic()+7) is True)
             except (OSError,ValueError,TypeError,RuntimeError) as error:
                 raise ValueError(unavailable) from error
             finally:
                 active.release()
-        preview = None
+        preview = (append_mode,predecessor) if predecessor is not None else None
         if expand:
             require(active.acquire(blocking=False))
             try:
@@ -830,6 +1006,7 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
             permit = token_urlsafe(24)
             pending[permit] = (token,request["publisher_id"],target,second,prepared_catalog,preview,time+(30 if expand else 60))
         return {"confirmation":permit,"card":str(card["number"]),
+                **({"audience":"congregation"} if common else {}),
                 **({"group":recipient["group"]} if shared or catalog or expand else {"publisher":recipient["name"]})}
 
     def send(token, request):
@@ -854,7 +1031,7 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
                 require(delivered=={"status":"desktop-adopted","acknowledged":11})
                 record_catalog_publication(deployment_root,target.card_id)
                 return {"status":"received"}
-            if type(preview) is tuple:
+            if type(preview) is tuple and preview[0] is not append_mode:
                 worker,reviewed = preview
                 phase = "owned-reviewed-issue"
                 require(type(worker) is DesktopReviewedCatalogIssueWorker
@@ -865,7 +1042,8 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
                 require(delivered=={"status":"desktop-adopted","acknowledged":11})
                 record_catalog_publication(deployment_root,target.card_id)
                 return {"status":"received"}
-            if preview is not None:
+            appending = type(preview) is tuple and preview[0] is append_mode
+            if preview is not None and not appending:
                 from haos_normal_catalog_issue import issue_provisioned_v3_catalog
 
                 phase = "catalog-expansion"
@@ -881,7 +1059,7 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
                 arm.issue(ready,token=token,publisher_id=publisher_id,expected=target)
                 record_catalog_publication(deployment_root,target.card_id)
                 return {"status":"received"}
-            require(available())
+            require((appending and append_predecessor()==preview[1]) or (not appending and first_available()))
             phase = "version-settings"
             gate = HAOSVersionGate.load(deployment_root,role="desktop")
             phase = "account-pointer"
@@ -893,14 +1071,43 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
             require(type(pointer) is VersionPointer and pointer.role == "portal")
             phase = "card-delivery"
             args = dict(publisher_id=publisher_id,expected=target,paper_removed=True,gate=gate,portal_pointer=pointer)
-            if second is None:
+            common = common_rehearsal and second is None
+            if appending:
+                from distrikt.app.haos_congregation_card_sender import rehearse_append_congregation_offer
+
+                require(common and second is None)
+                result = rehearse_append_congregation_offer(store,accounts,journal,token,
+                    deadline=monotonic()+29,predecessor=preview[1],**args)
+                require(result["contiguous_sequence"]==7)
+                # The original publication sidecar remains the original personal card.
+                require(_paper_fence(deployment_root,target.card_id))
+                return {"status":"received","members_pending":True}
+            if common:
+                from distrikt.app.haos_congregation_card_sender import rehearse_first_congregation_offer
+
+                result = rehearse_first_congregation_offer(store,accounts,journal,token,
+                                                           deadline=monotonic()+14,**args)
+                require(result["contiguous_sequence"] == 4)
+            elif second is None:
                 result = issue_one_fictional_card(store,accounts,journal,token,deadline=monotonic()+14,**args)
                 require(result["contiguous_sequence"] == 4)
             else:
                 result = issue_one_fictional_group_card(store,accounts,journal,token,second_id=second,
                                                        deadline=monotonic()+27,**args)
                 require(result["contiguous_sequence"] == 5)
-            _remember_confirmed_publication(deployment_root,target.card_id,group=second is not None)
+            _remember_confirmed_publication(deployment_root,target.card_id,group=second is not None,
+                                            congregation=common)
+            if common:
+                from distrikt.app.haos_congregation_card_sender import rehearse_sync_congregation_members
+
+                try:
+                    members = rehearse_sync_congregation_members(store,accounts,journal,token,gate=gate,
+                                  portal_pointer=pointer,deadline=monotonic()+12)
+                except (OSError,ValueError,TypeError,RuntimeError):
+                    # An acknowledged publication stays acknowledged. Retry
+                    # membership separately, never send the held card twice.
+                    members = {"up_to_date":False}
+                return {"status":"received","members_pending":not members["up_to_date"]}
             prepare_catalog = getattr(server,"haos_catalog_prepare",None)
             if second is not None and callable(prepare_catalog):
                 from threading import Thread
@@ -922,6 +1129,10 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
                 held = held or _paper_fence(deployment_root,target.card_id)
             except (OSError,ValueError,TypeError,RuntimeError):
                 held = True
+            from haos_card_authorization import ExpiredFirstCardApproval
+
+            if not held and isinstance(exc, ExpiredFirstCardApproval):
+                return {"status":"not_sent","reason":"first_account_expired"}
             return {"status":"receipt_unknown" if held else "not_sent"}
         finally:
             active.release()

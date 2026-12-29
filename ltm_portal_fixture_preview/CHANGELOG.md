@@ -1,5 +1,17 @@
 # Ændringslog for LTM 2.0 HAOS Beta / LTM 2.0 HAOS Beta changelog
 
+## 2.0.0-beta.13
+
+### Dansk
+- **Udlever digitalt** kan i det fiktive betaforløb lægge et nyt kort på den fælles Portal-liste efter at have hentet og kvitteret for et eksisterende personligt lån. Lånet og papirspærringerne bevares.
+- Desktop kan genåbne en tidligere godkendt Beta 12-profil på samme volumen uden at erstatte adgangen eller godkendelsen.
+- Brug kun fiktive data. Denne beta migrerer ikke vilkårlige historiske kortforløb eller flere aktive lån på én gang. Opdatér begge apps til samme version.
+
+### English
+- In the fictional beta, **Issue digitally** can publish a new card to the common Portal list after importing and acknowledging one prior personal loan. The original loan and paper holds are retained.
+- Desktop can reopen an already approved Beta 12 profile on the same volume without replacing credentials or the original approval.
+- Fictional data only. This beta does not migrate arbitrary card histories or multiple outstanding loans at once. Update both apps to the same version.
+
 ## 2.0.0-beta.12
 
 ### Dansk

@@ -210,6 +210,7 @@ class SyntheticDeliveryEvidence:
     targeted: bytes | None = None
     shared: bytes | None = None
     shared_followup: bool = False
+    congregation: bytes | None = None
 
 
 def elapsed():
@@ -354,8 +355,65 @@ def shared_group_offer(db,current,first,*,pending=False,followup=False):
     return _restore_shared_group_offer(scope,_journal_batch(db,current,first,last))
 
 
-def delivery_batch(db,current,first,last,offer,*,shared=None,shared_followup=False):
+
+def _common_append_predecessor(db,current):
+    """Use only the original addressed offer and the already adopted active loan."""
+    from portal.haos_congregation_claim_progress import check_common_claim_events
+    from portal.haos_targeted_reservation import decode_targeted_offer
+
+    require(current["stream_sequence"] in (4,7) and delivery_high(db) in (4,7)
+            and "card_offer_catalog" not in current and "catalog_span_index_sha256" not in current)
+    offer = _targeted_journal_offer(db,current,2)
+    target,_ = decode_targeted_offer(offer)
+    receipt = db.execute("""SELECT commit_id,batch_sha256 FROM d21_delivery
+        WHERE first_sequence=2 AND last_sequence=4""").fetchone()
+    require(receipt is not None and receipt[1] == hashlib.sha256(offer).hexdigest())
+    checked_uuid(receipt[0])
+    entry = db.execute("SELECT envelope,local_loan_id FROM d23_inbox WHERE sequence=1").fetchone()
+    require(entry is not None)
+    claim = json.loads(entry[0])
+    check_common_claim_events([claim],audience=target,account_id=target.account_id,
+                               publisher_id=target.publisher_id,stream=delivery_config(db)[0])
+    record = db.execute("""SELECT c.local_id,l.payload,l.deleted_at FROM d20_cards c
+           JOIN loans.records l ON l.id=? WHERE c.card_id=? AND c.ownership='reserved'""",
+           (entry[1],target.card_id)).fetchone()
+    require(record is not None and record[2] is None)
+    loan = json.loads(record[1])
+    require(loan["id"] == entry[1] and loan["card_id"] == record[0] and not loan.get("returned"))
+    return target,record[0],dict(offer=json.loads(offer),commit_id=receipt[0],claim=claim)
+
+def _congregation_journal_offer(db,current,first,*,pending=True):
+    """Correlate the common audience with the next sealed, still-held reservation."""
+    from portal.haos_congregation_reservation import decode_congregation_reservation, encode_congregation_offer
+
+    require(targeted_enabled(db) and type(first) is int and first in (2,5) and type(pending) is bool
+            and "card_offer_catalog" not in current and "catalog_span_index_sha256" not in current)
+    if first == 5:
+        _common_append_predecessor(db,current)
+    if pending:
+        require(first == delivery_high(db)+1 and current["stream_sequence"] == first+2)
+    row = db.execute("""SELECT grant_sequence,card_id,generation,binding
+        FROM main.d20_targeted_recipients WHERE first_sequence=?""",(first,)).fetchone()
+    require(row is not None)
+    last,card,generation,raw = row
+    scope = decode_congregation_reservation(raw)
+    require(last == first+2 and (card,generation) == (scope.card_id,scope.generation))
+    if pending:
+        reserved = db.execute("""SELECT ownership,card_revision,projection_revision FROM main.d20_cards
+            WHERE card_id=?""",(card,)).fetchone()
+        require(current.get("targeted_tail_sha256") == hashlib.sha256(raw).hexdigest()
+                and reserved is not None and tuple(reserved) ==
+                ("reserved",scope.card_revision,scope.projection_revision))
+    return encode_congregation_offer(scope,_journal_batch(db,current,first,last))
+
+
+def delivery_batch(db,current,first,last,offer,*,shared=None,shared_followup=False,congregation=None):
     """Select an explicit scoped path without weakening the legacy reader."""
+    if congregation is not None:
+        require(offer is shared is None and shared_followup is False and type(congregation) is bytes
+                and (first,last) in ((2,4),(5,7))
+                and congregation == _congregation_journal_offer(db,current,first,pending=False))
+        return _journal_batch(db,current,first,last),hashlib.sha256(congregation).hexdigest()
     if shared is not None:
         require(offer is None and type(shared) is bytes and last == (8 if shared_followup else 4)
                 and shared == shared_group_offer(db,current,first,followup=shared_followup))
@@ -395,18 +453,22 @@ def verify_delivery(db,current,*,pending_v3=None):
                 and all(c in "0123456789abcdef" for c in witness))
         ack = json.loads(raw)
         require(canonical(ack).decode() == raw and commit_id == ack["commit_id"])
-        offer = shared = None
+        offer = shared = congregation = None
         followup = False
         scoped = (db.execute("SELECT binding FROM main.d20_targeted_recipients WHERE first_sequence=?",
                             (first,)).fetchone() if targeted_enabled(db) else None)
         if scoped is not None:
-            if json.loads(scoped[0]).get("kind") == "haos-beta-shared-reservation-1":
+            kind = json.loads(scoped[0]).get("kind")
+            if kind == "haos-beta-congregation-reservation-1":
+                congregation = _congregation_journal_offer(db,current,first,pending=False)
+            elif kind == "haos-beta-shared-reservation-1":
                 followup = (first == 6 and current.get("card_offer_catalog",{}).get("format")
                                       == "haos-card-offer-catalog-fixture-v2")
                 shared = shared_group_offer(db,current,first,followup=followup)
             else:
                 offer = _targeted_journal_offer(db,current,first)
-        require(delivery_batch(db,current,first,last,offer,shared=shared,shared_followup=followup)[1] == batch_hash)
+        require(delivery_batch(db,current,first,last,offer,shared=shared,shared_followup=followup,
+                               congregation=congregation)[1] == batch_hash)
         _delivery_ack(current,ack,last)
         high = last
 
@@ -845,6 +907,31 @@ class DesktopOutbox:
                     and all(projection["payload"][k] == value for k,value in grant.items()))
             return raw,batch
 
+    def pending_congregation_offer(self, *, marker, deadline):
+        """Read a still-held public-to-members offer from the paired journal.
+
+        This does not grant browser access or settle a Portal receipt.
+        """
+        from haos_offer_catalog_state import _verified_marker
+        from portal.haos_card_front import verify_front_only
+        from portal.haos_congregation_reservation import decode_congregation_offer
+
+        with self.lock:
+            self.assert_readable()
+            require(self.active is None and not self.db.in_transaction)
+            current = self.verify()
+            require(current["contract_version"] == "2.0.0" and "card_offer_catalog" not in current
+                    and "catalog_span_index_sha256" not in current)
+            _verified_marker(self,marker,current=current,deadline=deadline)
+            result = _congregation_journal_offer(self.db,current,delivery_high(self.db)+1)
+            _,batch = decode_congregation_offer(result)
+            projection = batch["events"][1]["payload"]
+            require(projection.get("ib_count",0) == 0 and not projection.get("ib_entries"))
+            verify_front_only(projection["card"])
+            require(self.verify() == current)
+            _verified_marker(self,marker,current=current,deadline=deadline)
+            return result
+
     def targeted_delivery_status(self):
         """Read only active reservations from the verified local Desktop journal."""
         with self.lock:
@@ -866,9 +953,15 @@ class DesktopOutbox:
                     FROM main.d20_targeted_recipients e WHERE e.card_id=r.card_id)
                  ORDER BY r.first_sequence
             """):
-                if json.loads(raw).get("kind") == "haos-beta-shared-reservation-1":
+                kind = json.loads(raw).get("kind")
+                if kind == "haos-beta-shared-reservation-1":
                     decode_shared_reservation(raw)
                     continue  # The addressed-card receipt UI is not a shared availability proof.
+                if kind == "haos-beta-congregation-reservation-1":
+                    from portal.haos_congregation_reservation import decode_congregation_reservation
+
+                    decode_congregation_reservation(raw)
+                    continue
                 target = decode_recipient_binding(raw)
                 # A subsequent shared-pool reservation must not inherit the
                 # receipt from an older targeted generation of the same card.
@@ -982,7 +1075,7 @@ class DesktopOutbox:
             raise
 
     def stage_reviewed_haos_assignment(self, store, candidate, *, expected_revision, paper_removed,
-                                       authorization_revision, shared_group=None):
+                                       authorization_revision, shared_group=None, congregation=False):
         """Freeze only the approved card using the normal front-only renderer."""
         from portal.haos_deployment import isolated_owned_login_image
         from portal.haos_pair_setup import DESKTOP
@@ -991,7 +1084,16 @@ class DesktopOutbox:
         ticket = self.active
         try:
             require(not isolated_owned_login_image() and self.root == DESKTOP/"card-journal"/"workspace"
-                    and self._fixture_marker is not None and ticket is not None)
+                    and self._fixture_marker is not None and ticket is not None and type(congregation) is bool
+                    and (not congregation or shared_group is None
+                         and os.environ.get("LTM_CONGREGATION_CARD_REHEARSAL") == "1"
+                         and ticket.previous["stream_sequence"] == delivery_high(self.db) in (1,4)
+                         and "card_offer_catalog" not in ticket.previous
+                         and "catalog_span_index_sha256" not in ticket.previous))
+            if congregation and ticket.previous["stream_sequence"] == 4:
+                target,old,_ = _common_append_predecessor(self.db,ticket.previous)
+                require(old != candidate.card_id and (candidate.account_id,candidate.publisher_id,candidate.group_id)
+                        == (target.account_id,target.publisher_id,target.group_id))
             self.stage_targeted_assignment(store,candidate,expected_revision=expected_revision,
                 paper_removed=paper_removed,authorization_revision=authorization_revision)
             if shared_group is not None:
@@ -999,13 +1101,18 @@ class DesktopOutbox:
                     "SELECT 1 FROM main.d66_directory_groups WHERE group_id=?", (shared_group,)).fetchone() is not None)
                 ticket.shared_group = shared_group
                 ticket.targeted_recipient = None
+            if congregation:
+                # The checked publisher sponsors admission; the stored
+                # audience deliberately has no account or group.
+                ticket.congregation_assignment = True
+                ticket.targeted_recipient = None
             ticket.normal_front = read_reviewed_front(self.db,candidate.card_id,revision=expected_revision)
         except BaseException:
             if ticket is not None:
                 ticket.denied = True
             raise
 
-    def _stage_held_haos_card(self, local_id, handoff_id, proof):
+    def _stage_held_haos_card(self, local_id, handoff_id, proof, *, common_append=False):
         from haos_normal_desktop_issue import _HeldFictionalCard
         from portal.haos_deployment import isolated_owned_login_image
         from portal.haos_pair_setup import DESKTOP
@@ -1020,9 +1127,16 @@ class DesktopOutbox:
                     and self.db.in_transaction and not ticket.denied and not ticket.changes
                     and ticket.held_haos_card is ticket.first_card_account is ticket.assignment is ticket.directory
                         is ticket.delivery is ticket.inbound is None
-                    and ticket.previous["stream_sequence"] == delivery_high(self.db) == 1
-                    and not ticket.ownership
-                    and self.db.execute("SELECT 1 FROM cards.records LIMIT 1").fetchone() is None)
+                    and type(common_append) is bool
+                    and ticket.previous["stream_sequence"] == delivery_high(self.db) == (4 if common_append else 1))
+            if common_append:
+                require(os.environ.get("LTM_CONGREGATION_CARD_REHEARSAL") == "1"
+                        and local_id not in ticket.ownership)
+                target,old,_ = _common_append_predecessor(self.db,ticket.previous)
+                require(ticket.ownership == {old:"reserved"} and proof.handoff_id != target.card_id)
+                ticket.common_append_card = True
+            else:
+                require(not ticket.ownership and self.db.execute("SELECT 1 FROM cards.records LIMIT 1").fetchone() is None)
             proof.recheck()
             ticket.held_haos_card = proof
             ticket.ownership[local_id] = "desktop"
@@ -1069,7 +1183,7 @@ class DesktopOutbox:
                 ticket.denied = True
             raise
 
-    def _stage_first_haos_account(self, account, *, shared_member=False):
+    def _stage_first_haos_account(self, account, *, shared_member=False, congregation_member=False):
         from haos_card_authorization import _InitialCardAccount
         from portal.haos_deployment import isolated_owned_login_image
         from portal.haos_pair_setup import DESKTOP
@@ -1083,20 +1197,33 @@ class DesktopOutbox:
                     and self.db.in_transaction and not ticket.denied and not ticket.changes
                     and ticket.first_card_account is ticket.assignment is ticket.directory is ticket.delivery
                         is ticket.inbound is ticket.reservation is None
-                    and type(shared_member) is bool)
-            if shared_member:
+                    and type(shared_member) is bool and type(congregation_member) is bool
+                    and not (shared_member and congregation_member))
+            if shared_member or congregation_member:
                 from portal.haos_shared_reservation import decode_shared_reservation
 
-                require(ticket.previous["stream_sequence"] == delivery_high(self.db) == 4)
+                high = delivery_high(self.db)
+                require(ticket.previous["stream_sequence"] == high)
                 row = self.db.execute("""SELECT binding FROM main.d20_targeted_recipients
                     WHERE first_sequence=2 AND grant_sequence=4""").fetchone()
                 require(row is not None)
-                audience = decode_shared_reservation(row[0])
-                known_group = self.db.execute("SELECT name FROM main.d66_directory_groups WHERE group_id=?",
-                                              (audience.group_id,)).fetchone()
-                require(audience.group_id == account.access.group_id
-                        and known_group is not None and known_group[0] == account.group)
-                require(len(self.db.execute("SELECT account_id FROM main.d20_accounts").fetchall()) == 1
+                if congregation_member:
+                    from portal.haos_congregation_member import MAX_COMMON_SEQUENCE
+
+                    require(4 <= high < MAX_COMMON_SEQUENCE and os.environ.get("LTM_CONGREGATION_CARD_REHEARSAL") == "1"
+                            and _congregation_journal_offer(self.db,ticket.previous,2,pending=False))
+                    known_group = self.db.execute("SELECT name FROM main.d66_directory_groups WHERE group_id=?",
+                                                  (account.access.group_id,)).fetchone()
+                    require(known_group is None or known_group[0] == account.group)
+                    ticket.congregation_card_member = True
+                else:
+                    require(high == 4)
+                    audience = decode_shared_reservation(row[0])
+                    known_group = self.db.execute("SELECT name FROM main.d66_directory_groups WHERE group_id=?",
+                                                  (audience.group_id,)).fetchone()
+                    require(audience.group_id == account.access.group_id
+                            and known_group is not None and known_group[0] == account.group)
+                require(self.db.execute("SELECT COUNT(*) FROM main.d20_accounts").fetchone()[0] == high-3
                         and self.db.execute("""SELECT 1 FROM main.d20_accounts
                             WHERE local_publisher_id=? OR publisher_id=? OR account_id=?""",
                             (account.local_id,account.access.publisher_id,account.access.account_id)).fetchone() is None)
@@ -1118,6 +1245,8 @@ class DesktopOutbox:
         try:
             require(type(evidence) is SyntheticDeliveryEvidence and type(evidence.shared_followup) is bool
                     and (not evidence.shared_followup or evidence.targeted is None and type(evidence.shared) is bytes)
+                    and (evidence.congregation is None or evidence.targeted is evidence.shared is None
+                         and type(evidence.congregation) is bytes)
                     and ticket is not None
                     and ticket.thread_id == threading.get_ident() and ticket.phase == "domain"
                     and self.db.in_transaction and not ticket.denied and ticket.assignment is None
@@ -1170,7 +1299,7 @@ class DesktopOutbox:
             key = (module, ident)
             original = ticket.changes.get(key, (before, None))[0]
             ticket.changes[key] = (original, after)
-            if ticket.fixture_followup_card:
+            if ticket.fixture_followup_card or ticket.common_append_card:
                 proof = ticket.held_haos_card
                 require(module == "cards" and ident == proof.card["id"] and before is None
                         and after is not None and after[2:] == [None,None] and records == [proof.card])
@@ -1252,6 +1381,7 @@ class _Ticket:
         self.assignment = None
         self.targeted_recipient = None
         self.shared_group = None
+        self.congregation_assignment = False
         self.normal_front = None
         self.reservation = None
         self.delivery = None
@@ -1265,7 +1395,9 @@ class _Ticket:
         self.directory = None
         self.first_card_account = None
         self.followup_card_member = False
+        self.congregation_card_member = False
         self.held_haos_card = None
+        self.common_append_card = False
         self.fixture_followup_card = False
         self.isolated_v3 = None
         self.isolated_v3_adopt = None
@@ -1441,11 +1573,13 @@ class _Ticket:
         if account is not None:
             self.db.execute("INSERT INTO main.d20_accounts VALUES(?,?,?)",
                             (account.local_id,account.access.publisher_id,account.access.account_id))
-            if not self.followup_card_member:
+            if (not self.followup_card_member or self.congregation_card_member and self.db.execute(
+                    "SELECT 1 FROM main.d66_directory_groups WHERE group_id=?",
+                    (account.access.group_id,)).fetchone() is None):
                 self.db.execute("INSERT INTO main.d66_directory_groups VALUES(?,?,?)",
                                 (account.access.group_id,account.group,365))
             self._append_event(current,"authorization.snapshot",account.payload())
-            expected_sequence = 5 if self.followup_card_member else 1
+            expected_sequence = self.previous["stream_sequence"]+1 if self.followup_card_member else 1
             require(current["stream_sequence"] == expected_sequence)
             require(self.db.execute("""INSERT INTO main.d66_directory_admin
                 SELECT event_id,? FROM main.d20_events WHERE sequence=?""",(account.actor,expected_sequence)).rowcount == 1)
@@ -1481,7 +1615,7 @@ class _Ticket:
                         and self.ownership[ident] == "reserved"):
                     card_versions.add(ident)
                 # Cross-card geometry/identity effects are not proven narrow.
-                if self.fixture_followup_card:
+                if self.fixture_followup_card or self.common_append_card:
                     require(self.held_haos_card is not None and self.held_haos_card.card["id"] == ident
                             and before is None and after is not None)
                 elif before is None or after is None or before[2:] != after[2:]:
@@ -1657,12 +1791,13 @@ class _Ticket:
                 and hashlib.sha256(proof.witness_key).hexdigest() == key_hash
                 and type(proof.signature) is str
                 and hmac.compare_digest(hmac.digest(proof.witness_key,proof.witness,"sha256").hex(),proof.signature))
+        cursor = int(proof.congregation is not None and request["body"]["batch"]["from_sequence"] == 5)
         require(self.owner.contracts.request.is_valid(request) and self.owner.contracts.sync_response.is_valid(response)
                 and request["endpoint"] == "/v1/sync/exchange" and response["status"] == "committed"
                 and all(request[k] == current[k] for k in ("installation_id","peer_id","security_epoch_id","contract_version"))
                 and request["payload_sha256"] == digest(request["body"])
                 and all(request[k] == response[k] for k in ("contract_version","request_id","operation_id","endpoint"))
-                and request["body"]["receive_after"] == {"stream_id":portal_stream,"sequence":0}
+                and request["body"]["receive_after"] == {"stream_id":portal_stream,"sequence":cursor}
                 and "ack" not in request["body"])
         batch,ack = request["body"]["batch"],response["result"]["ack"]
         require((witness["desktop_id"],witness["portal_id"],witness["epoch_id"],witness["contract_version"]) ==
@@ -1672,10 +1807,14 @@ class _Ticket:
                 and response["result"]["state"]["outbound"]["stream_id"] == portal_stream
                 and response["result"]["state"]["inbound"]["stream_id"] == batch["stream_id"]
                 and response["result"]["state"]["inbound"]["sequence"] >= batch["to_sequence"])
+        if cursor == 1:
+            require(response["result"]["state"]["outbound"]["sequence"] == 1
+                    and response["result"].get("batch") is None
+                    and response["result"]["more_available"] is False)
         ack_raw = canonical(ack).decode()
         first,last = batch["from_sequence"],batch["to_sequence"]
         saved_batch,delivery_hash = delivery_batch(self.db,current,first,last,proof.targeted,shared=proof.shared,
-                                                      shared_followup=proof.shared_followup)
+                                                      shared_followup=proof.shared_followup,congregation=proof.congregation)
         require(batch == saved_batch)
         if proof.targeted is None:
             require("targeted_offer_sha256" not in witness)
@@ -1685,6 +1824,10 @@ class _Ticket:
             require("shared_offer_sha256" not in witness)
         else:
             require(witness.get("shared_offer_sha256") == delivery_hash)
+        if proof.congregation is None:
+            require("congregation_offer_sha256" not in witness)
+        else:
+            require(witness.get("congregation_offer_sha256") == delivery_hash)
         _delivery_ack(current,ack,last)
         previous = self.db.execute("SELECT first_sequence,commit_id,batch_sha256,ack FROM main.d21_delivery WHERE last_sequence=?",
                                    (last,)).fetchone()
@@ -1696,6 +1839,8 @@ class _Ticket:
             require(proof.targeted == targeted_offer(self.db,current,first))
         if proof.shared is not None:
             require(proof.shared == shared_group_offer(self.db,current,first,pending=True,followup=proof.shared_followup))
+        if proof.congregation is not None:
+            require(proof.congregation == _congregation_journal_offer(self.db,current,first))
         self.db.execute("INSERT INTO main.d21_delivery VALUES(?,?,?,?,?,?)",
             (last,first,ack["commit_id"],delivery_hash,ack_raw,digest({"proof":witness,"signature":proof.signature})))
         if proof.shared_followup:
@@ -1725,8 +1870,8 @@ class _Ticket:
         record = json.loads(raw[0])
         from desktop_inbox import ib_enabled
         if self.normal_front is not None:
-            require((self.targeted_recipient is not None) != (self.shared_group is not None)
-                    and auth_revision is None and not ib_enabled(self.db))
+            require(sum((self.targeted_recipient is not None,self.shared_group is not None,
+                         self.congregation_assignment)) == 1 and auth_revision is None and not ib_enabled(self.db))
             from portal.haos_card_front import verify_front_only
 
             verify_front_only(self.normal_front)
@@ -1809,6 +1954,17 @@ class _Ticket:
                 last = current["stream_sequence"]
                 self.db.execute("INSERT INTO main.d20_targeted_recipients VALUES (?,?,?,?,?)",
                                 (last-2,last,card,generation,encode_recipient_binding(target)))
+            elif self.congregation_assignment:
+                from portal.haos_congregation_reservation import (
+                    CongregationReservationBinding, encode_congregation_reservation,
+                )
+
+                scope = CongregationReservationBinding(current["installation_id"],current["peer_id"],
+                                                        current["security_epoch_id"],**grant)
+                last = current["stream_sequence"]
+                require(last == self.previous["stream_sequence"]+3 and last in (4,7))
+                self.db.execute("INSERT INTO main.d20_targeted_recipients VALUES (?,?,?,?,?)",
+                                (last-2,last,card,generation,encode_congregation_reservation(scope)))
             elif self.shared_group is not None:
                 from portal.haos_shared_reservation import SharedReservationBinding, encode_shared_reservation
 

@@ -1,0 +1,368 @@
+"""Build the common-card exchange on an existing authenticated HAOS link.
+
+No send or listener is registered here. The caller must negotiate explicit
+common-card readiness before taking a paper hold.
+"""
+from time import monotonic
+from uuid import UUID, uuid5
+
+from .assignment_sync import _capture_snapshot, _prepare_committed_exchange
+from .desktop_outbox import canonical, delivery_config, delivery_high, digest, require
+from portal.card_delivery import MAX_SYNC
+from portal.haos_congregation_reservation import decode_congregation_offer
+
+
+def congregation_card_request(batch, portal_stream):
+    first,_,grant = batch["events"]
+    body = {"batch":batch,"max_events":1,"receive_after":{"stream_id":portal_stream,"sequence":int(batch["from_sequence"] == 5)}}
+    return canonical(dict(contract_version=batch["contract_version"],installation_id=batch["installation_id"],
+        peer_id=batch["peer_id"],security_epoch_id=batch["security_epoch_id"],endpoint="/v1/sync/exchange",
+        request_id=first["request_id"],operation_id=first["operation_id"],
+        idempotency_key=str(uuid5(UUID(grant["event_id"]),"ltm-haos-congregation-card-offer")),
+        occurred_at=grant["occurred_at"],payload_sha256=digest(body),body=body))
+
+
+def prepare_congregation_delivery(store, *, peers, connection, credential_id, witness_key, deadline):
+    outbox = store._desktop_outbox
+    owned,registry,credential,authorize,_,marker = store._haos_card_exchange
+    require(owned is connection and registry is peers and credential == credential_id and monotonic() < deadline)
+    before = authorize()
+    with outbox.lock:
+        offer = outbox.pending_congregation_offer(marker=marker,deadline=deadline)
+        audience,batch = decode_congregation_offer(offer)
+        require((audience.desktop_id,audience.installation_id,audience.epoch_id) == before.identity()[:3])
+        snapshot = canonical(_capture_snapshot(store,peers,connection,credential_id,
+            owned_card_profile=True,pending_owned_card=True,congregation=offer))
+        require(len(snapshot) <= MAX_SYNC)
+        stream,_ = delivery_config(outbox.db)
+        request = congregation_card_request(batch,stream)
+        attempt = _prepare_committed_exchange(store,peers,connection,credential_id,request,
+                                               witness_key=witness_key,congregation=offer)
+    require(monotonic() < deadline and authorize() == before)
+    return attempt,offer,snapshot,request
+
+
+def send_committed_congregation(connection, *, peers, credential_id, witness_key, deadline, _prepare=None):
+    """Send only to a paired Portal that explicitly opted into the rehearsal."""
+    import os
+    from .assignment_sync import _accept_committed_ack
+    from .haos_card_workspace import _open_haos_desktop_card_store
+    from portal.haos_congregation_card_transport import CONGREGATION_CARD, send_congregation_frames
+    from portal.haos_peer_transport import _read
+    from portal.peer_pairing import Binding
+
+    require(os.environ.get("LTM_CONGREGATION_CARD_REHEARSAL") == "1" and monotonic() < deadline)
+    observed = peers.authorize_transport(connection,credential_id)
+    before = Binding(*(getattr(observed,key) for key in Binding.__dataclass_fields__)).checked()
+    connection.settimeout(min(deadline-monotonic(),3))
+    connection.sendall(CONGREGATION_CARD)
+    with _open_haos_desktop_card_store(connection,peers=peers,credential_id=credential_id,
+                                      deadline=deadline) as store:
+        owned,registry,credential,authorize,compare,_ = store._haos_card_exchange
+        require(owned is connection and registry is peers and credential == credential_id
+                and authorize() == before)
+        require(_read(connection,1,deadline) == b"1")
+        authorize()
+        if _prepare is not None:
+            require(callable(_prepare))
+            _prepare(store)
+            authorize()
+        attempt,offer,snapshot,request = prepare_congregation_delivery(store,peers=peers,
+                    connection=connection,credential_id=credential_id,witness_key=witness_key,deadline=deadline)
+        response,receipt,marker = send_congregation_frames(connection,offer=offer,snapshot=snapshot,
+            request=request,authorize=authorize,compare_versions=compare,deadline=deadline)
+        outbox = store._desktop_outbox
+        with outbox.lock:
+            state = outbox.verify()
+            require(outbox._haos_card_marker_observation == (marker,outbox._fixture_marker)
+                    and outbox._fixture_marker("verify",None,state) is True)
+            return _accept_committed_ack(attempt,response,receipt,recheck=authorize)
+
+
+def check_congregation_first_offer_pair(connection, *, peers, credential_id, witness_key, deadline,
+                                        reviewed_actor=None):
+    """Require both peers to agree on empty or first-account-only history."""
+    import os
+    from .haos_card_workspace import _open_haos_desktop_card_store
+    from portal.haos_congregation_card_transport import CONGREGATION_CAPABILITY
+    from portal.haos_peer_transport import _read
+    from portal.peer_pairing import Binding
+
+    require(os.environ.get("LTM_CONGREGATION_CARD_REHEARSAL") == "1" and monotonic() < deadline)
+    observed = peers.authorize_transport(connection,credential_id)
+    before = Binding(*(getattr(observed,key) for key in Binding.__dataclass_fields__)).checked()
+    connection.settimeout(min(deadline-monotonic(),3))
+    connection.sendall(CONGREGATION_CAPABILITY)
+    with _open_haos_desktop_card_store(connection,peers=peers,credential_id=credential_id,
+                                      deadline=deadline) as store:
+        owned,registry,credential,authorize,_,_ = store._haos_card_exchange
+        require(owned is connection and registry is peers and credential == credential_id
+                and authorize() == before)
+        current = store._desktop_outbox.verify()
+        high = delivery_high(store.db)
+        require(current["stream_sequence"] == high and high in (0,1)
+                and _read(connection,1,deadline) == (b"1" if high == 0 else b"2"))
+        if high == 1:
+            from desktop_directory import read_delivered_account_scope
+
+            require(type(reviewed_actor) is tuple and len(reviewed_actor) == 4)
+            account,publisher,group,verify = reviewed_actor
+            read_delivered_account_scope(store,account_id=account,publisher_id=publisher,group_id=group,
+                                         role="publisher",_normal_haos=True,_current_review=verify)
+        authorize()
+    return "empty" if high == 0 else "account_acknowledged"
+
+
+def rehearse_first_congregation_offer(store,accounts,journal,token,*,publisher_id,expected,
+                                      paper_removed,gate,portal_pointer,deadline):
+    """Run the bounded private peer exchange for the first common card."""
+    import os
+    from .haos_card_account_sender import send_committed_first_card_account
+    from .haos_reviewed_card_sender import _run_pending_exchange
+    from haos_card_authorization import stage_normal_first_card_account
+    from haos_normal_desktop_issue import (_check_first_card_content,_planned_portal_cards,
+                                           freeze_fictional_desktop_card)
+    from haos_card_offer import CardOfferCandidate,_eligible_card
+
+    require(os.environ.get("LTM_CONGREGATION_CARD_REHEARSAL") == "1"
+            and type(expected) is CardOfferCandidate and paper_removed is True and monotonic() < deadline)
+    args = dict(publisher_id=publisher_id,gate=gate,portal_pointer=portal_pointer)
+    with journal.checked_live_card_target(store,accounts,token,deadline=deadline,**args) as (access,verify):
+        require((access.account_id,access.publisher_id,access.group_id,store.revision) ==
+                (expected.account_id,expected.publisher_id,expected.group_id,expected.workspace_revision)
+                and expected.card_id in _planned_portal_cards(store.require("settings","config")))
+        _eligible_card(store,expected.card_id)
+        _check_first_card_content(store,store.require("cards",expected.card_id))
+        verify()
+
+    def first(link,**wire):
+        return send_committed_first_card_account(link,**wire,_prepare=lambda checked:stage_normal_first_card_account(
+            checked,store,accounts,journal,token,deadline=wire["deadline"],**args))
+
+    def issue(link,**wire):
+        return send_committed_congregation(link,**wire,_prepare=lambda checked:freeze_fictional_desktop_card(
+            checked,store,accounts,journal,token,expected=expected,paper_removed=True,congregation=True,
+            deadline=wire["deadline"],**args))
+
+    def preflight(link,**wire):
+        with journal.checked_live_card_target(store,accounts,token,deadline=wire["deadline"],**args) as (access,verify):
+            require((access.account_id,access.publisher_id,access.group_id,store.revision) ==
+                    (expected.account_id,expected.publisher_id,expected.group_id,expected.workspace_revision))
+            return check_congregation_first_offer_pair(link,**wire,
+                reviewed_actor=(access.account_id,access.publisher_id,access.group_id,verify))
+
+    state = _run_pending_exchange(preflight,deadline=deadline)
+    require(state in ("empty","account_acknowledged"))
+    if state == "empty":
+        require(_run_pending_exchange(first,deadline=deadline)["contiguous_sequence"] == 1)
+    result = _run_pending_exchange(issue,deadline=deadline)
+    require(result["contiguous_sequence"] == 4)
+    return result
+
+
+
+def check_congregation_append_pair(link, *, peers, credential_id, witness_key, deadline,
+                                    expected, predecessor, recheck):
+    """Read both current journals before asking the operator to remove any paper card."""
+    import os
+    from .haos_card_workspace import _open_haos_desktop_card_store
+    from .desktop_outbox import _targeted_journal_offer
+    from portal.haos_congregation_card_transport import CONGREGATION_APPEND_CAPABILITY
+    from portal.haos_peer_transport import _read
+    from portal.haos_targeted_reservation import decode_targeted_offer
+
+    require(os.environ.get("LTM_CONGREGATION_CARD_REHEARSAL")=="1"
+            and callable(recheck) and monotonic()<deadline)
+    before = peers.authorize_transport(link,credential_id)
+    link.settimeout(min(deadline-monotonic(),3))
+    link.sendall(CONGREGATION_APPEND_CAPABILITY)
+    with _open_haos_desktop_card_store(link,peers=peers,credential_id=credential_id,deadline=deadline) as cards:
+        require(_read(link,1,deadline)==b"1" and peers.authorize_transport(link,credential_id)==before)
+        outbox = cards._desktop_outbox
+        with outbox.lock:
+            current = outbox.verify()
+            require(current["stream_sequence"]==delivery_high(outbox.db)==4)
+            target,_ = decode_targeted_offer(_targeted_journal_offer(outbox.db,current,2))
+            old = outbox.db.execute("SELECT local_id FROM d20_cards WHERE card_id=? AND ownership='reserved'",
+                                     (target.card_id,)).fetchone()
+            require(old is not None and (predecessor is None or old[0]==predecessor) and old[0]!=expected.card_id
+                    and (target.account_id,target.publisher_id,target.group_id)==
+                        (expected.account_id,expected.publisher_id,expected.group_id))
+            require(outbox.verify()==current)
+        recheck()
+        require(monotonic()<deadline and peers.authorize_transport(link,credential_id)==before)
+    return True
+
+
+def rehearse_append_congregation_offer(store,accounts,journal,token,*,publisher_id,expected,
+                                      paper_removed,gate,portal_pointer,deadline,predecessor=None):
+    """Private fixture only. Append one new card to the prior addressed loan."""
+    import os
+    from .haos_reviewed_card_sender import _run_pending_exchange
+    from haos_normal_desktop_issue import freeze_fictional_desktop_card
+
+    require(os.environ.get("LTM_CONGREGATION_CARD_REHEARSAL") == "1"
+            and paper_removed is True and monotonic() < deadline)
+    args = dict(publisher_id=publisher_id,gate=gate,portal_pointer=portal_pointer)
+
+    def verify_legacy(link,**wire):
+        with journal.checked_live_card_target(store,accounts,token,deadline=wire["deadline"],**args) as (access,verify):
+            require((access.account_id,access.publisher_id,access.group_id)==recipient
+                    and store.revision==expected.workspace_revision)
+            return check_congregation_append_pair(link,**wire,expected=expected,
+                predecessor=predecessor,recheck=verify)
+
+    def append(link,**wire):
+        return send_committed_congregation(link,**wire,_prepare=lambda checked:freeze_fictional_desktop_card(
+            checked,store,accounts,journal,token,expected=expected,paper_removed=True,congregation=True,
+            append_legacy=True,deadline=wire["deadline"],**args))
+
+    from functools import partial
+    from distrikt.app.haos_reviewed_card_return import pull_reviewed_card_return, send_reviewed_return_ack
+
+    def current_recipient():
+        with journal.checked_live_card_target(store,accounts,token,deadline=deadline,**args) as (access,verify):
+            require((access.account_id,access.publisher_id,access.group_id)==recipient
+                    and store.revision==expected.workspace_revision)
+            verify()
+
+    recipient = (expected.account_id,expected.publisher_id,expected.group_id)
+    opts = dict(active_claim=True,expected=recipient,recheck=current_recipient)
+    require(_run_pending_exchange(verify_legacy,deadline=deadline) is True)
+    imported = _run_pending_exchange(partial(pull_reviewed_card_return,**opts),deadline=deadline)
+    require(imported["contiguous_sequence"]==1)
+    require(_run_pending_exchange(partial(send_reviewed_return_ack,**opts),deadline=deadline) is True)
+    require(_run_pending_exchange(verify_legacy,deadline=deadline) is True)
+    result = _run_pending_exchange(append,deadline=deadline)
+    require(result["contiguous_sequence"] == 7)
+    return result
+
+def prepare_congregation_member_transfer(cards, *, peers, connection, credential_id, witness_key, deadline):
+    """Seal the one pending member event against the acknowledged common offer."""
+    from .desktop_outbox import _congregation_journal_offer
+
+    owned,registry,credential,authorize,_,_ = cards._haos_card_exchange
+    require(owned is connection and registry is peers and credential == credential_id and monotonic() < deadline)
+    before = authorize()
+    outbox = cards._desktop_outbox
+    with outbox.lock:
+        current = outbox.verify()
+        offer = _congregation_journal_offer(outbox.db,current,2,pending=False)
+        snapshot = _capture_snapshot(cards,peers,connection,credential_id,owned_card_profile=True,
+                                     congregation=offer,congregation_member=True)
+        stream,_ = delivery_config(cards.db)
+        event = snapshot["events"][-1]
+        batch = {key:current[key] for key in
+            ("contract_version","installation_id","peer_id","security_epoch_id","stream_id")}
+        sequence = event["stream_sequence"]
+        batch.update(from_sequence=sequence,to_sequence=sequence,events=[event])
+        body = {"batch":batch,"max_events":1,"receive_after":{"stream_id":stream,"sequence":0}}
+        request = canonical(dict(contract_version=before.contract_version,installation_id=before.desktop_id,
+            peer_id=before.portal_id,security_epoch_id=before.epoch_id,endpoint="/v1/sync/exchange",
+            request_id=event["request_id"],operation_id=event["operation_id"],
+            idempotency_key=str(uuid5(UUID(event["event_id"]),"ltm-haos-congregation-member")),
+            occurred_at=event["occurred_at"],payload_sha256=digest(body),body=body))
+        raw = canonical(snapshot)
+        require(len(raw) <= MAX_SYNC)
+        attempt = _prepare_committed_exchange(cards,peers,connection,credential_id,request,witness_key=witness_key)
+    require(monotonic() < deadline and authorize() == before)
+    return attempt,offer,raw,request
+
+
+def _next_common_member(db, state, candidates, *, publisher_id=None):
+    """Retry the exact pending member first; never replace it with a different one."""
+    import json
+    from portal.haos_congregation_member import MAX_COMMON_SEQUENCE
+
+    high = delivery_high(db)
+    sequence = state["stream_sequence"]
+    require(type(candidates) is tuple and len(set(candidates)) == len(candidates)
+            and 4 <= high <= sequence <= MAX_COMMON_SEQUENCE and sequence-high <= 1)
+    mappings = dict(db.execute("SELECT local_publisher_id,account_id FROM main.d20_accounts"))
+    if sequence != high:
+        raw, = db.execute("SELECT body FROM main.d20_events WHERE sequence=?", (sequence,)).fetchone()
+        event = json.loads(raw)
+        require(event["event_type"] == "authorization.snapshot" and event["stream_sequence"] == sequence)
+        pending = [local for local,account in mappings.items() if account == event["payload"]["account_id"]]
+        require(len(pending) == 1 and pending[0] in candidates and publisher_id in (None,pending[0]))
+        return pending[0]
+    if publisher_id is not None:
+        require(publisher_id in candidates)
+        candidates = (publisher_id,)
+    selected = next((local for local in candidates if local not in mappings),None)
+    require(selected is None or high < MAX_COMMON_SEQUENCE)
+    return selected
+
+
+def rehearse_add_congregation_member(store,accounts,journal,token,*,publisher_id=None,gate,portal_pointer,deadline):
+    """Reconcile the next existing live approval; never create or enable a Portal account."""
+    import json
+    import os
+    from .assignment_sync import _accept_committed_ack
+    from .haos_card_workspace import _open_haos_desktop_card_store
+    from .haos_reviewed_card_sender import _run_pending_exchange
+    from haos_card_authorization import stage_normal_first_card_account
+    from portal.haos_card_delivery_transport import send_shared_group_reservation_frames
+    from portal.haos_card_startup import _COMMON_MEMBER
+    from portal.haos_peer_transport import _read
+    from portal.peer_pairing import Binding
+
+    require(os.environ.get("LTM_CONGREGATION_CARD_REHEARSAL") == "1")
+
+    def exchange(link, *, peers, credential_id, witness_key, deadline):
+        observed = peers.authorize_transport(link,credential_id)
+        before = Binding(*(getattr(observed,key) for key in Binding.__dataclass_fields__)).checked()
+        link.settimeout(min(deadline-monotonic(),3))
+        link.sendall(_COMMON_MEMBER)
+        with _open_haos_desktop_card_store(link,peers=peers,credential_id=credential_id,deadline=deadline) as cards:
+            owned,registry,credential,authorize,compare,_ = cards._haos_card_exchange
+            require(owned is link and registry is peers and credential == credential_id and authorize() == before
+                    and _read(link,1,deadline) == b"1")
+            outbox = cards._desktop_outbox
+            candidates = journal.approved_common_card_members(store,accounts,token)
+            with outbox.lock:
+                current = outbox.verify()
+                selected = _next_common_member(outbox.db,current,candidates,publisher_id=publisher_id)
+                pending = current["stream_sequence"] != delivery_high(cards.db)
+            if selected is None:
+                authorize()
+                link.sendall(b"0")
+                return None
+            if not pending:
+                stage_normal_first_card_account(cards,store,accounts,journal,token,publisher_id=selected,
+                    gate=gate,portal_pointer=portal_pointer,deadline=deadline,congregation_member=True)
+            link.sendall(b"1")
+            authorize()
+            attempt,offer,raw,request = prepare_congregation_member_transfer(cards,peers=peers,
+                connection=link,credential_id=credential_id,witness_key=witness_key,deadline=deadline)
+            event = json.loads(request)["body"]["batch"]["events"][0]
+
+            def verify_member():
+                with journal.checked_live_card_target(store,accounts,token,publisher_id=selected,
+                        gate=gate,portal_pointer=portal_pointer,deadline=deadline) as (access,recheck):
+                    require((access.account_id,access.publisher_id,access.group_id) ==
+                            tuple(event["payload"][k] for k in ("account_id","publisher_id","group_id")))
+                    recheck()
+
+            verify_member()
+            response,receipt,marker = send_shared_group_reservation_frames(link,offer=offer,
+                snapshot=raw,request=request,authorize=authorize,compare_versions=compare,deadline=deadline)
+            require(marker._pair["portal"]["revision"] == receipt["proof"]["guard_revision"])
+            verify_member()
+            return _accept_committed_ack(attempt,response,receipt,recheck=authorize)
+
+    return _run_pending_exchange(exchange,deadline=deadline)
+
+
+
+def rehearse_sync_congregation_members(store,accounts,journal,token,*,gate,portal_pointer,deadline,max_transfers=4):
+    """Bound one operator-started rehearsal; preserve already committed work on retry."""
+    require(type(max_transfers) is int and 1 <= max_transfers <= 16 and monotonic() < deadline)
+    completed = 0
+    while completed < max_transfers and monotonic() < deadline:
+        receipt = rehearse_add_congregation_member(store,accounts,journal,token,
+                    gate=gate,portal_pointer=portal_pointer,deadline=deadline)
+        if receipt is None:
+            return dict(adopted=completed,up_to_date=True)
+        completed += 1
+    return dict(adopted=completed,up_to_date=False)

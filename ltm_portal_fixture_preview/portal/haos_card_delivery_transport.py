@@ -58,13 +58,14 @@ def receive_reviewed_card_frames(link, *, runtime, registry, binding, credential
 
 
 def _receive_reviewed_card_frames(link, *, registry, binding, credential_id, tls, witness_key,
-                                  deadline, pin_scope, terminal_return=False, surrender_only=False):
+                                  deadline, pin_scope, terminal_return=False, surrender_only=False, active_claim=False):
     """Read one addressed offer; release only its matching committed receipt."""
     from .haos_card_journal import _negotiate_portal_card_journal, read_card_account_revision
     from .haos_targeted_reservation import decode_targeted_offer
 
     require(callable(pin_scope) and type(terminal_return) is bool and type(surrender_only) is bool
-            and (not surrender_only or terminal_return) and monotonic()<deadline)
+            and type(active_claim) is bool and not (surrender_only and active_claim)
+            and (not (surrender_only or active_claim) or terminal_return) and monotonic()<deadline)
     require(registry.transport_binding(link,local_pin=tls.local_pin(link,binding=binding,
                 credential_id=credential_id),binding=binding) == credential_id)
     offer = _frame(link,b"T",MAX_SYNC,deadline)
@@ -91,7 +92,7 @@ def _receive_reviewed_card_frames(link, *, registry, binding, credential_id, tls
                 credential_id=credential_id,slot=slot,scope=initial,witnessed_revision=witnessed_card_revision)
             response, proof = poll_addressed_card_return(request,offer,source=source,
                 desktop_state=source.snapshot["state"],delivered_account=source.snapshot["directory_delivery_commit"],
-                _surrender_only=surrender_only,**common)
+                _surrender_only=surrender_only,_active_claim=active_claim,**common)
         else:
             response, proof = receive_reviewed_card(request,offer,snapshot,**common)
         _frame(link,b"E",MAX_SYNC,deadline,response)
@@ -117,6 +118,17 @@ def receive_reviewed_return_frames(link, *, runtime, registry, binding, credenti
         pin_scope=lambda target:pin_reviewed_card_scope(runtime,target,card_pair=binding,deadline=deadline))
 
 
+def receive_reviewed_active_claim_frames(link, *, runtime, registry, binding, credential_id, tls, witness_key,
+                                         deadline):
+    from .haos_account_runtime import HAOSAccountRuntime
+    from .haos_card_scope import pin_reviewed_card_scope
+
+    require(type(runtime) is HAOSAccountRuntime)
+    return _receive_reviewed_card_frames(link,registry=registry,binding=binding,credential_id=credential_id,
+        tls=tls,witness_key=witness_key,deadline=deadline,terminal_return=True,active_claim=True,
+        pin_scope=lambda target:pin_reviewed_card_scope(runtime,target,card_pair=binding,deadline=deadline))
+
+
 def receive_reviewed_surrender_frames(link, *, runtime, registry, binding, credential_id, tls, witness_key,
                                       deadline):
     from .haos_account_runtime import HAOSAccountRuntime
@@ -129,13 +141,22 @@ def receive_reviewed_surrender_frames(link, *, runtime, registry, binding, crede
 
 
 def receive_reviewed_closing_ack_frames(link, *, runtime, registry, binding, credential_id, tls,
-                                        witness_key, deadline, release=False):
-    """Private addressed return ACK or exact release on the authenticated card link."""
-    from uuid import uuid4
+                                        witness_key, deadline, release=False, active_claim=False):
+    """Private addressed claim/return ACK or exact release on the authenticated card link."""
     from .haos_account_runtime import HAOSAccountRuntime
+    from .haos_card_scope import pin_reviewed_card_scope
+
+    require(type(runtime) is HAOSAccountRuntime)
+    return _receive_reviewed_ack_frames(link,registry=registry,binding=binding,credential_id=credential_id,tls=tls,
+        witness_key=witness_key,deadline=deadline,release=release,active_claim=active_claim,
+        pin_scope=lambda target:pin_reviewed_card_scope(runtime,target,card_pair=binding,deadline=deadline))
+
+
+def _receive_reviewed_ack_frames(link, *, registry, binding, credential_id, tls, witness_key, deadline,
+                                 pin_scope, release=False, active_claim=False):
+    from uuid import uuid4
     from .haos_card_journal import _negotiate_portal_card_journal, read_card_account_revision
     from .haos_card_provision import read_card_slot
-    from .haos_card_scope import pin_reviewed_card_scope
     from .haos_card_source import ReviewedCardSource
     from .haos_targeted_reservation import decode_targeted_offer
     from .haos_targeted_intake import poll_addressed_card_return
@@ -144,12 +165,12 @@ def receive_reviewed_closing_ack_frames(link, *, runtime, registry, binding, cre
         require(monotonic()<deadline and registry.transport_binding(link,
             local_pin=tls.local_pin(link,binding=binding,credential_id=credential_id),binding=binding)==credential_id)
 
-    require(type(runtime) is HAOSAccountRuntime and type(release) is bool)
+    require(callable(pin_scope) and type(release) is type(active_claim) is bool and not (release and active_claim))
     authorize()
     offer = _frame(link,b"T",MAX_SYNC,deadline)
     packed = _frame(link,b"O",MAX_SYNC,deadline)
     target,_ = decode_targeted_offer(offer)
-    with pin_reviewed_card_scope(runtime,target,card_pair=binding,deadline=deadline) as scope:
+    with pin_scope(target) as scope:
         initial = scope.current()
         revision = read_card_account_revision(link,registry=registry,binding=binding,
             credential_id=credential_id,tls=tls,scope=initial,expected_watermark=4)
@@ -165,7 +186,7 @@ def receive_reviewed_closing_ack_frames(link, *, runtime, registry, binding, cre
             delivered_account=source.snapshot["directory_delivery_commit"],registry=registry,binding=binding,
             credential_id=credential_id,tls=tls,connection=link,witness_key=witness_key,read_live_scope=scope.current,
             witnessed_card_revision=revision,deadline=deadline,
-            **({"_release":(wire,challenge)} if release else {"_closing":(wire,challenge)}))
+            **({"_release":(wire,challenge)} if release else {"_closing":(wire,challenge),"_claim_ack":active_claim}))
         response, proof = result if release else (result,None)
         _negotiate_portal_card_journal(link,registry=registry,binding=binding,credential_id=credential_id,
                                        tls=tls,deadline=deadline)
@@ -364,10 +385,15 @@ def receive_shared_group_reservation_frames(link, *, runtime, registry, binding,
 
 
 def _receive_shared_member_frames(link, *, registry, binding, credential_id, tls,
-                                  witness_key, deadline, pin_scope):
+                                  witness_key, deadline, pin_scope, congregation=False):
     """Import a separately authorized member into an already paired card journal."""
     from .haos_card_journal import _negotiate_portal_card_journal
     from .haos_shared_member_intake import accept_shared_member, member_evidence
+
+    require(type(congregation) is bool)
+    if congregation:
+        from .haos_congregation_member import accept_congregation_member as accept_shared_member
+        from .haos_congregation_member import congregation_member_evidence as member_evidence
 
     def authorize():
         require(monotonic() < deadline and registry.transport_binding(link,
@@ -405,6 +431,17 @@ def receive_shared_member_frames(link, *, runtime, registry, binding, credential
     require(type(runtime) is HAOSAccountRuntime)
     return _receive_shared_member_frames(link,registry=registry,binding=binding,credential_id=credential_id,
         tls=tls,witness_key=witness_key,deadline=deadline,
+        pin_scope=lambda target:pin_card_account_scope(runtime,target,card_pair=binding,deadline=deadline))
+
+
+def receive_congregation_member_frames(link, *, runtime, registry, binding, credential_id, tls,
+                                       witness_key, deadline):
+    from .haos_account_runtime import HAOSAccountRuntime
+    from .haos_card_scope import pin_card_account_scope
+
+    require(type(runtime) is HAOSAccountRuntime)
+    return _receive_shared_member_frames(link,registry=registry,binding=binding,
+        credential_id=credential_id,tls=tls,witness_key=witness_key,deadline=deadline,congregation=True,
         pin_scope=lambda target:pin_card_account_scope(runtime,target,card_pair=binding,deadline=deadline))
 
 

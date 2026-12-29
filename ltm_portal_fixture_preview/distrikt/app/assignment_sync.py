@@ -69,7 +69,7 @@ def capture_synthetic_snapshot(store, peer_store, connection, credential_id, *, 
 
 def _capture_snapshot(store, peer_store, connection, credential_id, *, targeted=None, shared_group=None,
                       owned_card_profile=False, pending_owned_card=False, terminal_return=False, shared_member=False,
-                      next_targeted_span=False, addressed_release=False):
+                      next_targeted_span=False, addressed_release=False, congregation=None, congregation_member=False):
     require(type(terminal_return) is bool and (not terminal_return or (owned_card_profile and not pending_owned_card)))
     require(type(addressed_release) is bool and (not addressed_release or
             (terminal_return and type(targeted) is bytes and shared_group is None and not next_targeted_span)))
@@ -77,6 +77,11 @@ def _capture_snapshot(store, peer_store, connection, credential_id, *, targeted=
             (shared_group is not None and terminal_return and not pending_owned_card)))
     require(shared_group is None or (type(shared_group) is bytes and targeted is None
             and owned_card_profile and pending_owned_card != terminal_return))
+    require(type(congregation_member) is bool and (not congregation_member or congregation is not None
+            and pending_owned_card is False))
+    require(congregation is None or (type(congregation) is bytes and targeted is shared_group is None
+            and owned_card_profile is True and type(pending_owned_card) is bool
+            and not any((terminal_return,shared_member,next_targeted_span,addressed_release))))
     outbox = store._desktop_outbox
     require(type(outbox) is DesktopOutbox)
     binding = peer_store.authorize_transport(connection, credential_id)
@@ -88,7 +93,33 @@ def _capture_snapshot(store, peer_store, connection, credential_id, *, targeted=
                 (binding.desktop_id,binding.portal_id,binding.epoch_id,binding.contract_version))
         group_scope = None
         extended_history = False
-        if shared_group is not None:
+        legacy = None
+        if congregation is not None:
+            from desktop_outbox import _common_append_predecessor,_congregation_journal_offer
+            from portal.haos_congregation_member import MAX_COMMON_SEQUENCE
+            from portal.haos_congregation_reservation import decode_congregation_offer
+
+            _,common_batch = decode_congregation_offer(congregation)
+            common_first,common_last = common_batch["from_sequence"],common_batch["to_sequence"]
+            high = delivery_high(outbox.db)
+            require((common_first,common_last) in ((2,4),(5,7)))
+            if common_first == 5:
+                require(not congregation_member and (current["stream_sequence"],high) ==
+                        (7,4 if pending_owned_card else 7))
+                _,_,legacy = _common_append_predecessor(outbox.db,current)
+            else:
+                require((current["stream_sequence"],high) == ((high+1,high) if congregation_member else
+                         (4,1) if pending_owned_card else (high,high))
+                        and (pending_owned_card or 4 <= high <= MAX_COMMON_SEQUENCE)
+                        and current["stream_sequence"] <= MAX_COMMON_SEQUENCE)
+                extended_history = high >= 5
+            require(congregation == _congregation_journal_offer(outbox.db,current,common_first,pending=pending_owned_card))
+            if not pending_owned_card:
+                require(outbox.db.execute("""SELECT 1 FROM main.d21_delivery
+                    WHERE first_sequence=? AND last_sequence=? AND batch_sha256=?""",
+                    (common_first,common_last,hashlib.sha256(congregation).hexdigest())).fetchone() is not None)
+            require_shared_range(outbox.db,1,1)
+        elif shared_group is not None:
             from portal.haos_shared_reservation import decode_shared_group_offer, encode_shared_reservation
 
             from portal.peer_pairing import Binding
@@ -186,16 +217,45 @@ def _capture_snapshot(store, peer_store, connection, credential_id, *, targeted=
                 # imported Portal loan or completion records back to Portal.
                 inbound = []
 
+            if congregation is not None and inbound:
+                from portal.haos_congregation_claim_progress import check_common_claim_events
+
+                if legacy is not None:
+                    require(len(inbound) in ((1,) if pending_owned_card else (1,2))
+                            and inbound[0][0] == 1 and json.loads(inbound[0][1]) == legacy["claim"])
+                    inbound = inbound[1:]
+                if inbound:
+                    require(not pending_owned_card and not congregation_member and len(inbound) == 1)
+                    audience,_ = decode_congregation_offer(congregation)
+                    seq,raw,_ = inbound[0]
+                    claim = json.loads(raw)
+                    payload = claim["payload"]
+                    require(seq == (2 if legacy else 1) and outbox.db.execute("""SELECT 1 FROM main.d20_accounts
+                        WHERE publisher_id=? AND account_id=?""",(payload["publisher_id"],payload["account_id"])).fetchone())
+                    check_common_claim_events([claim],audience=audience,account_id=payload["account_id"],
+                                              publisher_id=payload["publisher_id"],stream=delivery_config(outbox.db)[0],
+                                              sequence=seq)
+                inbound = []
+
             event = events[0]
             body = event["payload"]
             admin = [event["event_id"]]
             wanted_accounts = [(body["account_id"],body["publisher_id"])]
-            if shared_member or extended_history:
+            if congregation is not None:
+                for index,extra in enumerate(events[common_last:],start=common_last+1):
+                    extra_body = extra["payload"]
+                    require(extra["event_type"] == "authorization.snapshot" and extra["stream_sequence"] == index
+                            and extra_body["enabled"] is True and extra_body["role"] == "publisher"
+                            and all(extra_body["account_id"] != a and extra_body["publisher_id"] != p
+                                    for a,p in wanted_accounts))
+                    admin.append(extra["event_id"])
+                    wanted_accounts.append((extra_body["account_id"],extra_body["publisher_id"]))
+            elif shared_member or extended_history:
                 extra = events[-1]
                 extra_body = extra["payload"]
                 require(extra["event_type"] == "authorization.snapshot" and extra["stream_sequence"] == 5
                         and extra_body["enabled"] is True and extra_body["role"] == "publisher"
-                        and extra_body["group_id"] == group_scope.group_id
+                        and (congregation is not None or extra_body["group_id"] == group_scope.group_id)
                         and extra_body["account_id"] != body["account_id"]
                         and extra_body["publisher_id"] != body["publisher_id"])
                 admin.append(extra["event_id"])
@@ -203,26 +263,40 @@ def _capture_snapshot(store, peer_store, connection, credential_id, *, targeted=
             require(event["event_type"] == "authorization.snapshot" and sorted(directory_admin) == sorted(admin)
                     and body["enabled"] is True and body["role"] == "publisher"
                     and not any((inbound,decisions,updates)))
-            if group_scope is None:
+            if congregation is not None:
+                require(len(cards) == (2 if legacy is not None else 1) and all(c[1] == "reserved" for c in cards))
+            elif group_scope is None:
                 require((body["account_id"],body["publisher_id"],body["group_id"],body["auth_revision"])
                         == (recipient.account_id,recipient.publisher_id,recipient.group_id,recipient.authorization_revision))
             else:
                 require(body["group_id"] == group_scope.group_id)
             mappings = [tuple(row) for row in outbox.db.execute(
-                "SELECT account_id,publisher_id FROM main.d20_accounts LIMIT 3")]
+                "SELECT account_id,publisher_id FROM main.d20_accounts LIMIT ?",(len(wanted_accounts)+1,))]
             require(sorted(mappings) == sorted(wanted_accounts))
             prior = outbox.db.execute("SELECT commit_id FROM main.d21_delivery WHERE first_sequence=1 AND last_sequence=1").fetchone()
-            commit = outbox.db.execute("SELECT commit_id FROM main.d21_delivery WHERE first_sequence=2 AND last_sequence=4").fetchone()
+            span = (common_first,common_last) if congregation is not None else (2,4)
+            commit = outbox.db.execute("SELECT commit_id FROM main.d21_delivery WHERE first_sequence=? AND last_sequence=?",
+                                       span).fetchone()
             require(prior is not None and (commit is None if pending_owned_card else commit is not None))
             now = datetime.now(timezone.utc)
             issued, expires = (datetime.fromisoformat(body[k]) for k in ("issued_at","expires_at"))
             require(issued <= now and issued < expires)
-            if not terminal_return:
+            if not terminal_return and congregation is None:
                 require(now < expires)  # First delivery still needs the original live D66 proof.
             # The terminal/normal browser exchange carries an already acknowledged
             # prefix as history. Portal requires a separate current account check.
             owned = {"directory_delivery_commit":(prior if pending_owned_card else commit)[0]}
-            if extended_history:
+            if legacy is not None:
+                owned["legacy_predecessor"] = legacy
+                owned["directory_delivery_commit"] = prior[0]
+                if not pending_owned_card:
+                    owned["common_delivery_commit"] = commit[0]
+            elif congregation is not None and extended_history:
+                delivered_members = outbox.db.execute("""SELECT first_sequence,last_sequence,commit_id
+                    FROM main.d21_delivery WHERE first_sequence BETWEEN 5 AND ? ORDER BY first_sequence""",(high,)).fetchall()
+                require([(a,b) for a,b,_ in delivered_members] == [(n,n) for n in range(5,high+1)])
+                owned["common_member_commits"] = [c for _,_,c in delivered_members]
+            elif extended_history:
                 delivered_member = outbox.db.execute("""SELECT commit_id FROM main.d21_delivery
                     WHERE first_sequence=5 AND last_sequence=5""").fetchone()
                 require(delivered_member is not None)
@@ -249,6 +323,7 @@ class _SyntheticAttempt:
     targeted: bytes | None
     shared: bytes | None = None
     shared_followup: bool = False
+    congregation: bytes | None = None
 
 
 def read_synthetic_batch(store,peer_store,connection,credential_id,*,limit=100):
@@ -335,7 +410,7 @@ def _prepare_exchange(store,peer_store,connection,credential_id,raw,*,witness_ke
                                        witness_key=witness_key,targeted=targeted)
 
 
-def _prepare_committed_exchange(store,peer_store,connection,credential_id,raw,*,witness_key,targeted=None,shared=None,shared_followup=False):
+def _prepare_committed_exchange(store,peer_store,connection,credential_id,raw,*,witness_key,targeted=None,shared=None,shared_followup=False,congregation=None):
     require(type(raw) is bytes and type(shared_followup) is bool
             and (not shared_followup or targeted is None and type(shared) is bytes))
     wall,mono = time.time(),elapsed()
@@ -355,12 +430,14 @@ def _prepare_committed_exchange(store,peer_store,connection,credential_id,raw,*,
                 (binding.desktop_id,binding.portal_id,binding.epoch_id,binding.contract_version))
         require(all(message[k] == current[k] for k in ("installation_id","peer_id","security_epoch_id","contract_version")))
         first,last = batch["from_sequence"],batch["to_sequence"]
-        saved_batch,delivery_hash = delivery_batch(outbox.db,current,first,last,targeted,shared=shared,shared_followup=shared_followup)
+        saved_batch,delivery_hash = delivery_batch(outbox.db,current,first,last,targeted,shared=shared,shared_followup=shared_followup,
+                                                   congregation=congregation)
         require(batch == saved_batch)
         portal_stream,key_hash = delivery_config(outbox.db)
         require(type(witness_key) is bytes and len(witness_key) == 32
                 and hashlib.sha256(witness_key).hexdigest() == key_hash
-                and message["body"]["receive_after"] == {"stream_id":portal_stream,"sequence":0})
+                and message["body"]["receive_after"] == {"stream_id":portal_stream,
+                    "sequence":int(congregation is not None and first == 5)})
         high = delivery_high(outbox.db)
         if first == high+1:
             if targeted is not None:
@@ -369,12 +446,16 @@ def _prepare_committed_exchange(store,peer_store,connection,credential_id,raw,*,
             if shared is not None:
                 from desktop_outbox import shared_group_offer
                 require(shared == shared_group_offer(outbox.db,current,first,pending=True,followup=shared_followup))
+            if congregation is not None:
+                from desktop_outbox import _congregation_journal_offer
+
+                require(congregation == _congregation_journal_offer(outbox.db,current,first))
         else:
             require(outbox.db.execute("""SELECT 1 FROM main.d21_delivery
                 WHERE first_sequence=? AND last_sequence=? AND batch_sha256=?""",
                 (first,last,delivery_hash)).fetchone() is not None)
     peer_store.deadlines.check(window,peer_store.clock())
-    return _SyntheticAttempt(store,peer_store,connection,binding,raw,wall,mono,window,portal_stream,witness_key,targeted,shared,shared_followup)
+    return _SyntheticAttempt(store,peer_store,connection,binding,raw,wall,mono,window,portal_stream,witness_key,targeted,shared,shared_followup,congregation)
 
 
 def accept_synthetic_ack(attempt,response_raw,receipt):
@@ -423,6 +504,10 @@ def _accept_committed_ack(attempt,response_raw,receipt,*,recheck=None):
         require(callable(recheck))
         fields.add("shared_offer_sha256")
         require(witness.get("shared_offer_sha256") == hashlib.sha256(attempt.shared).hexdigest())
+    if attempt.congregation is not None:
+        require(callable(recheck))
+        fields.add("congregation_offer_sha256")
+        require(witness.get("congregation_offer_sha256") == hashlib.sha256(attempt.congregation).hexdigest())
     require(witness.keys() == fields
             and (witness["desktop_id"],witness["portal_id"],witness["epoch_id"],witness["contract_version"],
                  witness["credential_id"],witness["desktop_pin"],witness["portal_pin"]) ==
@@ -434,7 +519,8 @@ def _accept_committed_ack(attempt,response_raw,receipt,*,recheck=None):
             and type(witness["guard_db_sha256"]) is str and len(witness["guard_db_sha256"]) == 64
             and all(c in "0123456789abcdef" for c in witness["guard_db_sha256"]))
     evidence = SyntheticDeliveryEvidence(attempt.request,response_raw,canonical(witness),signature,attempt.witness_key,
-                                         attempt.wall,attempt.mono,final_check,attempt.targeted,attempt.shared,attempt.shared_followup)
+                                         attempt.wall,attempt.mono,final_check,attempt.targeted,attempt.shared,attempt.shared_followup,
+                                         attempt.congregation)
     with store.transaction():
         outbox.stage_delivery(evidence)
     final_check()
