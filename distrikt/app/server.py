@@ -656,7 +656,7 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
             if self.path in ('/api/portal/card-plan','/api/portal/card-preview','/api/portal/card-issue'):
                 from desktop_outbox import OutboxQuarantined
                 from haos_publisher_approvals import CardRecipientApprovalUnavailable
-                from portal.card_diagnostics import observe_desktop_card_failure
+                from portal.card_diagnostics import emit_card_event, observe_desktop_card_failure
 
                 code, callback = {
                     '/api/portal/card-plan': ('LTM-CARD-301', self.server.haos_card_plan_save),
@@ -673,6 +673,7 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                     with observe_desktop_card_failure(code, classify=classify):
                         if (not self.server.profiles.enabled or not self.profile_user
                                 or self.profile_user.get('desk_only') or not callable(callback)):
+                            emit_card_event("desktop", "LTM-CARD-336", "rejected")
                             raise PermissionError()
                         result = callback(self.profile_token(),data)
                 except CardRecipientApprovalUnavailable:

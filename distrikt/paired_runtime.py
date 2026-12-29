@@ -113,6 +113,11 @@ _NORMAL_PREVIOUS_PROFILE_ADMISSIONS = {
                       "cca068092e423dfb159569427cb2dff742f860e1",
                       "00ed12ad0ca11febaa4dbb14a013695bbf4ad6d7",
                       "7ec35ce9450ed748133bffc5da91b3bd2e16deef"),
+    "2.0.0-beta.17": ("8fe2157002799452d608603c3bc0ea5ce72d30cb",
+                      "cca068092e423dfb159569427cb2dff742f860e1",
+                      "00ed12ad0ca11febaa4dbb14a013695bbf4ad6d7",
+                      "7ec35ce9450ed748133bffc5da91b3bd2e16deef",
+                      "d4d3a69403ce9dbc2ee34abc04da40d912875138"),
 }
 
 

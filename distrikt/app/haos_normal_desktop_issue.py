@@ -373,12 +373,19 @@ def _portal_card_outline(card, *, planning=False):
     return valid_polygon(polygon,limit=5000)
 
 
-def _check_first_card_content(store, card):
+def _check_first_card_content(store, card, *, common_publication=False):
     # The first-card transfer cannot carry existing DNC entries. Check this
     # before creating the short-lived account journal event, not after.
     if store.db.execute("""SELECT 1 FROM ib.records WHERE deleted_at IS NULL
         AND json_extract(payload,'$.card_id')=? LIMIT 1""",(card["id"],)).fetchone() is not None:
+        if common_publication:
+            raise ValueError("Kortet har IB-oplysninger og kan ikke gøres ledigt i Portal med denne beta. Behold papirkortet i omløb.")
         raise ValueError("Kortet har IB-oplysninger, som denne beta ikke kan overføre ved digital udlevering. Behold papirkortet i omløb.")
+    if common_publication:
+        try:
+            return _portal_card_outline(card)
+        except (ValueError, PermissionError, TypeError) as error:
+            raise ValueError("Tegn og gem en gyldig distriktsgrænse, før kortet gøres ledigt i Portal.") from error
     return _portal_card_outline(card)
 
 
@@ -929,23 +936,33 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
         direct = type(request) is dict and request.keys()=={"card_id","publish_common"}
         if direct:
             from functools import partial
-            from distrikt.app.haos_congregation_card_sender import choose_congregation_publication_member
+            from distrikt.app.haos_congregation_card_sender import (
+                CommonPublicationAnchorUnavailable,choose_congregation_publication_member)
             from distrikt.app.haos_reviewed_card_sender import _run_pending_exchange
             from haos_card_offer import _eligible_card
 
-            require(request["publish_common"] is True and common_rehearsal and available())
+            from portal.card_diagnostics import observe_common_preflight
+
             with store.lock:
-                _eligible_card(store,request["card_id"])
-                selected_card = store.require("cards",request["card_id"])
-                _check_first_card_content(store,selected_card)
-                require(not _paper_fence(deployment_root,request["card_id"]))
-            approved = journal.approved_common_card_members(store,accounts,token)
-            if not approved:
-                raise ValueError("Ingen eksisterende Portal-adgang kunne bruges til at gøre kortet ledigt.")
+                with observe_common_preflight("desktop","LTM-CARD-332"):
+                    require(request["publish_common"] is True and common_rehearsal)
+                    if not available():
+                        raise ValueError("Den eksisterende kortudlevering skal afklares, før et nyt kort kan gøres ledigt. Intet kort er reserveret.")
+                    _eligible_card(store,request["card_id"])
+                    require(not _paper_fence(deployment_root,request["card_id"]))
+                with observe_common_preflight("desktop","LTM-CARD-335"):
+                    _check_first_card_content(store,store.require("cards",request["card_id"]),common_publication=True)
+            with observe_common_preflight("desktop","LTM-CARD-333"):
+                approved = journal.approved_common_card_members(store,accounts,token)
+                if not approved:
+                    raise ValueError("Ingen eksisterende Portal-adgang kunne bruges til at gøre kortet ledigt.")
             require(active.acquire(blocking=False))
             try:
-                publisher_id = _run_pending_exchange(partial(choose_congregation_publication_member,
-                    approved=approved,appending=append_predecessor() is not None),deadline=monotonic()+7)
+                with observe_common_preflight("desktop","LTM-CARD-334"):
+                    publisher_id = _run_pending_exchange(partial(choose_congregation_publication_member,
+                        approved=approved,appending=append_predecessor() is not None),deadline=monotonic()+7)
+            except CommonPublicationAnchorUnavailable:
+                raise
             except (OSError,ValueError,TypeError,RuntimeError) as error:
                 raise ValueError("Portal kunne ikke bekræfte den fælles kortliste. Intet kort er reserveret.") from error
             finally:
@@ -969,10 +986,10 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
         prepared_catalog = catalog_ready() if catalog else None
         require((catalog and request["catalog_followup"] is True and prepared_catalog is not None)
                 or expand or (not catalog and (first_available() or
-                    ("second_publisher_id" not in request and append_predecessor() is not None))))
+                    (direct and append_predecessor() is not None))))
         shared = "second_publisher_id" in request
         second = request.get("second_publisher_id")
-        common = common_rehearsal and not (shared or catalog or expand)
+        common = direct
         predecessor = append_predecessor() if common else None
         if shared and (type(second) is not str or second == request["publisher_id"]):
             raise ValueError("Vælg to forskellige brugere fra samme gruppe.")
@@ -987,10 +1004,9 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
                 require(prepared_catalog[1].group==target.group_id and
                         target.card_id in _planned_portal_cards(store.require("settings","config"))
                         and not _paper_fence(deployment_root,target.card_id))
-            if expand or common:
-                if not direct and target.card_id not in _planned_portal_cards(store.require("settings","config")):
-                    raise ValueError("Klargør det valgte kort til Portal i Distrikter, før det udleveres digitalt.")
-                require(not _paper_fence(deployment_root,target.card_id))
+            if expand:
+                require(target.card_id in _planned_portal_cards(store.require("settings","config")))
+            require(not _paper_fence(deployment_root,target.card_id))
             if shared:
                 if (alternate.group_id != target.group_id or alternate.workspace_revision != store.revision
                         or alternate.account_id == target.account_id):
@@ -1134,7 +1150,7 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
             require(type(pointer) is VersionPointer and pointer.role == "portal")
             phase = "card-delivery"
             args = dict(publisher_id=publisher_id,expected=target,paper_removed=True,gate=gate,portal_pointer=pointer)
-            common = common_rehearsal and second is None
+            common = common_preview
             if appending:
                 from distrikt.app.haos_congregation_card_sender import rehearse_append_congregation_offer
 
@@ -1206,7 +1222,7 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
         store,accounts,deployment_root,token,data)
     server.haos_card_plan_ids = lambda: _planned_portal_cards(store.require("settings","config"))
     server.haos_card_offer_preview,server.haos_card_offer_issue = prepare,send
-    server.haos_card_offer_available = available
+    server.haos_card_offer_available = first_available
     server.haos_common_publication_available = lambda: common_rehearsal and available()
     server.haos_catalog_issue_available = lambda:catalog_ready() is not None
     if catalog_followup_opt_in:

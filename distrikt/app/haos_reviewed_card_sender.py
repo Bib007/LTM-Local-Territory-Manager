@@ -106,6 +106,7 @@ def deliver_pending_reviewed_card(*, deadline):
 def _run_pending_exchange(exchange, *, deadline):
     """Use only the configured add-on link, with a bounded relay budget."""
     import socket
+    from contextlib import ExitStack
     from concurrent.futures import ThreadPoolExecutor
 
     from distrikt.app.haos_peer_registry import HAOSDesktopCardPeerRegistry
@@ -114,26 +115,37 @@ def _run_pending_exchange(exchange, *, deadline):
     from portal.haos_peer_transport import _addresses, _paths, _relay
     from portal.peer_tls import private_key_path
 
+    from portal.card_diagnostics import observe_common_preflight
+
     require(type(deadline) in (float,int) and monotonic() < deadline)
     deadline = min(deadline,monotonic()+7)
-    peers = HAOSDesktopCardPeerRegistry()
-    current = peers.transport_credential()
-    initial = peers.binding(current)
-    desktop,portal = _addresses()
-    with open(private_key_path(DESKTOP/"card-startup-receipt.key"),"rb") as file:
-        key = file.read(33)
-    require(len(key) == 32)
+    with observe_common_preflight("desktop","LTM-CARD-337"):
+        desktop,portal = _addresses()
+    with observe_common_preflight("desktop","LTM-CARD-339"):
+        peers = HAOSDesktopCardPeerRegistry()
+        current = peers.transport_credential()
+        initial = peers.binding(current)
+        with open(private_key_path(DESKTOP/"card-startup-receipt.key"),"rb") as file:
+            key = file.read(33)
+        require(len(key) == 32)
+
+    def relay_checked(listener):
+        with observe_common_preflight("desktop","LTM-CARD-338"):
+            _relay(listener,desktop,portal,deadline,port=_CARD_PORT,
+                   byte_budget=4*MAX_SYNC+512*1024)
+
     with socket.socket() as listener:
-        listener.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
-        listener.bind(("127.0.0.1",initial.port))
-        listener.listen(1)
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            # Three input frames, one response frame, receipt and bounded TLS overhead.
-            relay = pool.submit(_relay,listener,desktop,portal,deadline,port=_CARD_PORT,
-                                byte_budget=4*MAX_SYNC+512*1024)
-            with peers.open_transport(current,**_paths(DESKTOP/"desktop-peer")) as link:
+        with observe_common_preflight("desktop","LTM-CARD-338"):
+            listener.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+            listener.bind(("127.0.0.1",initial.port))
+            listener.listen(1)
+        with ThreadPoolExecutor(max_workers=1) as pool, ExitStack() as stack:
+            relay = pool.submit(relay_checked,listener)
+            with observe_common_preflight("desktop","LTM-CARD-339"):
+                link = stack.enter_context(peers.open_transport(current,**_paths(DESKTOP/"desktop-peer")))
                 require(peers.authorize_transport(link,current) == initial)
-                result = exchange(link,peers=peers,credential_id=current,witness_key=key,deadline=deadline)
+            result = exchange(link,peers=peers,credential_id=current,witness_key=key,deadline=deadline)
+            stack.close()
             relay.result(timeout=max(.1,deadline-monotonic()))
     return result
 

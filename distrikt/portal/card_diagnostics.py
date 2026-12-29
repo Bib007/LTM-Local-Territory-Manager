@@ -34,6 +34,18 @@ _CODES = {
     "LTM-CARD-329": "portal-common-watermark",
     "LTM-CARD-330": "portal-common-previous-loan",
     "LTM-CARD-331": "portal-common-peer-authorization",
+    "LTM-CARD-332": "desktop-common-card-eligibility",
+    "LTM-CARD-333": "desktop-common-approved-accounts",
+    "LTM-CARD-334": "desktop-common-readiness-handshake",
+    "LTM-CARD-335": "desktop-common-card-content",
+    "LTM-CARD-336": "desktop-card-route-access",
+    "LTM-CARD-337": "desktop-card-private-address",
+    "LTM-CARD-338": "desktop-card-relay",
+    "LTM-CARD-339": "desktop-card-peer-connection",
+    "LTM-CARD-340": "desktop-common-journal-history",
+    "LTM-CARD-341": "desktop-common-journal-account",
+    "LTM-CARD-342": "desktop-common-journal-verification",
+    "LTM-CARD-343": "desktop-common-portal-reply",
 }
 _RESULTS = frozenset({
     "ok", "not-confirmed", "rejected", "journal-unconfirmed", "stage-failed",

@@ -3082,10 +3082,10 @@ async function submitOrdinaryIssue(form, fields, fd){
   !form.querySelector('[name="additional_card_id"]');
  const preview=await (await api('/api/portal/card-preview',{card_id:chosen.id,publisher_id:matches[0].id})).json();
  if(!exact())return;
- if(![preview?.card,preview?.publisher,preview?.confirmation].every(value=>typeof value==='string'&&value))
-  throw new RequestError('Portal kunne ikke bekræfte kortet.');
- const destination=preview.audience==='congregation'?I18n.text('Fælles kortliste i Portal'):preview.publisher;
- if(!window.confirm(preview.card+' · '+destination+'\n'+I18n.text('Bekræft, at papirkortet er taget ud af omløb.')))return;
+ if(preview?.audience!==undefined||
+    ![preview?.card,preview?.publisher,preview?.confirmation].every(value=>typeof value==='string'&&value))
+  throw new RequestError('Portal kunne ikke bekræfte kortet til den valgte forkynder.');
+ if(!window.confirm(preview.card+' · '+preview.publisher+'\n'+I18n.text('Bekræft, at papirkortet er taget ud af omløb.')))return;
  if(!exact())return;
  const result=await (await api('/api/portal/card-issue',{confirmation:preview.confirmation,paper_removed:true})).json();
  if(result?.status==='not_sent'){
