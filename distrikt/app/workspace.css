@@ -712,3 +712,6 @@ html[data-theme=light] .recap{--recap-in:#216346}
 .issueQueuePanel li{display:flex;align-items:center;justify-content:space-between;gap:8px 14px;flex-wrap:wrap;padding:9px 0;border-top:1px solid var(--line);overflow-wrap:anywhere}
 .issueQueuePanel .actions{gap:6px;margin:0}
 .issueQueuePanel small{color:var(--muted)}
+
+.freeNumberRanges{list-style:none;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,8rem),1fr));gap:.5rem}
+.freeNumberRanges li{padding:.35rem .55rem;border:1px solid var(--line);border-radius:.5rem;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}

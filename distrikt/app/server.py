@@ -346,6 +346,8 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
             if path=='/api/state':
                 self.server.store.purge_expired()
                 return self.send(self.server.app_state(self.profile_token()))
+            if path=='/api/cards/free-numbers':
+                return self.send(self.server.store.free_public_numbers(),headers={'Cache-Control':'no-store'})
             if path=='/api/storage':return self.send(self.server.store.storage_info())
             if path=='/api/runtime/status':return self.send(self.server.runtime_status.status())
             if path=='/api/update-check':

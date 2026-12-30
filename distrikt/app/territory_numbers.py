@@ -76,6 +76,22 @@ def collisions(active, deleted, changes):
 
 
 class TerritoryNumbering:
+    def free_public_numbers(self):
+        """Return inclusive gaps without enumerating individual unused numbers."""
+        with self.lock:
+            cards = self.all('cards') + self.all('cards', deleted=True)
+        used = {int(card['number']) for card in cards if re.fullmatch(r'[0-9]{1,30}', card['number'])}
+        used.discard(0)
+        occupied = sorted(used)
+        ranges = []
+        next_free = 1
+        for number in occupied:
+            if number > next_free:
+                ranges.append([str(next_free), str(number - 1)])
+            next_free = number + 1
+        last = occupied[-1] if occupied else 0
+        return {'last': str(last), 'count': str(last - len(occupied)), 'ranges': ranges}
+
     def numbering_area(self, action, data):
         area = self.require("settings", data.get("area_id"))
         if area.get("entity") or area["id"] == "config":

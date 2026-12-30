@@ -1022,6 +1022,41 @@ class ProfilesIntegrationTests(unittest.TestCase):
         self.value('/api/profiles/roles/save',{'id':role,'name':'Fiktiv rolle','permissions':[]},self.admin)
         self.assertIsNone(self.state(reader)['backup_status'])
 
+    def test_backup_export_can_be_assigned_to_a_regular_role(self):
+        reader,role,_=self.reader(['backup.export'])
+        url='/api/export/backup'
+        with self.assertRaises(urllib.error.HTTPError) as denied:self.request(url,session=reader)
+        self.assertEqual(denied.exception.code,403)
+        rights=sorted(GET[url])
+        self.value('/api/profiles/roles/save',{'id':role,'name':'Fiktiv rolle','permissions':rights},self.admin)
+        with self.request(url,session=reader) as response:
+            with zipfile.ZipFile(io.BytesIO(response.read())) as archive:
+                self.assertIn('kort.sqlite3',archive.namelist())
+        self.value('/api/profiles/roles/save',{'id':role,'name':'Fiktiv rolle',
+                   'permissions':[right for right in rights if right!='backup.export']},self.admin)
+        with self.assertRaises(urllib.error.HTTPError) as revoked:self.request(url,session=reader)
+        self.assertEqual(revoked.exception.code,403)
+
+    def test_available_public_numbers_consider_archived_and_recoverable_cards(self):
+        viewer,_,_=self.reader(['cards.view'])
+        url='/api/cards/free-numbers'
+        self.assertEqual(self.value(url,session=viewer),{'last':'0','count':'0','ranges':[]})
+        for number in ['1','04','6','7A','90071992547409930']:
+            ident=self.store.mutate('card.save',{'number':number,'temporary':True})['id']
+            if number=='04':
+                with self.store.transaction():
+                    self.store.put('cards',{**self.store.require('cards',ident),'archived':True})
+            if number=='6':
+                self.store.mutate('delete',{'module':'cards','id':ident})
+        before=self.store.revision
+        self.assertEqual(self.value(url,session=viewer),{
+            'last':'90071992547409930','count':'90071992547409926',
+            'ranges':[['2','3'],['5','5'],['7','90071992547409929']],
+        })
+        self.assertEqual(self.store.revision,before)
+        with self.assertRaises(urllib.error.HTTPError) as denied:self.request(url)
+        self.assertEqual(denied.exception.code,401)
+
     def test_connection_and_sharing_permissions_expose_only_their_own_status(self):
         reader,role,_=self.reader(['connections.manage'])
         self.value('/api/connections/drive/enable',{'enabled':True},reader)

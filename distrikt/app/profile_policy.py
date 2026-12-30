@@ -19,6 +19,7 @@ HISTORY_IMPORT_PERMISSIONS=('cards.view','cards.edit','loans.view','loans.manage
 GET={
  '/api/desk-schedule':(),
  '/api/state':(), '/api/profiles/guide':(), '/api/profiles/session':(), '/api/profiles/conflicts':(),
+ '/api/cards/free-numbers':('cards.view',),
  '/api/profiles/admin':(), '/api/profiles/online':('presence.view',),
  '/api/profiles/backup':('users.manage','roles.manage'),
  '/api/connections/drive':('connections.manage',), '/api/connections/backup':('connections.manage',),
