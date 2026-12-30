@@ -16,7 +16,7 @@ COPY run.sh normal_private_beta.py operator_legacy_import.py paired_runtime.py s
 ENV LTM_PRIVATE_PAIR_CANDIDATE=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=/opt/distrikt:/opt/distrikt/app
 USER 0:0
 CMD ["/opt/distrikt/run.sh"]
-LABEL org.opencontainers.image.revision="dc2deb9d3da946d10e88af59593330013a187063"
+LABEL org.opencontainers.image.revision="1a69a258c3607f4d9bc82e9159bd530f1e412d08"
 
 ENV LTM_CONGREGATION_CARD_REHEARSAL=1
 
