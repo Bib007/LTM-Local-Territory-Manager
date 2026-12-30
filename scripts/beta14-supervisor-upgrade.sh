@@ -4,12 +4,12 @@ set -euo pipefail
 umask 077
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted &&
    ${GITHUB_REF:-} == refs/heads/test/beta13-supervisor-upgrade ]] || exit 64
-d=7d48f9cd6fa03f4e4bbd095b1fe02211b5c3c1e7
-p=ad9a5c3e9fddfc29c0e29779d79ae83e76c5a340
-old=2.0.0-beta.16
-new=2.0.0-beta.17
-next_d=1b827e97ad1e6da978a688cca5479e9f536f960b
-next_p=78e96c3cb0c57d71268b4ba7c7eeebb4986d2933
+d=1b827e97ad1e6da978a688cca5479e9f536f960b
+p=78e96c3cb0c57d71268b4ba7c7eeebb4986d2933
+old=2.0.0-beta.17
+new=2.0.0-beta.18
+next_d=1939c5b05503c5ebb761db4f166d1ff5d350a552
+next_p=3ff42cf8408b1e1fb4f4e199eac079595ed5fd9e
 temp=$(mktemp -d "$RUNNER_TEMP/ltm-upgrade.XXXXXX")
 name="ltm13-${GITHUB_RUN_ID}"
 store=/mnt/supervisor/apps/local/ltm-test
@@ -109,7 +109,7 @@ for slug in distrikt ltm_portal_fixture_preview; do docker cp "$temp/old/$slug" 
 reload
 docker exec "$name" ha store apps --raw-json | jq -c '{result,data_keys:(.data|keys),apps:[(.data.apps // .data.addons // [])[]|select(.slug|startswith("local_"))|{slug,version,version_latest}]}'
 for id in "$d_id" "$p_id"; do
-  phase="install-beta15-$id"; echo "== $phase =="
+  phase="install-beta17-$id"; echo "== $phase =="
   wait_for 75 offers "$id" "$old"
   ha apps install "$id"
 done
@@ -122,7 +122,7 @@ docker exec "$name" docker exec hassio_cli sh -ec '
       http://supervisor/addons/local_distrikt_beta/options
 ' | jq -e '.result=="ok"' >/dev/null
 for id in "$d_id" "$p_id"; do
-  phase="start-beta15-$id"; echo "== $phase =="
+  phase="start-beta17-$id"; echo "== $phase =="
   ha apps start "$id"
   wait_for 90 started "$id" "$old"
 done
@@ -196,7 +196,7 @@ docker exec "$name" docker exec hassio_cli sh -ec '
     wget -qO- --header "Authorization: Bearer $SUPERVISOR_TOKEN" --header "Content-Type: application/json" \
       --post-data "$1" http://supervisor/addons/local_distrikt_beta/options
 ' sh "$opts" | jq -e '.result=="ok"' >/dev/null
-phase=verify-protected-beta16; echo "== $phase =="
+phase=verify-protected-beta17; echo "== $phase =="
 ha apps start "$d_id"
 wait_for 90 started "$d_id" "$old"
 wait_for 45 health "$d_id" http://127.0.0.1:8788/api/ping
@@ -231,7 +231,7 @@ original_profile=$(protected_fingerprint "$old")
 [[ "$original_profile" =~ ^[0-9a-f]{64}$ ]]
 inside_app "$p_id" python -c 'from pathlib import Path; Path("/data/ltm2-private-home/.beta13-upgrade-ci").write_text("fictional-beta12-persistence")'
 for id in "$d_id" "$p_id"; do ha apps stop "$id"; done
-phase=stage-beta17-source; echo "== $phase =="
+phase=stage-beta18-source; echo "== $phase =="
 # docker cp does not reliably stage files into a running container's tmpfs.
 # Use the disposable Supervisor volume, outside the local Store scan roots.
 incoming="/mnt/supervisor/ltm13-staging-$GITHUB_RUN_ID"
@@ -250,7 +250,7 @@ done
 phase=upgrade-store; echo "== $phase =="
 reload
 for id in "$d_id" "$p_id"; do
-  phase="upgrade-beta17-$id"; echo "== $phase =="
+  phase="upgrade-beta18-$id"; echo "== $phase =="
   wait_for 75 offers "$id" "$new"
   ha apps update "$id"
   ha apps start "$id"
@@ -266,4 +266,15 @@ ha apps restart "$d_id"
 wait_for 90 started "$d_id" "$new"
 wait_for 45 health "$d_id" http://127.0.0.1:8788/api/ping
 [[ $(protected_fingerprint "$new") == "$original_profile" ]]
-echo "Both apps upgraded in place. Beta 17 Desktop reopened the exact protected Beta 12 approval, old login and active loan after restart."
+echo "Both apps upgraded in place. Beta 18 Desktop reopened the exact protected Beta 12 approval, old login and active loan after restart."
+phase=installed-card-entrypoints
+inside_app "$d_id" python -c 'import os
+from haos_opening_renewal_review import publish_with_replacement_common_sponsor
+from haos_reviewed_card_return import process_renewed_haos_return
+assert os.environ["LTM_OPENING_RENEWAL_REHEARSAL"]=="1"
+assert callable(publish_with_replacement_common_sponsor) and callable(process_renewed_haos_return)'
+inside_app "$p_id" python -c 'import os
+from portal.haos_card_startup import _RENEW_COMMON_CARD,_RENEW_RETURN_OPS
+assert os.environ["LTM_OPENING_RENEWAL_REHEARSAL"]=="1"
+assert len(_RENEW_RETURN_OPS)==4 and _RENEW_COMMON_CARD not in _RENEW_RETURN_OPS'
+sha256sum <(git archive "$next_d" distrikt) <(git archive "$next_p" ltm_portal_fixture_preview)

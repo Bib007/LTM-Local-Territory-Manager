@@ -1,4 +1,4 @@
-name: Beta 16 to 17 Supervisor upgrade
+name: LTM Beta 18 installation and card checks
 on:
   push:
     branches: ['test/beta13-supervisor-upgrade']
@@ -13,5 +13,16 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
-      - name: Install beta 16, update both apps in place, and verify persisted state
+      - name: Install Beta 17 and verify the exact Beta 18 upgrade
         run: bash scripts/beta14-supervisor-upgrade.sh
+  cards:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Check both card journeys with the exact candidate package sources
+        shell: bash
+        run: bash scripts/beta18-card-candidate.sh
