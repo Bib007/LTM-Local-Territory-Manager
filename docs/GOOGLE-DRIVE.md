@@ -4,6 +4,8 @@
 
 LTM fungerer uden Google. Forbindelsen er kun nødvendig, hvis gennemgåede kort-PDF’er skal deles med et stabilt QR-link. Alle med linket kan se PDF-filen uden Google-login.
 
+Google Drive er slået fra som standard. Åbn **Indstillinger → Forbindelser** og vælg **Slå Google Drive til** for at få adgang til forbindelsen og **Deling og QR**. De gemte forbindelsesoplysninger og kort bevares, når du slår funktionen fra. Upload og automatiske adgangsændringer sættes på pause. Tidligere offentlige links kan fortsat åbnes, indtil adgangen fjernes i Google Drive.
+
 Databaser, forkyndere, udleveringer, noter og IB-liste uploades ikke af funktionen. Kortets synlige geografi og tilladte besøgspunkter er en del af billedet. Gennemgå derfor hele previewet.
 
 ## Digitalt kort og printforside

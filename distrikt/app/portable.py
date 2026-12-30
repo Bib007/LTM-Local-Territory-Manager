@@ -220,11 +220,12 @@ class Restores:
     def apply(self,token):
         with self.store.lock:
             if self._may_have_public_maps():
-                raise ValueError('Fjern først offentlig adgang til de nuværende kort under Deling og QR. Derefter kan du importere uden at efterlade delte billeder uden registrering.')
+                raise ValueError('Slå Google Drive til under Forbindelser, og fjern offentlig adgang til de nuværende kort under Deling og QR før import.')
             data=self.pending.get(token)
             if not data or data['expires']<time.monotonic():raise ValueError('Forhåndsvisningen er udløbet. Vælg sikkerhedskopien igen.')
             if digest(self.store)!=data['digest']:raise ValueError('Data er ændret siden forhåndsvisningen. Vælg sikkerhedskopien igen.')
             local_geo_token=(self.store.get('geo','config') or {}).get('token')
+            local_drive_enabled=self.store.require('settings','config').get('drive_sharing_enabled') is True
             folder=self.store.root/'backups';folder.mkdir(mode=0o700,exist_ok=True)
             filename='foer-import-'+datetime.now().strftime('%Y%m%d-%H%M%S')+'-'+secrets.token_hex(3)+'.zip'
             write_private_bytes(folder/filename,snapshot(self.store,self.version))
@@ -242,6 +243,10 @@ class Restores:
                     config.pop('token',None)
                     if local_geo_token:config['token']=local_geo_token
                     self.store.put('geo',config)
+                # An imported backup cannot opt this installation in to Google Drive.
+                settings=self.store.require('settings','config')
+                settings['drive_sharing_enabled']=local_drive_enabled
+                self.store.put('settings',settings)
                 # Never resume public uploads from a different installation or an older backup.
                 for item in self.store.all('maps'):
                     if item.get('entity')=='publication':

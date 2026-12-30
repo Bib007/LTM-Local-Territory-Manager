@@ -1387,9 +1387,10 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
  followupsSummary(){const loaded=(typeof GeoUI!=='undefined'&&GeoUI.loaded)||!!state?.ib_reviews?.length||!!(state?.profile&&typeof ProfilesUI!=='undefined'&&!ProfilesUI.has('geo.view')),items=loaded?this.followupItems():[];return `<section class="panel dashboardAttention"><span class="eyebrow">${ui('NÆSTE SKRIDT')}</span><h3>${ui('Opfølgninger')}</h3><p class="hint">${ui('Kortkontrol, genprint og adresseændringer samlet ét sted. For gamle udleveringer findes under Forkyndere.')}</p>${loaded?`<p><b>${ui('Til opfølgning: {count}',{count:items.length})}</b></p>${items.slice(0,3).map(r=>`<button class="attentionCard" data-work="followups" data-value="${r.category}"><span>${r.card?`${ui('Kort')} ${esc(r.card.number)}`:esc(r.change.after.label||'')}<small>${ui(r.text,r.params)}</small></span><span aria-hidden="true">→</span></button>`).join('')}`:''}<button class="attentionLink" data-work="followups">${ui('Åbn opfølgninger →')}</button></section>`;},
  settingsTabs(){
   const allowed=k=>typeof ProfilesUI==='undefined'||ProfilesUI.settingsAllowed(k);
-  return [['general','Menighedstilpasning'],['areas','Områder'],['printing','Print'],...(typeof UsageStatsUI!=='undefined'?[['usage','Brugsstatistik']]:[]),['connections','Forbindelser'],['import','Import'],['data','Backup og eksport'],['sharing','Deling og QR'],...(typeof ProfilesUI!=='undefined'?[['users','Brugere og roller']]:[])].filter(([k])=>allowed(k));
+  return [['general','Menighedstilpasning'],['areas','Områder'],['printing','Print'],...(typeof UsageStatsUI!=='undefined'?[['usage','Brugsstatistik']]:[]),['connections','Forbindelser'],['import','Import'],['data','Backup og eksport'],...(typeof ProfilesUI!=='undefined'?[['users','Brugere og roller']]:[])].filter(([k])=>allowed(k));
  },
  normalizeSettingsSection(){
+  if(Navigation.settingsSection==='sharing')Navigation.settingsSection='connections';
   const tabs=this.settingsTabs();
   if(!tabs.some(([k])=>k===Navigation.settingsSection))Navigation.settingsSection=tabs[0]?.[0]||'general';
  },
@@ -1463,9 +1464,25 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   const label=state.undo_action==='card.restructure.apply'?'Fortryd hele opdelingen':state.undo_action==='loan.issue'?'Fortryd udlevering':state.undo_action==='loan.finish'?'Fortryd aflevering eller gennemgang':'Fortryd sidste handling';
   return `<section class="panel undoSettings"><h2>${ui('Fortryd sidste handling')}</h2><p class="hint">${ui('Seneste handling kan fortrydes i op til 2 minutter.')}</p><button type="button" data-work="undo" data-revision="${esc(available?state.revision:'')}" ${available?'':'disabled'}>${ui(available?label:'Fortryd sidste handling')}</button></section>`;
  },
+ connectionControls(){
+  const panel=el('settings-connections')?.closest('.panel');
+  if(!panel)return;
+  const canConnect=!state.profile||ProfilesUI.has('connections.manage');
+  const canShare=!state.profile||ProfilesUI.settingsAllowed('sharing');
+  if(canConnect)AddressSourceUI.load();
+  if(canConnect&&typeof ShareUI.connectionHTML==='function'){
+   panel.insertAdjacentHTML('beforeend',ShareUI.connectionHTML());
+   if(ShareUI.enabled())ShareUI.loadConnection();
+  }
+  if(canShare&&ShareUI.enabled()){
+   panel.insertAdjacentHTML('beforeend',ShareUI.html());
+   ShareUI.load();
+  }
+  if(canConnect&&typeof ConnectionBackupUI!=='undefined')panel.insertAdjacentHTML('beforeend',ConnectionBackupUI.html());
+ },
  afterRender(){if(typeof window.requestAnimationFrame!=='function')return;const same=this.lastPage===page,y=same?(window.scrollY||0):this.scroll;this.lastPage=page;this.scroll=0;
   const app=el('app');if(!app)return;
-  if(page==='Indstillinger'){app.insertAdjacentHTML('afterbegin',this.settingsNav());if(Navigation.settingsSection==='import'&&typeof SetupUI!=='undefined')app.querySelector('.foot')?.insertAdjacentHTML('beforebegin',SetupUI.imports());for(const key of ['general','areas','printing','connections','import','data','sharing','advanced','users']){const n=el('settings-'+key);if(n){const panel=n.closest('.panel');if(typeof ProfilesUI!=='undefined'&&!ProfilesUI.settingsAllowed(key))panel.remove();else panel.hidden=key!==Navigation.settingsSection;}}if(Navigation.settingsSection==='connections'){AddressSourceUI.load();if(typeof ShareUI.connectionHTML==='function'){el('settings-connections')?.closest('.panel').insertAdjacentHTML('beforeend',ShareUI.connectionHTML());ShareUI.loadConnection();}if(typeof ConnectionBackupUI!=='undefined')el('settings-connections')?.closest('.panel').insertAdjacentHTML('beforeend',ConnectionBackupUI.html());}if(Navigation.settingsSection==='data'&&(typeof ProfilesUI==='undefined'||ProfilesUI.has('settings.manage')))el('settings-data')?.insertAdjacentHTML('afterend',`<div class="notice"><b>${ui('Installeret version {version}',{version:state.version})}</b><p>${ui('Hent en frisk privat backup før en Home Assistant-opdatering. Afinstaller ikke appen.')}</p>${this.backupHistory()}</div>`);}
+  if(page==='Indstillinger'){app.insertAdjacentHTML('afterbegin',this.settingsNav());if(Navigation.settingsSection==='import'&&typeof SetupUI!=='undefined')app.querySelector('.foot')?.insertAdjacentHTML('beforebegin',SetupUI.imports());for(const key of ['general','areas','printing','connections','import','data','advanced','users']){const n=el('settings-'+key);if(n){const panel=n.closest('.panel');if(typeof ProfilesUI!=='undefined'&&!ProfilesUI.settingsAllowed(key))panel.remove();else panel.hidden=key!==Navigation.settingsSection;}}if(Navigation.settingsSection==='connections')this.connectionControls();if(Navigation.settingsSection==='data'&&(typeof ProfilesUI==='undefined'||ProfilesUI.has('settings.manage')))el('settings-data')?.insertAdjacentHTML('afterend',`<div class="notice"><b>${ui('Installeret version {version}',{version:state.version})}</b><p>${ui('Hent en frisk privat backup før en Home Assistant-opdatering. Afinstaller ikke appen.')}</p>${this.backupHistory()}</div>`);}
   if(page==='Indstillinger'&&Navigation.settingsSection==='data'&&typeof ProfileBackupUI!=='undefined')el('settings-data')?.closest('.panel').insertAdjacentHTML('beforeend',ProfileBackupUI.html());
   if(page==='Indstillinger'&&Navigation.settingsSection==='data')el('settings-data')?.closest('.panel').insertAdjacentHTML('beforeend',this.runtimePanel());
   if(page==='Kortoversigt')app.insertAdjacentHTML('beforeend',this.filters());

@@ -894,6 +894,7 @@ class ProfilesIntegrationTests(unittest.TestCase):
         from test_publication_dates import plain_png
         from test_sharing import FakeDrive
         self.server.sharing.drive=FakeDrive()
+        self.server.sharing.set_enabled(True)
         with self.store.transaction():
             card=self.store.require('cards',self.card);card['geo_polygon']=[[10,55],[10.1,55],[10.1,55.1]];self.store.put('cards',card)
         reader,_,_=self.reader(['cards.view','geo.view','sharing.manage'])
@@ -987,13 +988,15 @@ class ProfilesIntegrationTests(unittest.TestCase):
 
     def test_connection_and_sharing_permissions_expose_only_their_own_status(self):
         reader,role,_=self.reader(['connections.manage'])
-        with patch.object(self.server.sharing,'status',return_value={'connected':True,'account':'Fiktiv konto','cards':[{'card_id':self.card,'number':'F101'}]}):
-            self.assertEqual(self.value('/api/connections/drive',session=reader),{'connected':True,'account':'Fiktiv konto'})
+        self.value('/api/connections/drive/enable',{'enabled':True},reader)
+        with patch.object(self.server.sharing.drive,'status',return_value={'connected':True,'account':'Fiktiv konto'}), patch.object(self.server.sharing,'status',return_value={'connected':True,'account':'Fiktiv konto','cards':[{'card_id':self.card,'number':'F101'}]}):
+            self.assertEqual(self.value('/api/connections/drive',session=reader),{'connected':True,'account':'Fiktiv konto','enabled':True})
             with self.assertRaises(urllib.error.HTTPError):self.request('/api/share/status',session=reader)
             self.value('/api/profiles/roles/save',{'id':role,'name':'Fiktiv rolle','permissions':['sharing.manage','cards.view']},self.admin)
             status=self.value('/api/share/status',session=reader)
             self.assertNotIn('account',status);self.assertEqual(len(status['cards']),1)
             with self.assertRaises(urllib.error.HTTPError):self.request('/api/connections/drive',session=reader)
+            with self.assertRaises(urllib.error.HTTPError):self.value('/api/connections/drive/enable',{'enabled':False},reader)
 
     def test_desktop_updater_stops_profiles_without_a_browser_session(self):
         # run.json is an OS-owner-only local file, not a profile/data credential.
@@ -1613,7 +1616,7 @@ class ProfileActivationTests(unittest.TestCase):
                 with self.assertRaises(urllib.error.HTTPError):request('/api/profiles/activate',data)
                 with request('/api/login',{'password':'Fiktiv-old-password'}) as response:cookie=response.headers['Set-Cookie'].split(';')[0]
                 with urllib.request.urlopen(urllib.request.Request(server.origin+'/api/connections/drive',headers={'Origin':server.origin,'Cookie':cookie,'X-Distrikt-Token':server.token}),timeout=10) as response:
-                    self.assertEqual(set(json.load(response)),{'connected','account'})
+                    self.assertEqual(set(json.load(response)),{'connected','account','enabled'})
                 with request('/api/profiles/activate',data,cookie) as response:self.assertTrue(json.load(response)['ok'])
                 self.assertEqual(store.all('cards')[0]['number'],'F201')
                 with self.assertRaises(urllib.error.HTTPError):request('/api/login',{'password':'Fiktiv-old-password'})

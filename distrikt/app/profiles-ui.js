@@ -11,8 +11,8 @@ const ProfilesUI={
   if(key==='areas')return this.has('areas.manage');
   if(key==='printing')return this.has('print.profiles');
   if(key==='import')return this.has('settings.manage')||['setup.card-import.preview','setup.publisher-import.preview','setup.ib.preview','setup.history-import.preview'].some(action=>this.canAction(action));
-  if(key==='connections')return this.has('connections.manage');
-  if(key==='sharing')return this.has('sharing.manage','cards.view');
+  if(key==='connections')return this.has('connections.manage')||this.settingsAllowed('sharing');
+  if(key==='sharing')return state.settings?.drive_sharing_enabled===true&&this.has('sharing.manage','cards.view');
   if(key==='data')return this.has('users.manage')||this.has('settings.manage')||this.has('backup.export')||this.has('backup.restore');
   return this.has('settings.manage');
  },

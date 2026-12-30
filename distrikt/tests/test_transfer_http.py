@@ -25,12 +25,15 @@ class TransferHTTPTests(unittest.TestCase):
         return urllib.request.urlopen(urllib.request.Request(self.server.origin+path,data,headers),timeout=5)
     def test_full_export_preview_confirm_and_safety_download(self):
         c=self.store.mutate('card.save',{'number':'120','temporary':True})['id']
+        self.server.sharing.set_enabled(True)
         with self.req('/api/export/backup') as r:backup=r.read()
+        self.server.sharing.set_enabled(False)
         self.store.mutate('card.save',{'number':'999','temporary':True})
         with self.req('/api/restore/preview',backup,'application/zip') as r:preview=json.load(r)
         self.assertEqual(preview['counts']['cards'],1);self.assertEqual(len(self.store.all('cards')),2)
         with self.req('/api/restore/apply',{'token':preview['token']}) as r:result=json.load(r)
         self.assertEqual([x['id'] for x in self.store.all('cards')],[c])
+        self.assertFalse(self.server.sharing.enabled())
         with self.req('/api/restore/safety?name='+result['safety_backup']) as r:
             with zipfile.ZipFile(io.BytesIO(r.read())) as z:self.assertIn('kort.sqlite3',z.namelist())
     def test_private_endpoints_require_token(self):
@@ -38,7 +41,19 @@ class TransferHTTPTests(unittest.TestCase):
             with self.assertRaises(urllib.error.HTTPError) as error:self.req(path,token=False)
             self.assertEqual(error.exception.code,403)
         with self.assertRaises(urllib.error.HTTPError):self.req('/api/restore/preview',b'fake','application/zip',token=False)
+    def test_google_drive_requires_explicit_opt_in_on_existing_data(self):
+        card=self.store.mutate('card.save',{'number':'202','temporary':True})['id']
+        with self.req('/api/connections/drive') as r:self.assertFalse(json.load(r)['enabled'])
+        for path,data in [('/api/share/status',None),('/api/share/check',{}),('/api/share/prepare',{'card_id':card})]:
+            with self.assertRaises(urllib.error.HTTPError) as error:self.req(path,data)
+            self.assertEqual(error.exception.code,400)
+        with self.req('/api/connections/drive/enable',{'enabled':True}) as r:self.assertTrue(json.load(r)['enabled'])
+        with self.req('/api/share/status') as r:self.assertEqual(json.load(r)['cards'],[])
+        with self.req('/api/connections/drive/enable',{'enabled':False}) as r:self.assertFalse(json.load(r)['enabled'])
+        self.assertEqual(self.store.require('cards',card)['number'],'202')
+
     def test_loan_driven_sharing_endpoints_keep_printable_qr_while_private(self):
+        with self.req('/api/connections/drive/enable',{'enabled':True}) as r:self.assertTrue(json.load(r)['enabled'])
         import base64
         from test_sharing import FakeDrive,png
         sharing=self.server.sharing;sharing.drive=FakeDrive()
