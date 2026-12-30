@@ -20,7 +20,7 @@ class ReviewedCardSource(CommittedSource):
     commit. No schema field, date, hash or PDF is standalone authority.
     """
     @classmethod
-    def from_offer(cls, raw, offer, *, registry, binding, credential_id, slot, scope, witnessed_revision, addressed_release=False):
+    def from_offer(cls, raw, offer, *, registry, binding, credential_id, slot, scope, witnessed_revision, addressed_release=False, renewed_personal=False):
         require(type(raw) is bytes and 0 < len(raw) <= MAX_SYNC and type(addressed_release) is bool)
         snapshot = json.loads(raw,object_pairs_hook=_unique)
         require(type(snapshot) is dict and _pack(snapshot) == raw and snapshot.keys() == {
@@ -28,24 +28,35 @@ class ReviewedCardSource(CommittedSource):
             "inbound","ib_decisions","ib_updates","directory_admin","directory_delivery_commit"})
         require(snapshot["inbound"] == snapshot["ib_decisions"] == [] and snapshot["ib_updates"] == {})
         uuid(snapshot["directory_delivery_commit"])
+        require(type(renewed_personal) is bool)
+        prior=2 if renewed_personal else 1
+        last=prior+3
         target,batch = decode_targeted_offer(offer)
+        if renewed_personal:
+            require(target.authorization_revision==3)
         target.match_current_scope(scope,card_pair=binding,witnessed_card_revision=witnessed_revision)
-        require((batch["from_sequence"],batch["to_sequence"]) == (2,4)
-                and type(snapshot["events"]) is list and len(snapshot["events"]) == (5 if addressed_release else 4)
-                and snapshot["events"][1:4] == batch["events"]
+        require((batch["from_sequence"],batch["to_sequence"]) == (prior+1,last)
+                and type(snapshot["events"]) is list and len(snapshot["events"]) == last+int(addressed_release)
+                and snapshot["events"][prior:last] == batch["events"]
                 and snapshot["state"]["targeted_tail_sha256"] == sha256(encode_recipient_binding(target)).hexdigest()
                 and snapshot["cards"] == [[target.card_id,"desktop" if addressed_release else "reserved",
                                             target.card_revision,target.projection_revision]])
         if addressed_release:
             release=snapshot["events"][-1]
             data=release["payload"]
-            require(release["event_type"]=="reservation.release" and release["stream_sequence"]==5
+            require(release["event_type"]=="reservation.release" and release["stream_sequence"]==last+1
                     and (data["card_id"],data["generation"],data["handover_id"],data["target"],data["proof_kind"])
                         ==(target.card_id,target.generation,target.handover_id,"in_box","surrender"))
-        auth = snapshot["events"][0]
+        auth = snapshot["events"][prior-1]
         body = auth["payload"]
+        if renewed_personal:
+            original = snapshot["events"][0]
+            require(original["event_type"]=="authorization.snapshot"
+                    and original["payload"]["auth_revision"]==2
+                    and all(original["payload"][k]==body[k] for k in ("account_id","publisher_id","group_id")))
         require(auth["event_type"] == "authorization.snapshot" and body["enabled"] is True
-                and body["role"] == "publisher" and snapshot["directory_admin"] == [auth["event_id"]]
+                and body["role"] == "publisher"
+                and sorted(snapshot["directory_admin"]) == sorted(e["event_id"] for e in snapshot["events"][:prior])
                 and (body["account_id"],body["publisher_id"],body["group_id"],body["auth_revision"])
                     == (scope.account_id,scope.publisher_id,scope.group_id,witnessed_revision))
         projection = batch["events"][1]["payload"]
@@ -53,16 +64,18 @@ class ReviewedCardSource(CommittedSource):
         verify_front_only(projection["card"])
         start = registry.clock()
         window = registry.deadlines.capture(start,int(start)+5)
-        return cls(snapshot,window,registry=registry,binding=binding,credential_id=credential_id,
+        source=cls(snapshot,window,registry=registry,binding=binding,credential_id=credential_id,
                    desktop_stream=slot["desktop_stream"],portal_stream=slot["portal_stream"],
                    accounts=((scope.account_id,scope.publisher_id),),ib_enabled=False)
+        source.opening_account_sequence=prior
+        return source
 
     def bind_current_access(self, *, target, read_live_scope, deadline, verify_history):
         """Use an independent, single-operation account proof for an acknowledged prefix."""
         require(not hasattr(self, "_reviewed_live_access") and callable(read_live_scope)
                 and callable(verify_history) and monotonic() < deadline)
         original = read_live_scope()
-        event = self.snapshot["events"][0]["payload"]
+        event = self.snapshot["events"][getattr(self,"opening_account_sequence",1)-1]["payload"]
 
         def current(account):
             require(monotonic() < deadline and read_live_scope() == original and account == event)
@@ -79,7 +92,7 @@ class ReviewedCardSource(CommittedSource):
         check = getattr(self, "_reviewed_live_access", None)
         if check is None:
             return None
-        event = self.snapshot["events"][0]["payload"]
+        event = self.snapshot["events"][getattr(self,"opening_account_sequence",1)-1]["payload"]
         check(event)
         if ((installation,epoch) != self.binding.identity()[1:3]
                 or (state.account_id,state.publisher_id,state.group_id,state.revision,state.role)

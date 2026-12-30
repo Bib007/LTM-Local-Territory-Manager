@@ -142,6 +142,30 @@ def _answer_reviewed_read(link, *, peers, credential_id, witness_key, deadline,
         with outbox.lock:
             current = outbox.verify()
             high = delivery_high(outbox.db)
+            renewed=outbox.db.execute("""SELECT binding FROM d20_targeted_recipients
+                WHERE first_sequence=3 AND grant_sequence=5""").fetchone()
+            renewed_common=(renewed is not None
+                and json.loads(renewed[0]).get("kind")=="haos-beta-congregation-reservation-1")
+            if current["stream_sequence"]==high==5 and renewed is not None and not renewed_common:
+                import os
+
+                require(os.environ.get("LTM_OPENING_RENEWAL_REHEARSAL")=="1")
+                offer=_targeted_journal_offer(outbox.db,current,3)
+                from desktop_inbox import high as adopted_high
+
+                cursor=adopted_high(outbox.db)
+                require(cursor in (0,2))
+                evidence=_capture_snapshot(store,peers,link,credential_id,targeted=offer,
+                    renewed_personal_admitted=True,renewed_return_ack=cursor==2)
+                require(evidence["state"]==current)
+                authorize()
+                _frame(link,b"T",MAX_SYNC,deadline,offer)
+                _frame(link,b"O",MAX_SYNC,deadline,canonical(evidence))
+                compare()
+                hint=_read(link,1,deadline)
+                require(hint in (b"1",b"8") and outbox.verify()==current)
+                authorize()
+                return "renewed_return_ready" if hint==b"8" else True
             empty_offer=_empty_offer_for_current_journal(outbox.db,current,high)
             if empty_offer is not None:
                 # The initial comparison witnessed this exact sealed baseline.
@@ -184,7 +208,8 @@ def _answer_reviewed_read(link, *, peers, credential_id, witness_key, deadline,
                           f"revision={current['guard_revision']} "
                           f"journal_sequence={current['stream_sequence']} acknowledged={high}", flush=True)
                 require(current["stream_sequence"] == high and 4 <= high <= MAX_COMMON_SEQUENCE)
-                row = outbox.db.execute("SELECT binding FROM d20_targeted_recipients WHERE first_sequence=2").fetchone()
+                row = (renewed if renewed_common else
+                       outbox.db.execute("SELECT binding FROM d20_targeted_recipients WHERE first_sequence=2").fetchone())
                 require(row is not None)
                 kind = json.loads(row[0]).get("kind")
                 extension = outbox.db.execute("SELECT binding FROM d20_targeted_recipients WHERE first_sequence=5").fetchone()
@@ -200,7 +225,10 @@ def _answer_reviewed_read(link, *, peers, credential_id, witness_key, deadline,
                     from desktop_outbox import _congregation_journal_offer
 
                     require(os.environ.get("LTM_CONGREGATION_CARD_REHEARSAL") == "1")
-                    offer = _congregation_journal_offer(outbox.db,current,5 if common_append else 2,pending=False)
+                    if renewed_common:
+                        require(os.environ.get("LTM_OPENING_RENEWAL_REHEARSAL")=="1" and not common_append)
+                    offer = _congregation_journal_offer(outbox.db,current,3 if renewed_common else 5 if common_append else 2,
+                                                        pending=False)
                 else:
                     offer = (shared_group_offer if shared else _targeted_journal_offer)(outbox.db,current,2)
         with _desktop_browser_stage("snapshot-validation"):

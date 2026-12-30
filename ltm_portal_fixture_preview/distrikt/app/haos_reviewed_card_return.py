@@ -21,7 +21,8 @@ def _check_selected_return(target, expected, recheck):
         recheck()
 
 
-def _seal_closing_receipt(store, *, target, authorize, witness_key, challenge, deadline, release=False, active_claim=False):
+def _seal_closing_receipt(store, *, target, authorize, witness_key, challenge, deadline, release=False,
+                          active_claim=False, renewed_personal=False):
     """Capture the exact adopted D23 return without returning stored loan content."""
     import json
 
@@ -29,15 +30,17 @@ def _seal_closing_receipt(store, *, target, authorize, witness_key, challenge, d
     from portal.haos_return_closure import seal_addressed_return_receipt
     from scripts.ltm2_fictional_pair_marker import _pointer
 
-    require(type(release) is type(active_claim) is bool and not (release and active_claim))
+    require(type(release) is type(active_claim) is type(renewed_personal) is bool and not (release and active_claim)
+            and not (renewed_personal and active_claim))
+    last=5 if renewed_personal else 4
     binding = authorize()
     require(binding.identity()[:3] == (target.desktop_id,target.installation_id,target.epoch_id))
     outbox = store._desktop_outbox
     with outbox.lock:
         require(monotonic()<deadline and outbox.active is None and not outbox.db.in_transaction)
         state = outbox.verify()
-        require(d24_enabled(outbox.db) and state["stream_sequence"]==4+int(release) and delivery_high(outbox.db)==4)
-        saved,_ = decode_targeted_offer(_targeted_journal_offer(outbox.db,state,2))
+        require(d24_enabled(outbox.db) and state["stream_sequence"]==last+int(release) and delivery_high(outbox.db)==last)
+        saved,_ = decode_targeted_offer(_targeted_journal_offer(outbox.db,state,last-2))
         require(saved == target)
         cursor = high(outbox.db)
         require(cursor==1 if active_claim else 2+int(release) <= cursor <= NORMAL_CARD_HISTORY_LIMIT-int(not release))
@@ -82,19 +85,24 @@ def _seal_closing_receipt(store, *, target, authorize, witness_key, challenge, d
 
 
 def _exchange_return(store, *, peers, connection, credential_id, authorize, compare_versions,
-                     witness_key, deadline, record_progress=None, surrender_only=False, active_claim=False, expected=None, recheck=None):
+                     witness_key, deadline, record_progress=None, surrender_only=False, active_claim=False,
+                     expected=None, recheck=None, renewed_personal=False):
+    require(type(renewed_personal) is bool and not (renewed_personal and active_claim))
+    last=5 if renewed_personal else 4
     binding = authorize()
     outbox = store._desktop_outbox
     with outbox.lock:
         current = outbox.verify()
-        require(current["stream_sequence"] == delivery_high(outbox.db) == 4)
-        offer = _targeted_journal_offer(outbox.db,current,2)
+        require(current["stream_sequence"] == delivery_high(outbox.db) == last)
+        offer = _targeted_journal_offer(outbox.db,current,last-2)
         portal_stream,_ = delivery_config(outbox.db)
         cursor = high(outbox.db)
     target,batch = decode_targeted_offer(offer)
     _check_selected_return(target,expected,recheck)
     snapshot = _capture_snapshot(store,peers,connection,credential_id,targeted=offer,
-                                 owned_card_profile=True,terminal_return=True)
+                                 owned_card_profile=not renewed_personal,terminal_return=not renewed_personal,
+                                 renewed_personal_admitted=renewed_personal,
+                                 renewed_return_ack=renewed_personal and surrender_only)
     require(snapshot["state"] == current and (target.desktop_id,target.installation_id,target.epoch_id)
             == binding.identity()[:3])
     def unexpired():
@@ -153,7 +161,7 @@ def _exchange_return(store, *, peers, connection, credential_id, authorize, comp
     if surrender_only:
         with outbox.lock:
             state = outbox.verify()
-            require(high(outbox.db)==cursor+1 and state["stream_sequence"]==5 and delivery_high(outbox.db)==4)
+            require(high(outbox.db)==cursor+1 and state["stream_sequence"]==last+1 and delivery_high(outbox.db)==last)
     if active_claim:
         require(ack["contiguous_sequence"]==1)
     if record_progress is not None:
@@ -236,28 +244,34 @@ def send_reviewed_return_ack(connection, *, peers, credential_id, witness_key, d
 
 
 def _exchange_addressed_ack(store, *, peers, connection, credential_id, authorize, compare, initial, witness_key,
-                              deadline, release=False, active_claim=False, expected=None, recheck=None):
+                              deadline, release=False, active_claim=False, expected=None, recheck=None,
+                              renewed_personal=False):
     from datetime import datetime, timezone
     import json
     from portal.access_policy import uuid
     from portal.haos_card_delivery_transport import _frame
 
+    require(type(renewed_personal) is bool and not (renewed_personal and active_claim))
+    last=5 if renewed_personal else 4
     binding = authorize()
     outbox = store._desktop_outbox
     with outbox.lock:
         state = outbox.verify()
-        require(state["stream_sequence"]==4+int(release) and delivery_high(outbox.db)==4)
-        offer = _targeted_journal_offer(outbox.db,state,2)
+        require(state["stream_sequence"]==last+int(release) and delivery_high(outbox.db)==last)
+        offer = _targeted_journal_offer(outbox.db,state,last-2)
     target,_ = decode_targeted_offer(offer)
     _check_selected_return(target,expected,recheck)
     snapshot = _capture_snapshot(store,peers,connection,credential_id,targeted=offer,
-                                 owned_card_profile=True,terminal_return=True,addressed_release=release)
+                                 owned_card_profile=not renewed_personal,terminal_return=not renewed_personal,
+                                 addressed_release=release,renewed_personal_admitted=renewed_personal,
+                                 renewed_return_ack=renewed_personal)
     require(snapshot["state"]==state)
     _frame(connection,b"T",MAX_SYNC,deadline,offer)
     _frame(connection,b"O",MAX_SYNC,deadline,canonical(snapshot))
     challenge = uuid(_frame(connection,b"H",36,deadline).decode("ascii"))
     wire = _seal_closing_receipt(store,target=target,authorize=authorize,witness_key=witness_key,
-                                 challenge=challenge,deadline=deadline,release=release,active_claim=active_claim)
+                                 challenge=challenge,deadline=deadline,release=release,active_claim=active_claim,
+                                 renewed_personal=renewed_personal)
     from scripts.ltm2_fictional_pair_marker import _pointer
     ack_body = json.loads(wire)["body"]
     require(ack_body["desktop"]==initial._pair["desktop"]==_pointer("desktop",state))
@@ -270,7 +284,7 @@ def _exchange_addressed_ack(store, *, peers, connection, credential_id, authoriz
 
         with outbox.lock:
             require(outbox.verify()==state)
-            batch,_ = delivery_batch(outbox.db,state,5,5,None)
+            batch,_ = delivery_batch(outbox.db,state,last+1,last+1,None)
         event,=batch["events"]
         require(event==snapshot["events"][-1] and event["event_type"]=="reservation.release")
         ids = {"request_id":event["request_id"],"operation_id":event["operation_id"],
@@ -306,7 +320,7 @@ def _exchange_addressed_ack(store, *, peers, connection, credential_id, authoriz
 
         receipt=_accept_committed_ack(attempt,raw,proof,recheck=check)
         with outbox.lock:
-            require(receipt["contiguous_sequence"]==delivery_high(outbox.db)==5)
+            require(receipt["contiguous_sequence"]==delivery_high(outbox.db)==last+1)
             outbox.verify()
         return True
     result = json.loads(raw)
@@ -316,6 +330,107 @@ def _exchange_addressed_ack(store, *, peers, connection, credential_id, authoriz
             and result.get("result",{}).get("accepted_ack")==body["ack"]
             and authorize()==binding and monotonic()<deadline)
     return True
+
+
+def process_renewed_haos_return(profile, *, root, deadline):
+    """Run only for the separately admitted three-to-five personal offer."""
+    import os
+    from distrikt.app.haos_card_workspace import _open_haos_desktop_card_store
+    from distrikt.app.haos_reviewed_card_sender import _run_pending_exchange
+    from portal.haos_card_startup import (_RENEW_RETURN_POLL,_RENEW_RETURN_ACK,
+                                          _RENEW_RETURN_SURRENDER,_RENEW_RETURN_RELEASE)
+    from portal.haos_pair_setup import DESKTOP
+
+    require(os.environ.get("LTM_OPENING_RENEWAL_REHEARSAL")=="1" and root==DESKTOP)
+    def step(tag):
+        def exchange(link, *, peers, credential_id, witness_key, deadline):
+            require(monotonic()<deadline)
+            link.settimeout(min(3,deadline-monotonic()))
+            link.sendall(tag)
+            with _open_haos_desktop_card_store(link,peers=peers,credential_id=credential_id,
+                                               deadline=deadline) as store:
+                owned,registry,credential,authorize,compare,initial=store._haos_card_exchange
+                require((owned,registry,credential)==(link,peers,credential_id))
+                fields=dict(peers=peers,connection=link,credential_id=credential_id,authorize=authorize,
+                            witness_key=witness_key,deadline=deadline,renewed_personal=True)
+                if tag in (_RENEW_RETURN_POLL,_RENEW_RETURN_SURRENDER):
+                    return _exchange_return(store,compare_versions=compare,
+                        surrender_only=tag==_RENEW_RETURN_SURRENDER,**fields)
+                released=tag==_RENEW_RETURN_RELEASE
+                require(_exchange_addressed_ack(store,compare=compare,initial=initial,release=released,**fields) is True)
+                if released:
+                    return _complete_renewed_paper_return(profile,store,root,authorize=authorize,deadline=deadline)
+                return True
+        return _run_pending_exchange(exchange,deadline=deadline)
+
+    require(step(_RENEW_RETURN_POLL)["contiguous_sequence"]==2)
+    require(step(_RENEW_RETURN_ACK) is True)
+    require(step(_RENEW_RETURN_SURRENDER)["contiguous_sequence"]==3)
+    try:
+        return step(_RENEW_RETURN_RELEASE)
+    except TimeoutError:
+        # Resend only the durable terminal release, with the original event
+        # and idempotency identifiers. The peer must prove its exact receipt
+        # if it already committed. Never create or resend an approval.
+        require(monotonic()<deadline)
+        return step(_RENEW_RETURN_RELEASE)
+
+
+def _complete_renewed_paper_return(profile, store, root, *, authorize, deadline):
+    """Project only a durably acknowledged renewed personal release to paper."""
+    import json
+    from desktop_inbox import high
+    from haos_normal_desktop_issue import (_fictional_source, _paper_return_name, _read_card_sidecar,
+                                            _record_adopted_card_progress, _write_card_sidecar)
+
+    outbox = store._desktop_outbox
+    require(_fictional_source(profile,root) and outbox.root==root/"card-journal"/"workspace"
+            and callable(authorize) and monotonic()<deadline)
+    binding = authorize()
+    with profile.lock,outbox.lock:
+        state = outbox.verify()
+        require(state["stream_sequence"]==delivery_high(outbox.db)==6 and high(outbox.db)==3)
+        target,_ = decode_targeted_offer(_targeted_journal_offer(outbox.db,state,3))
+        require((target.desktop_id,target.installation_id,target.epoch_id)==binding.identity()[:3]
+                and target.authorization_revision==3)
+        row = outbox.db.execute("""SELECT local_id,ownership,projected_loan_id,projected_account_id
+            FROM d20_cards WHERE card_id=?""",(target.card_id,)).fetchone()
+        require(row is not None and tuple(row[1:])==("desktop",None,None))
+        local_id = row[0]
+        fence = {"card_id":local_id,"handoff_id":target.card_id}
+        require(_read_card_sidecar(root,"paper-handoff.json",set(fence))==fence)
+        release, = outbox.db.execute("SELECT body FROM d20_events WHERE sequence=6").fetchone()
+        event = json.loads(release)
+        receipt, = outbox.db.execute("""SELECT commit_id FROM d21_delivery
+            WHERE first_sequence=6 AND last_sequence=6""").fetchone()
+        adopted = outbox.db.execute("SELECT event_id,commit_id FROM d23_inbox WHERE sequence=3").fetchone()
+        data = event["payload"]
+        require(event["event_type"]=="reservation.release"
+                and (data["card_id"],data["generation"],data["handover_id"])
+                    ==(target.card_id,target.generation,target.handover_id)
+                and (data["target"],data["proof_kind"])==("in_box","surrender")
+                and tuple(adopted)==(data["proof_event_id"],data["closing_commit_id"]))
+        record = dict(fence,guard_sha256=digest(state),release_event_id=event["event_id"],portal_commit_id=receipt)
+        name = _paper_return_name(fence["handoff_id"])
+        saved = _read_card_sidecar(root,name,set(record))
+        require(saved in (None,record))
+
+        def check():
+            require(monotonic()<deadline and authorize()==binding and outbox.verify()==state
+                    and _read_card_sidecar(root,"paper-handoff.json",set(fence))==fence)
+
+        # Write the return history first. A failure at any point keeps at
+        # least one hold in place, and the same exact receipt can be retried.
+        _record_adopted_card_progress(store,root)
+        with profile.transaction():
+            profile._clear_returned_portal_hold(local_id,fence["handoff_id"],check=check)
+        check()
+        if saved is None:
+            try:
+                _write_card_sidecar(root,name,record)
+            except FileExistsError:
+                require(_read_card_sidecar(root,name,set(record))==record)
+        return local_id
 
 
 def acknowledge_reviewed_card_return(*, deadline, expected=None, recheck=None):

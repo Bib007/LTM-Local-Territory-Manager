@@ -69,10 +69,16 @@ def capture_synthetic_snapshot(store, peer_store, connection, credential_id, *, 
 
 def _capture_snapshot(store, peer_store, connection, credential_id, *, targeted=None, shared_group=None,
                       owned_card_profile=False, pending_owned_card=False, terminal_return=False, shared_member=False,
-                      next_targeted_span=False, addressed_release=False, congregation=None, congregation_member=False):
+                      next_targeted_span=False, addressed_release=False, congregation=None, congregation_member=False,
+                      renewed_personal_admitted=False, renewed_return_ack=False):
+    require(type(renewed_return_ack) is bool and (not renewed_return_ack or renewed_personal_admitted))
+    require(type(renewed_personal_admitted) is bool and (not renewed_personal_admitted or
+            type(targeted) is bytes and not any((owned_card_profile,pending_owned_card,terminal_return,
+                shared_group,shared_member,next_targeted_span,congregation,congregation_member))))
     require(type(terminal_return) is bool and (not terminal_return or (owned_card_profile and not pending_owned_card)))
     require(type(addressed_release) is bool and (not addressed_release or
-            (terminal_return and type(targeted) is bytes and shared_group is None and not next_targeted_span)))
+            ((terminal_return or (renewed_personal_admitted and renewed_return_ack))
+             and type(targeted) is bytes and shared_group is None and not next_targeted_span)))
     require(type(shared_member) is bool and (not shared_member or
             (shared_group is not None and terminal_return and not pending_owned_card)))
     require(shared_group is None or (type(shared_group) is bytes and targeted is None
@@ -102,17 +108,17 @@ def _capture_snapshot(store, peer_store, connection, credential_id, *, targeted=
             _,common_batch = decode_congregation_offer(congregation)
             common_first,common_last = common_batch["from_sequence"],common_batch["to_sequence"]
             high = delivery_high(outbox.db)
-            require((common_first,common_last) in ((2,4),(5,7)))
+            require((common_first,common_last) in ((2,4),(3,5),(5,7)))
             if common_first == 5:
                 require(not congregation_member and (current["stream_sequence"],high) ==
                         (7,4 if pending_owned_card else 7))
                 _,_,legacy = _common_append_predecessor(outbox.db,current)
             else:
                 require((current["stream_sequence"],high) == ((high+1,high) if congregation_member else
-                         (4,1) if pending_owned_card else (high,high))
-                        and (pending_owned_card or 4 <= high <= MAX_COMMON_SEQUENCE)
+                         (common_last,common_first-1) if pending_owned_card else (high,high))
+                        and (pending_owned_card or common_last <= high <= MAX_COMMON_SEQUENCE)
                         and current["stream_sequence"] <= MAX_COMMON_SEQUENCE)
-                extended_history = high >= 5
+                extended_history = high > common_last
             require(congregation == _congregation_journal_offer(outbox.db,current,common_first,pending=pending_owned_card))
             if not pending_owned_card:
                 require(outbox.db.execute("""SELECT 1 FROM main.d21_delivery
@@ -153,6 +159,13 @@ def _capture_snapshot(store, peer_store, connection, credential_id, *, targeted=
                     == (2,4,5 if addressed_release else 4,1 if pending_owned_card else 4))
             delivery_batch(outbox.db,current,2,4,targeted)
             require_shared_range(outbox.db,1,1)
+        elif renewed_personal_admitted:
+            from portal.haos_targeted_reservation import decode_targeted_offer
+
+            target,batch=decode_targeted_offer(targeted)
+            require((batch["from_sequence"],batch["to_sequence"],current["stream_sequence"],
+                     delivery_high(outbox.db),target.authorization_revision)==(3,5,5+int(addressed_release),5,3))
+            delivery_batch(outbox.db,current,3,5,targeted)
         elif next_targeted_span:
             # Isolated targeted-receipt harness only. A past or partial span
             # never stands in for the one exact next unacknowledged offer.
@@ -183,6 +196,40 @@ def _capture_snapshot(store, peer_store, connection, credential_id, *, targeted=
         directory_admin = ([row[0] for row in outbox.db.execute("SELECT event_id FROM main.d66_directory_admin ORDER BY event_id")]
                            if directory_enabled(outbox.db) else [])
         owned = None
+        if renewed_personal_admitted:
+            ack=outbox.db.execute("SELECT commit_id FROM d21_delivery WHERE first_sequence=3 AND last_sequence=5").fetchone()
+            require(ack is not None and not any((decisions,updates))
+                    and cards==[[target.card_id,"desktop" if addressed_release else "reserved",
+                                 target.card_revision,target.projection_revision]])
+            if renewed_return_ack:
+                from scripts.ltm2_fictional_a05_exchange import _verify_normal_card_progress
+                history=[json.loads(row[1]) for row in inbound]
+                require([row[0] for row in inbound]==list(range(1,len(history)+1)))
+                projection=batch["events"][1]["payload"]
+                actor=(target.account_id,target.publisher_id)
+                if addressed_release:
+                    from scripts.ltm2_fictional_a05_exchange import verify_normal_card_surrender
+
+                    require(len(history)>=3 and len(events)==6 and events[-1]["event_type"]=="reservation.release")
+                    returned,surrender=history[-2:]
+                    sequence,_,commit=inbound[-2]
+                    accepted_ack=dict(stream_id=returned["stream_id"],security_epoch_id=returned["security_epoch_id"],
+                                      contiguous_sequence=sequence,committed_watermark=sequence,commit_id=commit)
+                    verify_normal_card_surrender(history,projection,actor=actor,accepted_ack=accepted_ack)
+                    seq,_,commit=inbound[-1]
+                    release=events[-1]["payload"]
+                    require((release["card_id"],release["generation"],release["handover_id"])
+                            ==(target.card_id,target.generation,target.handover_id)
+                            and release["target"]=="in_box" and release["proof_kind"]=="surrender"
+                            and (release["proof_event_id"],release["closing_stream_id"],release["closing_watermark"],
+                                 release["closing_commit_id"])==(surrender["event_id"],surrender["stream_id"],seq,commit))
+                else:
+                    require(len(history)>=2 and history[-1]["event_type"]=="digital.return")
+                    _verify_normal_card_progress(history,projection,actor=actor)
+                inbound=[]
+            else:
+                require(not inbound)
+            owned={"directory_delivery_commit":ack[0]}
         if owned_card_profile:
             from datetime import datetime, timezone
             if terminal_return:
@@ -237,10 +284,17 @@ def _capture_snapshot(store, peer_store, connection, credential_id, *, targeted=
                                               sequence=seq)
                 inbound = []
 
-            event = events[0]
+            replacement=congregation is not None and common_first==3
+            event=events[1 if replacement else 0]
             body = event["payload"]
             admin = [event["event_id"]]
             wanted_accounts = [(body["account_id"],body["publisher_id"])]
+            if replacement:
+                from desktop_outbox import _new_common_sponsor_prefix
+
+                predecessor,_= _new_common_sponsor_prefix(outbox.db,current)
+                admin.append(predecessor["event_id"])
+                wanted_accounts.append(tuple(predecessor["payload"][k] for k in ("account_id","publisher_id")))
             if congregation is not None:
                 for index,extra in enumerate(events[common_last:],start=common_last+1):
                     extra_body = extra["payload"]
@@ -273,7 +327,8 @@ def _capture_snapshot(store, peer_store, connection, credential_id, *, targeted=
             mappings = [tuple(row) for row in outbox.db.execute(
                 "SELECT account_id,publisher_id FROM main.d20_accounts LIMIT ?",(len(wanted_accounts)+1,))]
             require(sorted(mappings) == sorted(wanted_accounts))
-            prior = outbox.db.execute("SELECT commit_id FROM main.d21_delivery WHERE first_sequence=1 AND last_sequence=1").fetchone()
+            prior = outbox.db.execute("SELECT commit_id FROM main.d21_delivery WHERE first_sequence=? AND last_sequence=?",
+                                      (2,2) if replacement else (1,1)).fetchone()
             span = (common_first,common_last) if congregation is not None else (2,4)
             commit = outbox.db.execute("SELECT commit_id FROM main.d21_delivery WHERE first_sequence=? AND last_sequence=?",
                                        span).fetchone()

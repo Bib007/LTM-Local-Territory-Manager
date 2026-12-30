@@ -13,7 +13,7 @@ def _read_common_offer(db,state):
 
     rows = db.execute("SELECT first_sequence,binding FROM d20_targeted_recipients").fetchall()
     choices = [first for first,raw in rows if json.loads(raw).get("kind") == "haos-beta-congregation-reservation-1"]
-    require(len(choices)==1 and choices[0] in (2,5))
+    require(len(choices)==1 and choices[0] in (2,3,5))
     first, = choices
     return first,_congregation_journal_offer(db,state,first,pending=False)
 

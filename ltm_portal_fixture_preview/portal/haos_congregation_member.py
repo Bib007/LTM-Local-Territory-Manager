@@ -23,29 +23,30 @@ def congregation_member_evidence(offer, wire, *, binding):
     require(type(wire) is bytes and 0 < len(wire) <= MAX_SYNC)
     snapshot = json.loads(wire,object_pairs_hook=_unique)
     require(type(snapshot) is dict and _pack(snapshot) == wire)
+    audience,batch = decode_congregation_offer(offer)
+    first,last=batch["from_sequence"],batch["to_sequence"]
+    require((first,last) in ((2,4),(3,5)))
     seq = snapshot["state"]["stream_sequence"]
     commits = snapshot.get("common_member_commits",[])
-    require(type(seq) is int and 5 <= seq <= MAX_COMMON_SEQUENCE
-            and type(commits) is list and len(commits) == seq-5)
+    require(type(seq) is int and last+1 <= seq <= MAX_COMMON_SEQUENCE
+            and type(commits) is list and len(commits) == seq-last-1)
     for commit in commits:
         uuid(commit)
     require(snapshot.keys() == ({
         "state","events","cards","credential_id","desktop_pin","portal_pin",
         "inbound","ib_decisions","ib_updates","directory_admin","directory_delivery_commit"}
-        | ({"common_member_commits"} if seq > 5 else set())))
+        | ({"common_member_commits"} if seq > last+1 else set())))
     require(snapshot["inbound"] == snapshot["ib_decisions"] == [] and snapshot["ib_updates"] == {})
     uuid(snapshot["directory_delivery_commit"])
-    audience,batch = decode_congregation_offer(offer)
     require((audience.desktop_id,audience.installation_id,audience.epoch_id) == binding.identity()[:3]
-            and (batch["from_sequence"],batch["to_sequence"]) == (2,4)
             and snapshot["state"]["targeted_tail_sha256"] == sha256(encode_congregation_reservation(audience)).hexdigest()
             and type(snapshot["events"]) is list and len(snapshot["events"]) == seq
-            and snapshot["events"][1:4] == batch["events"]
+            and snapshot["events"][first-1:last] == batch["events"]
             and snapshot["cards"] == [[audience.card_id,"reserved",audience.card_revision,audience.projection_revision]])
-    accounts = [snapshot["events"][0],*snapshot["events"][4:]]
+    accounts = [*snapshot["events"][:first-1],*snapshot["events"][last:]]
     require(sorted(snapshot["directory_admin"]) == sorted(e["event_id"] for e in accounts))
     seen_accounts,seen_publishers = set(),set()
-    for n,e in zip((1,*range(5,seq+1)),accounts,strict=True):
+    for n,e in zip((*range(1,first),*range(last+1,seq+1)),accounts,strict=True):
         data = e["payload"]
         require(e["event_type"] == "authorization.snapshot" and e["stream_sequence"] == n
                 and data["role"] == "publisher" and data["enabled"] is True and data["auth_revision"] == 2
@@ -68,12 +69,16 @@ class CongregationMemberSource(SharedMemberSource):
 
         require(not emergency_stopped(db) and db.execute("PRAGMA user_version").fetchone()[0] >= 27
                 and _stored_offer(db,self.audience) == (sha256(self.offer).hexdigest(),))
+        from .haos_congregation_reservation import decode_congregation_offer
+
+        _,batch=decode_congregation_offer(self.offer)
+        start,end=batch["from_sequence"],batch["to_sequence"]
         latest = self.snapshot["directory_delivery_commit"]
         for event in self.snapshot["events"][:-1]:
             n = event["stream_sequence"]
             receipt = inbox._desktop_receipt(db,n)
             require(receipt is not None and receipt[:2] == (event["event_id"],_digest(event))
-                    and (n == 1 or receipt[2] == (latest if n <= 4 else self.snapshot["common_member_commits"][n-5])))
+                    and (n < start or receipt[2] == (latest if n <= end else self.snapshot["common_member_commits"][n-end-1])))
 
 
 def accept_congregation_member(request, offer, wire, *, marker, scope, registry, binding, credential_id,

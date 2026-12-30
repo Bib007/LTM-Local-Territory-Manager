@@ -1201,9 +1201,17 @@ class SyntheticInbox(TargetedInboxMixin):
 
     def _verify_committed_account_evidence(self, raw, *, stream_id, watermark, delivery_commit,
                                            connection, check_current=None, shared_history=False,
-                                           fixture_history_guard=None):
+                                           fixture_history_guard=None, renewed_personal=False,
+                                           renewed_release=None):
         require(type(raw) is bytes and 0 < len(raw) <= 8192
                 and type(watermark) is int and watermark > 0 and type(shared_history) is bool)
+        require(type(renewed_personal) is bool
+                and (not renewed_personal or not shared_history and watermark==5 and callable(check_current)))
+        if renewed_release is not None:
+            require(renewed_personal and type(renewed_release) is bytes and 0<len(renewed_release)<=8192)
+            release=_load(renewed_release)
+            require(_pack(release)==renewed_release and release["event_type"]=="reservation.release"
+                    and release["stream_sequence"]==6 and release["stream_id"]==stream_id)
         if shared_history:
             from .haos_shared_card_intake import SharedCardIntake
             require(type(self) is SharedCardIntake and callable(check_current) and watermark == 5)
@@ -1213,6 +1221,8 @@ class SyntheticInbox(TargetedInboxMixin):
         uuid(delivery_commit)
         event = _load(raw)
         require(_pack(event) == raw and event.get("event_type") == "authorization.snapshot")
+        if renewed_personal:
+            require(event["stream_sequence"]==2 and event["payload"]["auth_revision"]==3)
         self._live_transport(connection)
         with _slot_lock(self.path.parent), self._db() as db:
             require(not os.path.lexists(self.pending))
@@ -1228,7 +1238,11 @@ class SyntheticInbox(TargetedInboxMixin):
                         == (*self.binding.identity(),self.desktop_stream)
                         and stream_id == self.desktop_stream
                         and (watermark == state["watermark"]
-                             or fixture_history_guard is not None and watermark < state["watermark"]))
+                             or fixture_history_guard is not None and watermark < state["watermark"]
+                             or renewed_release is not None and state["watermark"]==6))
+                if renewed_release is not None and state["watermark"]==6:
+                    saved=self._desktop_receipt(db,6)
+                    require(saved is not None and saved[:2]==(release["event_id"],_digest(release)))
                 if fixture_history_guard is not None:
                     fixture_history_guard(db,state["watermark"])
                 latest = self._desktop_receipt(db,watermark)
@@ -1253,7 +1267,7 @@ class SyntheticInbox(TargetedInboxMixin):
                         # Historical evidence is only identity/provenance;
                         # the dedicated normal card adapter supplies a new
                         # live, role-bound proof for the current request.
-                        require(issued <= self.clock() and issued < expires and (fixture_history_guard is not None or watermark == (5 if shared_history else 4)))
+                        require(issued <= self.clock() and issued < expires and (fixture_history_guard is not None or watermark == (5 if shared_history or renewed_personal else 4)))
                         check_current(account)
 
                 authority_cutoff()

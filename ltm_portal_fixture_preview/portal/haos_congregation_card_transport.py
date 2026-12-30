@@ -40,7 +40,7 @@ def send_congregation_frames(link, *, offer, snapshot, request, authorize, compa
 
 
 def _receive_congregation_frames(link, *, registry, binding, credential_id, tls, witness_key,
-                                 pin_scope, deadline):
+                                 pin_scope, deadline,renewed_sponsor=False):
     from .haos_card_journal import _negotiate_portal_card_journal
     from .haos_card_provision import read_card_slot
     from .haos_card_scope import CardAccountTarget
@@ -51,18 +51,21 @@ def _receive_congregation_frames(link, *, registry, binding, credential_id, tls,
             local_pin=tls.local_pin(link,binding=binding,credential_id=credential_id),
             binding=binding) == credential_id)
 
-    require(callable(pin_scope))
+    require(callable(pin_scope) and type(renewed_sponsor) is bool)
     authorize()
     offer = _frame(link,b"C",MAX_SYNC,deadline)
-    audience,_ = decode_congregation_offer(offer)
+    audience,batch = decode_congregation_offer(offer)
+    require(renewed_sponsor==(batch["from_sequence"]==3))
     require((audience.desktop_id,audience.installation_id,audience.epoch_id) == binding.identity()[:3])
     wire = _frame(link,b"O",MAX_SYNC,deadline)
     request = _frame(link,b"Q",MAX_SYNC,deadline)
     obj = json.loads(wire,object_pairs_hook=_unique)
+    sponsor=1 if batch["from_sequence"]==3 else 0
     require(type(obj) is dict and _pack(obj) == wire and type(obj.get("events")) is list
-            and len(obj["events"]) in (4,7) and type(obj["events"][0]) is dict
-            and obj["events"][0].get("event_type") == "authorization.snapshot")
-    seed = obj["events"][0].get("payload")
+            and len(obj["events"]) == batch["to_sequence"] and len(obj["events"]) in (4,5,7)
+            and type(obj["events"][sponsor]) is dict
+            and obj["events"][sponsor].get("event_type") == "authorization.snapshot")
+    seed = obj["events"][sponsor].get("payload")
     require(type(seed) is dict)
     # This untrusted identity only selects the exact existing sponsor to verify.
     # It never establishes list membership or addresses the card to that group.

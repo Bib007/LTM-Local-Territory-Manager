@@ -382,12 +382,28 @@ def _common_append_predecessor(db,current):
     require(loan["id"] == entry[1] and loan["card_id"] == record[0] and not loan.get("returned"))
     return target,record[0],dict(offer=json.loads(offer),commit_id=receipt[0],claim=claim)
 
+def _new_common_sponsor_prefix(db,current):
+    """Match the two distinct, consecutively witnessed account records."""
+    require(current["stream_sequence"]>=2 and delivery_high(db)>=2)
+    old,new=_journal_batch(db,current,1,2)["events"]
+    left,right=old["payload"],new["payload"]
+    require(old["event_type"]==new["event_type"]=="authorization.snapshot"
+            and left["auth_revision"]==right["auth_revision"]==2
+            and left["enabled"] is right["enabled"] is True and left["role"]==right["role"]=="publisher"
+            and left["account_id"]!=right["account_id"] and left["publisher_id"]!=right["publisher_id"]
+            and all(db.execute("SELECT 1 FROM d21_delivery WHERE first_sequence=? AND last_sequence=?",
+                               (seq,seq)).fetchone() for seq in (1,2)))
+    return old,new
+
+
 def _congregation_journal_offer(db,current,first,*,pending=True):
     """Correlate the common audience with the next sealed, still-held reservation."""
     from portal.haos_congregation_reservation import decode_congregation_reservation, encode_congregation_offer
 
-    require(targeted_enabled(db) and type(first) is int and first in (2,5) and type(pending) is bool
+    require(targeted_enabled(db) and type(first) is int and first in (2,3,5) and type(pending) is bool
             and "card_offer_catalog" not in current and "catalog_span_index_sha256" not in current)
+    if first==3:
+        _new_common_sponsor_prefix(db,current)
     if first == 5:
         _common_append_predecessor(db,current)
     if pending:
@@ -411,7 +427,7 @@ def delivery_batch(db,current,first,last,offer,*,shared=None,shared_followup=Fal
     """Select an explicit scoped path without weakening the legacy reader."""
     if congregation is not None:
         require(offer is shared is None and shared_followup is False and type(congregation) is bytes
-                and (first,last) in ((2,4),(5,7))
+                and (first,last) in ((2,4),(3,5),(5,7))
                 and congregation == _congregation_journal_offer(db,current,first,pending=False))
         return _journal_batch(db,current,first,last),hashlib.sha256(congregation).hexdigest()
     if shared is not None:
@@ -1075,7 +1091,7 @@ class DesktopOutbox:
             raise
 
     def stage_reviewed_haos_assignment(self, store, candidate, *, expected_revision, paper_removed,
-                                       authorization_revision, shared_group=None, congregation=False):
+                                       authorization_revision, shared_group=None, congregation=False, renewed_personal=False,renewed_common=False):
         """Freeze only the approved card using the normal front-only renderer."""
         from portal.haos_deployment import isolated_owned_login_image
         from portal.haos_pair_setup import DESKTOP
@@ -1085,11 +1101,20 @@ class DesktopOutbox:
         try:
             require(not isolated_owned_login_image() and self.root == DESKTOP/"card-journal"/"workspace"
                     and self._fixture_marker is not None and ticket is not None and type(congregation) is bool
+                    and type(renewed_personal) is type(renewed_common) is bool
+                    and (not renewed_common or congregation and authorization_revision==2)
+                    and (not renewed_personal or not congregation and shared_group is None
+                         and ticket.previous["stream_sequence"] == delivery_high(self.db) == 2
+                         and authorization_revision == 3)
                     and (not congregation or shared_group is None
                          and os.environ.get("LTM_CONGREGATION_CARD_REHEARSAL") == "1"
-                         and ticket.previous["stream_sequence"] == delivery_high(self.db) in (1,4)
+                         and ticket.previous["stream_sequence"] == delivery_high(self.db) in ((2,) if renewed_common else (1,4))
                          and "card_offer_catalog" not in ticket.previous
                          and "catalog_span_index_sha256" not in ticket.previous))
+            if renewed_common:
+                _,event=_new_common_sponsor_prefix(self.db,ticket.previous)
+                require(tuple(event["payload"][k] for k in ("account_id","publisher_id","group_id"))
+                        ==(candidate.account_id,candidate.publisher_id,candidate.group_id))
             if congregation and ticket.previous["stream_sequence"] == 4:
                 target,old,_ = _common_append_predecessor(self.db,ticket.previous)
                 require(old != candidate.card_id and (candidate.account_id,candidate.publisher_id,candidate.group_id)
@@ -1112,7 +1137,7 @@ class DesktopOutbox:
                 ticket.denied = True
             raise
 
-    def _stage_held_haos_card(self, local_id, handoff_id, proof, *, common_append=False):
+    def _stage_held_haos_card(self, local_id, handoff_id, proof, *, common_append=False, renewed_personal=False,renewed_common=False):
         from haos_normal_desktop_issue import _HeldFictionalCard
         from portal.haos_deployment import isolated_owned_login_image
         from portal.haos_pair_setup import DESKTOP
@@ -1127,8 +1152,10 @@ class DesktopOutbox:
                     and self.db.in_transaction and not ticket.denied and not ticket.changes
                     and ticket.held_haos_card is ticket.first_card_account is ticket.assignment is ticket.directory
                         is ticket.delivery is ticket.inbound is None
-                    and type(common_append) is bool
-                    and ticket.previous["stream_sequence"] == delivery_high(self.db) == (4 if common_append else 1))
+                    and type(common_append) is type(renewed_personal) is type(renewed_common) is bool
+                    and sum((common_append,renewed_personal,renewed_common))<=1
+                    and ticket.previous["stream_sequence"] == delivery_high(self.db)
+                        == (4 if common_append else 2 if renewed_personal or renewed_common else 1))
             if common_append:
                 require(os.environ.get("LTM_CONGREGATION_CARD_REHEARSAL") == "1"
                         and local_id not in ticket.ownership)
@@ -1206,18 +1233,19 @@ class DesktopOutbox:
                 require(ticket.previous["stream_sequence"] == high)
                 row = self.db.execute("""SELECT binding FROM main.d20_targeted_recipients
                     WHERE first_sequence=2 AND grant_sequence=4""").fetchone()
-                require(row is not None)
                 if congregation_member:
                     from portal.haos_congregation_member import MAX_COMMON_SEQUENCE
 
-                    require(4 <= high < MAX_COMMON_SEQUENCE and os.environ.get("LTM_CONGREGATION_CARD_REHEARSAL") == "1"
-                            and _congregation_journal_offer(self.db,ticket.previous,2,pending=False))
+                    starter=2 if row is not None else 3
+                    require(starter+2 <= high < MAX_COMMON_SEQUENCE and os.environ.get("LTM_CONGREGATION_CARD_REHEARSAL") == "1"
+                            and (starter==2 or os.environ.get("LTM_OPENING_RENEWAL_REHEARSAL")=="1")
+                            and _congregation_journal_offer(self.db,ticket.previous,starter,pending=False))
                     known_group = self.db.execute("SELECT name FROM main.d66_directory_groups WHERE group_id=?",
                                                   (account.access.group_id,)).fetchone()
                     require(known_group is None or known_group[0] == account.group)
                     ticket.congregation_card_member = True
                 else:
-                    require(high == 4)
+                    require(high == 4 and row is not None)
                     audience = decode_shared_reservation(row[0])
                     known_group = self.db.execute("SELECT name FROM main.d66_directory_groups WHERE group_id=?",
                                                   (audience.group_id,)).fetchone()
@@ -1237,6 +1265,56 @@ class DesktopOutbox:
         except BaseException:
             if ticket is not None:
                 ticket.denied = True
+            raise
+
+    def _stage_opening_account_renewal(self, account, *, reviewed, operation_id, recheck, now):
+        """Stage an exact reviewed renewal, or a new approved common sponsor."""
+        from haos_card_authorization import _InitialCardAccount
+        from portal.haos_opening_account_recovery import OpeningRenewalIntent, desktop_opening_checkpoint
+        from portal.haos_pair_setup import DESKTOP
+
+        ticket = self.active
+        try:
+            require(type(account) is _InitialCardAccount and account.checked()==account
+                    and type(reviewed) is OpeningRenewalIntent and reviewed.checked()==reviewed
+                    and self.root==DESKTOP/"card-journal"/"workspace"
+                    and self._fixture_marker is not None and ticket is not None
+                    and ticket.thread_id==threading.get_ident() and ticket.phase=="domain"
+                    and self.db.in_transaction and not ticket.denied and not ticket.changes and not ticket.retained
+                    and ticket.first_card_account is ticket.assignment is ticket.directory is ticket.delivery
+                        is ticket.inbound is ticket.reservation is ticket.held_haos_card is None
+                    and callable(recheck))
+            require(desktop_opening_checkpoint(self.db,ticket.previous,now=now,_in_guarded_transaction=True)==reviewed.prior)
+            old = json.loads(self.db.execute("SELECT body FROM d20_events WHERE sequence=1").fetchone()[0])["payload"]
+            identity=(account.access.account_id,account.access.publisher_id,account.access.group_id)
+            require(identity==(reviewed.account_id,reviewed.publisher_id,reviewed.group_id)
+                    and account.access.revision==reviewed.account_revision)
+            old_identity=(old["account_id"],old["publisher_id"],old["group_id"])
+            alternate=identity!=old_identity
+            group=self.db.execute("SELECT name FROM d66_directory_groups WHERE group_id=?",(identity[2],)).fetchone()
+            if alternate:
+                require(reviewed.audience=="congregation" and identity[0]!=old_identity[0]
+                        and identity[1]!=old_identity[1] and (group is None or group[0]==account.group)
+                        and self.db.execute("""SELECT 1 FROM d20_accounts
+                            WHERE local_publisher_id=? OR account_id=? OR publisher_id=?""",
+                            (account.local_id,identity[0],identity[1])).fetchone() is None
+                        and self.db.execute("SELECT 1 FROM publishers.records WHERE id=?",
+                                            (account.local_id,)).fetchone() is None)
+            else:
+                mapped=self.db.execute("SELECT local_publisher_id FROM d20_accounts WHERE account_id=? AND publisher_id=?",
+                                       identity[:2]).fetchone()
+                require(mapped is not None and mapped[0]==account.local_id and group is not None and group[0]==account.group)
+            recheck()
+            operation_id=checked_uuid(operation_id)
+            require(self.db.execute("SELECT 1 FROM d20_commits WHERE operation_id=?",
+                                    (operation_id,)).fetchone() is None)
+            ticket.operation_id=operation_id
+            ticket.first_card_account=account
+            ticket.opening_account_renewal=recheck
+            ticket.opening_common_sponsor=alternate
+        except BaseException:
+            if ticket is not None:
+                ticket.denied=True
             raise
 
     def stage_delivery(self, evidence):
@@ -1394,6 +1472,8 @@ class _Ticket:
         self.ib_scope = None
         self.directory = None
         self.first_card_account = None
+        self.opening_account_renewal = None
+        self.opening_common_sponsor = False
         self.followup_card_member = False
         self.congregation_card_member = False
         self.held_haos_card = None
@@ -1544,7 +1624,11 @@ class _Ticket:
                     and account is self.held_haos_card is None
                     and catalog_migration==state_value(self.db,current))
             current[STATE_FIELD] = catalog_migration
-        if account is not None:
+        if self.opening_account_renewal is not None and not self.opening_common_sponsor:
+            require(account is not None and not changed and not self.retained
+                    and self.assignment is self.reservation is self.delivery is self.inbound is self.directory
+                        is self.ib_decision is self.held_haos_card is None)
+        elif account is not None:
             key = ("publishers",account.local_id)
             require(set(changed) == {key} and not self.retained and self.assignment is self.reservation is None
                     and self.delivery is self.inbound is self.directory is self.ib_decision is None)
@@ -1570,7 +1654,20 @@ class _Ticket:
                 cycle_revision=cycle_revision+?""",
                 (module, ident, account.access.publisher_id if account is not None else (external or new_uuid()),
                  1, int(module == "loans"), int(cycle)))
-        if account is not None:
+        if self.opening_account_renewal is not None:
+            if self.opening_common_sponsor:
+                self.db.execute("INSERT INTO main.d20_accounts VALUES(?,?,?)",
+                    (account.local_id,account.access.publisher_id,account.access.account_id))
+                if self.db.execute("SELECT 1 FROM main.d66_directory_groups WHERE group_id=?",
+                                   (account.access.group_id,)).fetchone() is None:
+                    self.db.execute("INSERT INTO main.d66_directory_groups VALUES(?,?,?)",
+                                    (account.access.group_id,account.group,365))
+            payload = dict(account.payload(),auth_revision=2 if self.opening_common_sponsor else 3)
+            self._append_event(current,"authorization.snapshot",payload)
+            require(current["stream_sequence"]==2)
+            require(self.db.execute("""INSERT INTO main.d66_directory_admin
+                SELECT event_id,? FROM main.d20_events WHERE sequence=2""",(account.actor,)).rowcount==1)
+        elif account is not None:
             self.db.execute("INSERT INTO main.d20_accounts VALUES(?,?,?)",
                             (account.local_id,account.access.publisher_id,account.access.account_id))
             if (not self.followup_card_member or self.congregation_card_member and self.db.execute(
@@ -1723,6 +1820,7 @@ class _Ticket:
             self.db.execute("INSERT INTO main.d20_transfer_side_stage VALUES (?,?,?,?,?,?,?,?)",value)
             require(recheck()==plan)
         if (not changed and self.assignment is None and not delivery_changed and not command_changed
+                and self.opening_account_renewal is None
                 and self.inbound is self.ib_decision is self.directory is catalog_migration is self.target_side_stage is None):
             return
         watermark = current["commit_watermark"] + 1
@@ -1763,6 +1861,8 @@ class _Ticket:
     def _assignment_deadline(self):
         if self.first_card_account is not None:
             self.first_card_account.checked()
+        if self.opening_account_renewal is not None:
+            self.opening_account_renewal()
         if self.held_haos_card is not None:
             self.held_haos_card.recheck()
         if self.inbound is not None:
@@ -1962,7 +2062,7 @@ class _Ticket:
                 scope = CongregationReservationBinding(current["installation_id"],current["peer_id"],
                                                         current["security_epoch_id"],**grant)
                 last = current["stream_sequence"]
-                require(last == self.previous["stream_sequence"]+3 and last in (4,7))
+                require(last == self.previous["stream_sequence"]+3 and last in (4,5,7))
                 self.db.execute("INSERT INTO main.d20_targeted_recipients VALUES (?,?,?,?,?)",
                                 (last-2,last,card,generation,encode_congregation_reservation(scope)))
             elif self.shared_group is not None:

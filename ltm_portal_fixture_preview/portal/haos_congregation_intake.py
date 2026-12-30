@@ -54,7 +54,9 @@ class CongregationCardSource(ReviewedCardSource):
         audience, batch = decode_congregation_offer(offer)
         audience.match_current_scope(scope, card_pair=binding)
         audience_bytes = encode_congregation_reservation(audience)
-        first,last = (5,7) if previous is not None else (2,4)
+        alternate=batch["from_sequence"]==3
+        require(not alternate or previous is None)
+        first,last = (5,7) if previous is not None else (3,5) if alternate else (2,4)
         legacy = None
         cards = [[audience.card_id,"reserved",audience.card_revision,audience.projection_revision]]
         if previous is not None:
@@ -76,7 +78,7 @@ class CongregationCardSource(ReviewedCardSource):
                 and snapshot["events"][first-1:last] == batch["events"]
                 and snapshot["state"]["targeted_tail_sha256"] == sha256(audience_bytes).hexdigest()
                 and snapshot["cards"] == sorted(cards))
-        auth = snapshot["events"][0]
+        auth = snapshot["events"][1 if alternate else 0]
         body = auth["payload"]
         # The sponsoring member is initial receipt evidence, never the audience.
         require(auth["event_type"] == "authorization.snapshot" and body["enabled"] is True
@@ -88,6 +90,16 @@ class CongregationCardSource(ReviewedCardSource):
             uuid(body[key])
         members = [(body["account_id"],body["publisher_id"])]
         admins = [auth["event_id"]]
+        if alternate:
+            original=snapshot["events"][0]
+            previous_body=original["payload"]
+            require(original["event_type"]=="authorization.snapshot"
+                    and original["stream_sequence"]==1 and auth["stream_sequence"]==2
+                    and previous_body["auth_revision"]==body["auth_revision"]==2
+                    and previous_body["role"]=="publisher" and previous_body["enabled"] is True
+                    and all(previous_body[k]!=body[k] for k in ("account_id","publisher_id")))
+            members.append((uuid(previous_body["account_id"]),uuid(previous_body["publisher_id"])))
+            admins.append(original["event_id"])
         for index,extra in enumerate(snapshot["events"][last:],start=last+1):
             member = extra["payload"]
             require(extra["event_type"] == "authorization.snapshot" and extra["stream_sequence"] == index
@@ -108,6 +120,7 @@ class CongregationCardSource(ReviewedCardSource):
         source.audience,source.batch,source.offer = audience,batch,offer
         source.scope,source.audience_bytes = scope,audience_bytes
         source.acknowledged = acknowledged
+        source.sponsor_sequence=2 if alternate else 1
         source.history_watermark = last+len(commits)
         source.previous_target = legacy
         source.previous_offer = previous
@@ -241,7 +254,7 @@ class CongregationCardIntake(_CongregationIntake):
                 and (source.binding,source.credential_id) == (self.binding,self.credential_id)
                 and source.offer == offer and self._common.get() is None and callable(read_live_scope)
                 and connection is not None)
-        auth = source.snapshot["events"][0]["payload"]
+        auth = source.snapshot["events"][source.sponsor_sequence-1]["payload"]
         issued,expires = (datetime.fromisoformat(auth[k].replace("Z","+00:00"))
                           for k in ("issued_at","expires_at"))
 
@@ -282,8 +295,12 @@ class CongregationCardIntake(_CongregationIntake):
         before,after = source.batch["from_sequence"]-1,source.batch["to_sequence"]
         require(watermark in (before,after) and (version >= 27 or watermark == before))
         _check_preserved_predecessor(db,source)
-        auth = source.snapshot["events"][0]
-        require(self._desktop_receipt(db,1) == (auth["event_id"],_digest(auth),
+        auth = source.snapshot["events"][source.sponsor_sequence-1]
+        if source.sponsor_sequence==2:
+            old=source.snapshot["events"][0]
+            history=self._desktop_receipt(db,1)
+            require(history is not None and history[:2]==(old["event_id"],_digest(old)))
+        require(self._desktop_receipt(db,source.sponsor_sequence) == (auth["event_id"],_digest(auth),
                                                 source.snapshot["directory_delivery_commit"]))
         event = auth["payload"]
         require(db.execute("""SELECT a.publisher_id,a.auth_revision,a.enabled,m.role,m.group_id,

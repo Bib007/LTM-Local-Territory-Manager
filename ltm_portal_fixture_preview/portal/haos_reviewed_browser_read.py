@@ -119,7 +119,8 @@ class _ReviewedBrowserRead:
         from .paired_beta_local_action import PairedBetaLocalAction
 
         operation,_,paired,check_live = self._claim_or_return(session,evidence)
-        require(callable(reauthorize))
+        require(callable(reauthorize)
+                and (getattr(self._source,"opening_account_sequence",1)==1 or operation in ("claim","return")))
 
         def recheck():
             limit = reauthorize()
@@ -280,7 +281,7 @@ def open_empty_browser_read(marker, *, registry, binding, credential_id, tls, co
                                      check_empty=check_empty,deadline=deadline)
 
 
-def _open_nonrecipient_read(snapshot, target, batch, *, initial, read_scope, deadline, **peer):
+def _open_nonrecipient_read(snapshot, target, batch, *, initial, read_scope, deadline, renewed_personal=False, **peer):
     """Prove absence for another publisher in the exact one-addressed-card journal."""
     import json
     from hashlib import sha256
@@ -303,7 +304,8 @@ def _open_nonrecipient_read(snapshot, target, batch, *, initial, read_scope, dea
             and (target.desktop_id, target.installation_id, target.epoch_id) == binding.identity()[:3])
     raw = json.loads(snapshot, object_pairs_hook=_unique)
     state = raw["state"]
-    require((batch["from_sequence"], batch["to_sequence"], state["stream_sequence"]) == (2, 4, 4)
+    start,last=(3,5) if renewed_personal else (2,4)
+    require((batch["from_sequence"], batch["to_sequence"], state["stream_sequence"]) == (start,last,last)
             and state["targeted_tail_sha256"] == sha256(encode_recipient_binding(target)).hexdigest())
     marker, _ = _negotiate_portal_card_journal(deadline=deadline, **peer)
     require(marker._pair["desktop"] == _pointer("desktop", state))
@@ -315,7 +317,7 @@ def _open_nonrecipient_read(snapshot, target, batch, *, initial, read_scope, dea
         with _open_portal_card_snapshot(peer["registry"], binding) as (db, current):
             _authorize_portal(db, **peer)
             observed = current()
-            require(observed["state"]["watermark"] == 4
+            require(observed["state"]["watermark"] == last
                     and db.execute("SELECT card_id,generation,account_id,publisher_id,group_id "
                                    "FROM c64_reservation_recipients").fetchmany(2) == [recipient]
                     and db.execute("SELECT card_id,generation FROM c64_reservations "
@@ -332,20 +334,21 @@ def _open_nonrecipient_read(snapshot, target, batch, *, initial, read_scope, dea
 
 
 def open_reviewed_browser_read(snapshot, offer, *, registry, binding, credential_id, tls, connection,
-                               witness_key, read_live_scope, deadline):
+                               witness_key, read_live_scope, deadline, renewed_personal=False):
     """Build a bounded read under the original peer transport and current card witness."""
     require(callable(read_live_scope) and type(deadline) in (float,int) and monotonic() < deadline)
+    require(type(renewed_personal) is bool)
     initial = read_live_scope()
     target,batch = decode_targeted_offer(offer)
     if target.account_id != initial.account_id and target.publisher_id != initial.publisher_id:
         return _open_nonrecipient_read(snapshot, target, batch, initial=initial, read_scope=read_live_scope,
             deadline=deadline, registry=registry, binding=binding, credential_id=credential_id, tls=tls,
-            connection=connection)
+            connection=connection,renewed_personal=renewed_personal)
     revision = read_card_account_revision(connection,registry=registry,binding=binding,
-        credential_id=credential_id,tls=tls,scope=initial,expected_watermark=4)
+        credential_id=credential_id,tls=tls,scope=initial,expected_watermark=5 if renewed_personal else 4,renewed_personal=renewed_personal)
     slot = read_card_slot(registry.path.parent,role="portal",binding=binding)
     source = ReviewedCardSource.from_offer(snapshot,offer,registry=registry,binding=binding,
-        credential_id=credential_id,slot=slot,scope=initial,witnessed_revision=revision)
+        credential_id=credential_id,slot=slot,scope=initial,witnessed_revision=revision,renewed_personal=renewed_personal)
     target.match_current_scope(initial,card_pair=binding,witnessed_card_revision=revision)
     marker,_ = _negotiate_portal_card_journal(connection,registry=registry,binding=binding,
                                                credential_id=credential_id,tls=tls,deadline=deadline)
@@ -364,6 +367,6 @@ def open_reviewed_browser_read(snapshot, offer, *, registry, binding, credential
     with marker.desktop_offer(source.snapshot["state"]):
         inbox.bind_reviewed_history(source,target=target,connection=connection,
                                     read_live_scope=read_live_scope,deadline=deadline)
-    front = source.snapshot["events"][2]["payload"]["card"]
+    front = batch["events"][1]["payload"]["card"]
     return _ReviewedBrowserRead(inbox=inbox,source=source,target=target,connection=connection,
         read_scope=read_live_scope,deadline=deadline,initial=initial,front=front)

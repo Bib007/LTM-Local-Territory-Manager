@@ -58,14 +58,16 @@ def receive_reviewed_card_frames(link, *, runtime, registry, binding, credential
 
 
 def _receive_reviewed_card_frames(link, *, registry, binding, credential_id, tls, witness_key,
-                                  deadline, pin_scope, terminal_return=False, surrender_only=False, active_claim=False):
+                                  deadline, pin_scope, terminal_return=False, surrender_only=False, active_claim=False,
+                                  renewed_personal=False):
     """Read one addressed offer; release only its matching committed receipt."""
     from .haos_card_journal import _negotiate_portal_card_journal, read_card_account_revision
     from .haos_targeted_reservation import decode_targeted_offer
 
     require(callable(pin_scope) and type(terminal_return) is bool and type(surrender_only) is bool
             and type(active_claim) is bool and not (surrender_only and active_claim)
-            and (not (surrender_only or active_claim) or terminal_return) and monotonic()<deadline)
+            and (not (surrender_only or active_claim) or terminal_return) and monotonic()<deadline
+            and type(renewed_personal) is bool and not (renewed_personal and active_claim))
     require(registry.transport_binding(link,local_pin=tls.local_pin(link,binding=binding,
                 credential_id=credential_id),binding=binding) == credential_id)
     offer = _frame(link,b"T",MAX_SYNC,deadline)
@@ -76,7 +78,9 @@ def _receive_reviewed_card_frames(link, *, registry, binding, credential_id, tls
     with pin_scope(target) as scope:
         initial = scope.current()
         witnessed_card_revision = read_card_account_revision(link,registry=registry,binding=binding,
-            credential_id=credential_id,tls=tls,scope=initial,expected_watermark=4 if terminal_return else 1)
+            credential_id=credential_id,tls=tls,scope=initial,expected_watermark=((5 if terminal_return else 2) if renewed_personal
+                                               else (4 if terminal_return else 1)),
+            renewed_personal=renewed_personal)
         require(witnessed_card_revision == target.authorization_revision and scope.current() == initial)
         _frame(link,b"A",1,deadline,b"1")
         common = dict(registry=registry,binding=binding,credential_id=credential_id,tls=tls,
@@ -89,12 +93,13 @@ def _receive_reviewed_card_frames(link, *, registry, binding, credential_id, tls
 
             slot = read_card_slot(registry.path.parent,role="portal",binding=binding)
             source = ReviewedCardSource.from_offer(snapshot,offer,registry=registry,binding=binding,
-                credential_id=credential_id,slot=slot,scope=initial,witnessed_revision=witnessed_card_revision)
+                credential_id=credential_id,slot=slot,scope=initial,witnessed_revision=witnessed_card_revision,
+                renewed_personal=renewed_personal)
             response, proof = poll_addressed_card_return(request,offer,source=source,
                 desktop_state=source.snapshot["state"],delivered_account=source.snapshot["directory_delivery_commit"],
-                _surrender_only=surrender_only,_active_claim=active_claim,**common)
+                _surrender_only=surrender_only,_active_claim=active_claim,renewed_personal=renewed_personal,**common)
         else:
-            response, proof = receive_reviewed_card(request,offer,snapshot,**common)
+            response, proof = receive_reviewed_card(request,offer,snapshot,renewed_personal=renewed_personal,**common)
         _frame(link,b"E",MAX_SYNC,deadline,response)
         _negotiate_portal_card_journal(link,registry=registry,binding=binding,credential_id=credential_id,
                                        tls=tls,deadline=deadline)
@@ -153,7 +158,7 @@ def receive_reviewed_closing_ack_frames(link, *, runtime, registry, binding, cre
 
 
 def _receive_reviewed_ack_frames(link, *, registry, binding, credential_id, tls, witness_key, deadline,
-                                 pin_scope, release=False, active_claim=False):
+                                 pin_scope, release=False, active_claim=False, renewed_personal=False):
     from uuid import uuid4
     from .haos_card_journal import _negotiate_portal_card_journal, read_card_account_revision
     from .haos_card_provision import read_card_slot
@@ -165,7 +170,8 @@ def _receive_reviewed_ack_frames(link, *, registry, binding, credential_id, tls,
         require(monotonic()<deadline and registry.transport_binding(link,
             local_pin=tls.local_pin(link,binding=binding,credential_id=credential_id),binding=binding)==credential_id)
 
-    require(callable(pin_scope) and type(release) is type(active_claim) is bool and not (release and active_claim))
+    require(callable(pin_scope) and type(release) is type(active_claim) is bool and not (release and active_claim)
+            and type(renewed_personal) is bool and not (renewed_personal and active_claim))
     authorize()
     offer = _frame(link,b"T",MAX_SYNC,deadline)
     packed = _frame(link,b"O",MAX_SYNC,deadline)
@@ -173,10 +179,11 @@ def _receive_reviewed_ack_frames(link, *, registry, binding, credential_id, tls,
     with pin_scope(target) as scope:
         initial = scope.current()
         revision = read_card_account_revision(link,registry=registry,binding=binding,
-            credential_id=credential_id,tls=tls,scope=initial,expected_watermark=4)
+            credential_id=credential_id,tls=tls,scope=initial,expected_watermark=5 if renewed_personal else 4,
+            renewed_personal=renewed_personal,renewed_release=renewed_personal and release)
         slot = read_card_slot(registry.path.parent,role="portal",binding=binding)
         source = ReviewedCardSource.from_offer(packed,offer,registry=registry,binding=binding,
-            credential_id=credential_id,slot=slot,scope=initial,witnessed_revision=revision,addressed_release=release)
+            credential_id=credential_id,slot=slot,scope=initial,witnessed_revision=revision,addressed_release=release,renewed_personal=renewed_personal)
         challenge = str(uuid4())
         authorize()
         _frame(link,b"H",36,deadline,challenge.encode("ascii"))
@@ -185,7 +192,7 @@ def _receive_reviewed_ack_frames(link, *, registry, binding, credential_id, tls,
         result = poll_addressed_card_return(request,offer,source=source,desktop_state=source.snapshot["state"],
             delivered_account=source.snapshot["directory_delivery_commit"],registry=registry,binding=binding,
             credential_id=credential_id,tls=tls,connection=link,witness_key=witness_key,read_live_scope=scope.current,
-            witnessed_card_revision=revision,deadline=deadline,
+            witnessed_card_revision=revision,deadline=deadline,renewed_personal=renewed_personal,
             **({"_release":(wire,challenge)} if release else {"_closing":(wire,challenge),"_claim_ack":active_claim}))
         response, proof = result if release else (result,None)
         _negotiate_portal_card_journal(link,registry=registry,binding=binding,credential_id=credential_id,

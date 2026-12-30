@@ -13,23 +13,33 @@ from portal.haos_targeted_reservation import decode_targeted_offer
 from portal.peer_pairing import Binding
 
 
-def _prepared_reviewed_card(store, *, peers, connection, credential_id, binding, witness_key):
+def _prepared_reviewed_card(store, *, peers, connection, credential_id, binding, witness_key,
+                            renewed_personal=False):
+    require(type(renewed_personal) is bool)
+    prior=2 if renewed_personal else 1
+    last=prior+3
     outbox = store._desktop_outbox
     with outbox.lock:
         current = outbox.verify()
-        require(current["stream_sequence"] == 4 and delivery_high(outbox.db) == 1)
-        offer = targeted_offer(outbox.db,current,2)
+        require(current["stream_sequence"] == last and delivery_high(outbox.db) == prior)
+        offer = targeted_offer(outbox.db,current,prior+1)
         portal_stream,_ = delivery_config(outbox.db)
     recipient,batch = decode_targeted_offer(offer)
     require((recipient.desktop_id,recipient.installation_id,recipient.epoch_id) == binding.identity()[:3])
-    require((batch["from_sequence"],batch["to_sequence"]) == (2,4))
+    require((batch["from_sequence"],batch["to_sequence"]) == (prior+1,last))
     # Refuse raw PDFs, IB or private material at the sender as well as receiver.
     projection = batch["events"][1]["payload"]
     require(projection.get("ib_count",0) == 0 and not projection.get("ib_entries"))
     verify_front_only(projection["card"])
     snapshot = _capture_snapshot(store,peers,connection,credential_id,targeted=offer,
-                                 owned_card_profile=True,pending_owned_card=True)
-    require(snapshot["state"] == current and snapshot["events"][1:] == batch["events"])
+                                 owned_card_profile=not renewed_personal,pending_owned_card=not renewed_personal,
+                                 next_targeted_span=renewed_personal)
+    if renewed_personal:
+        with outbox.lock:
+            ack=outbox.db.execute("SELECT commit_id FROM d21_delivery WHERE first_sequence=2 AND last_sequence=2").fetchone()
+            require(ack is not None and outbox.verify()==current and recipient.authorization_revision==3)
+            snapshot["directory_delivery_commit"]=ack[0]
+    require(snapshot["state"] == current and snapshot["events"][prior:] == batch["events"])
     raw_snapshot = canonical(snapshot)
     first,_,grant = batch["events"]
     body = {"batch":batch,"max_events":1,"receive_after":{"stream_id":portal_stream,"sequence":0}}
@@ -41,15 +51,16 @@ def _prepared_reviewed_card(store, *, peers, connection, credential_id, binding,
     require(all(0 < len(value) <= MAX_SYNC for value in (offer,raw_snapshot,request)))
     attempt = _prepare_committed_exchange(store,peers,connection,credential_id,request,
                                            witness_key=witness_key,targeted=offer)
-    expires = datetime.fromisoformat(snapshot["events"][0]["payload"]["expires_at"].replace("Z","+00:00"))
+    expires = datetime.fromisoformat(snapshot["events"][prior-1]["payload"]["expires_at"].replace("Z","+00:00"))
     return offer,raw_snapshot,request,expires,attempt
 
 
 def _exchange_reviewed_card(store, *, peers, connection, credential_id, authorize, compare_versions,
-                             witness_key, deadline):
+                             witness_key, deadline, renewed_personal=False):
     binding = authorize()
     offer,snapshot,request,expires,attempt = _prepared_reviewed_card(store,peers=peers,
-        connection=connection,credential_id=credential_id,binding=binding,witness_key=witness_key)
+        connection=connection,credential_id=credential_id,binding=binding,witness_key=witness_key,
+        renewed_personal=renewed_personal)
     rounds = []
 
     def unexpired():

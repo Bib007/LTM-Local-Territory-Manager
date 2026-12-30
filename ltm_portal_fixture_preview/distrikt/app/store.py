@@ -335,6 +335,9 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
     def _track_record_write(self,module,ident):
         if module == "cards":
             self._check_paper_handoff(ident)
+        self._track_record_preimage(module,ident)
+
+    def _track_record_preimage(self,module,ident):
         # Reuse the workflow preimage when available; also support direct
         # Store.transaction() calls where workflow tracking is disabled.
         self.workflow_track(module,ident)
@@ -346,6 +349,28 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
                 row=self.db.execute('SELECT id,payload,deleted_at,batch FROM cards.records WHERE id=?',(ident,)).fetchone()
                 old=tuple(row) if row else None
             self._geo_card_before[ident]=old
+
+    def _clear_returned_portal_hold(self, card_id, handoff_id, *, check):
+        """Remove only the verified custody field; keep all paper-card content."""
+        from desktop_outbox import require
+
+        require(self._desktop_outbox is None and self.db.in_transaction and callable(check))
+        check()
+        card = self.require("cards",card_id)
+        require(card.get("haos_portal_hold") in (None,handoff_id)
+                and self.active_loan(card_id) is None)
+        if card.get("haos_portal_hold") is None:
+            return False
+        card.pop("haos_portal_hold")
+        self._track_record_preimage("cards",card_id)
+        self._dirty_modules.add("cards")
+        cursor = self.db.execute("""UPDATE cards.records SET payload=?
+            WHERE id=? AND deleted_at IS NULL AND json_extract(payload,'$.haos_portal_hold')=?""",
+            (json.dumps(card,ensure_ascii=False),card_id,handoff_id))
+        require(cursor.rowcount==1)
+        self._known_record_changes+=cursor.rowcount
+        check()
+        return True
 
     def alias(self, module):
         if module not in MODULES:

@@ -42,20 +42,23 @@ def prepare_congregation_delivery(store, *, peers, connection, credential_id, wi
     return attempt,offer,snapshot,request
 
 
-def send_committed_congregation(connection, *, peers, credential_id, witness_key, deadline, _prepare=None):
+def send_committed_congregation(connection, *, peers, credential_id, witness_key, deadline, _prepare=None,renewed_sponsor=False):
     """Send only to a paired Portal that explicitly opted into the rehearsal."""
     import os
     from .assignment_sync import _accept_committed_ack
     from .haos_card_workspace import _open_haos_desktop_card_store
     from portal.haos_congregation_card_transport import CONGREGATION_CARD, send_congregation_frames
+    from portal.haos_card_startup import _RENEW_COMMON_CARD
     from portal.haos_peer_transport import _read
     from portal.peer_pairing import Binding
 
     require(os.environ.get("LTM_CONGREGATION_CARD_REHEARSAL") == "1" and monotonic() < deadline)
+    require(type(renewed_sponsor) is bool and
+            (not renewed_sponsor or os.environ.get("LTM_OPENING_RENEWAL_REHEARSAL")=="1"))
     observed = peers.authorize_transport(connection,credential_id)
     before = Binding(*(getattr(observed,key) for key in Binding.__dataclass_fields__)).checked()
     connection.settimeout(min(deadline-monotonic(),3))
-    connection.sendall(CONGREGATION_CARD)
+    connection.sendall(_RENEW_COMMON_CARD if renewed_sponsor else CONGREGATION_CARD)
     with _open_haos_desktop_card_store(connection,peers=peers,credential_id=credential_id,
                                       deadline=deadline) as store:
         owned,registry,credential,authorize,compare,_ = store._haos_card_exchange
@@ -69,6 +72,7 @@ def send_committed_congregation(connection, *, peers, credential_id, witness_key
             authorize()
         attempt,offer,snapshot,request = prepare_congregation_delivery(store,peers=peers,
                     connection=connection,credential_id=credential_id,witness_key=witness_key,deadline=deadline)
+        require(renewed_sponsor==(decode_congregation_offer(offer)[1]["from_sequence"]==3))
         response,receipt,marker = send_congregation_frames(connection,offer=offer,snapshot=snapshot,
             request=request,authorize=authorize,compare_versions=compare,deadline=deadline)
         outbox = store._desktop_outbox
@@ -368,7 +372,9 @@ def prepare_congregation_member_transfer(cards, *, peers, connection, credential
     outbox = cards._desktop_outbox
     with outbox.lock:
         current = outbox.verify()
-        offer = _congregation_journal_offer(outbox.db,current,2,pending=False)
+        starter = (3 if outbox.db.execute("""SELECT 1 FROM d20_targeted_recipients
+            WHERE first_sequence=3 AND grant_sequence=5""").fetchone() is not None else 2)
+        offer = _congregation_journal_offer(outbox.db,current,starter,pending=False)
         snapshot = _capture_snapshot(cards,peers,connection,credential_id,owned_card_profile=True,
                                      congregation=offer,congregation_member=True)
         stream,_ = delivery_config(cards.db)

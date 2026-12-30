@@ -170,7 +170,8 @@ def verify_desktop_card_journal(connection, *, store, authorize_transport, deadl
         return current()["guard_revision"]
 
 
-def read_card_account_revision(connection, *, registry, binding, credential_id, tls, scope, expected_watermark=1):
+def read_card_account_revision(connection, *, registry, binding, credential_id, tls, scope, expected_watermark=1,
+                               renewed_personal=False,renewed_release=False):
     """Read the exact committed D66 revision, independent of the V1 login revision.
 
     This is only local evidence. Addressed intake must still compare the
@@ -179,12 +180,15 @@ def read_card_account_revision(connection, *, registry, binding, credential_id, 
     from .haos_card_activation import _authorize_portal
     from .haos_peer_transport import VerifiedDesktopScope
 
-    require(type(expected_watermark) is int and expected_watermark in (1,4)
+    require(type(expected_watermark) is int and type(renewed_personal) is bool
+            and expected_watermark in ((2,5) if renewed_personal else (1,4))
+            and type(renewed_release) is bool
+            and (not renewed_release or renewed_personal and expected_watermark==5)
             and type(scope) is VerifiedDesktopScope and scope.enabled is True and scope.invitation is None
             and (scope.installation_id,scope.epoch_id) == (binding.portal_id,binding.epoch_id))
     with _open_portal_card_snapshot(registry,binding) as (db,current):
         mark = current()
-        require(mark["state"]["watermark"] == expected_watermark)
+        require(mark["state"]["watermark"] in ((5,6) if renewed_release else (expected_watermark,)))
         _authorize_portal(db,connection,tls=tls,registry=registry,binding=binding,credential_id=credential_id)
         row = db.execute("""SELECT a.auth_revision FROM accounts a
             JOIN account_authorization x ON x.account_id=a.account_id

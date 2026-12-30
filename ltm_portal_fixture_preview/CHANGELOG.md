@@ -1,5 +1,17 @@
 # Ændringslog for LTM 2.0 HAOS Beta / LTM 2.0 HAOS Beta changelog
 
+## 2.0.0-beta.18
+
+### Dansk
+- **Gør ledigt i Portal:** Ved en udløbet godkendelse, før der er reserveret et kort, kan Desktop bruge en anden aktiv, kontrolleret Portal-adgang. Det fælles kort vises på tværs af grupper, og kun én kan tage det.
+- **Udlever digitalt:** En udløbet overførselsgodkendelse til den samme forkynder kan fornyes. Efter digital retur åbner Desktop først for papirudlån, når Portal har bekræftet afslutningen.
+- Opdatér begge tilføjelser. Til betatest med fiktive data.
+
+### English
+- **Make available in Portal:** When an approval has expired before any card was reserved, Desktop can use a different verified active Portal account. The shared card appears across groups and can be claimed only once.
+- **Issue digitally:** An expired transfer approval for the same publisher can be renewed. After a digital return, Desktop allows paper lending only after Portal confirms completion.
+- Update both add-ons. For beta testing with fictional data.
+
 ## 2.0.0-beta.17
 
 ### Dansk
@@ -25,11 +37,11 @@
 ## 2.0.0-beta.15
 
 ### Dansk
-- Godkendte forkyndere kan se fælles kort under **Ledige kort**. Når to prøver at tage samme kort, får kun én det; den andens afvisning blokerer ikke kortlisten.
+- **Gør ledigt i Portal** lægger et kort på den fælles liste uden valg af forkynder. Bekræft, at papirkortet er taget ud af omløb; Desktop viser først kortet som ledigt, når Portal har kvitteret.
 - Opdatér både Desktop og Portal til Beta 15. Til betatest med fiktive data.
 
 ### English
-- Approved publishers can see shared cards under **Available cards**. If two people try to claim one card, only one gets it; the rejected attempt does not block the card list.
+- **Make available in Portal** adds a card to the shared list without choosing a publisher. Confirm that the paper card is out of circulation; Desktop only shows the card as available after Portal acknowledges it.
 - Update both Desktop and Portal to Beta 15. For beta testing with fictional data.
 
 ## 2.0.0-beta.14
