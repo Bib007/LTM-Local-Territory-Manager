@@ -257,7 +257,20 @@ async function confirmedWrite(path,body,after=async response=>response.json()){
  }).finally(()=>{if(context){context.pending--;EditorBases.release(context);}});
 }
 
-async function refresh({guard,beforeRender,snapshot,preserveDrafts=false,deferRender=!state&&!!el('initialDataLoading')}={}){const fresh=snapshot??await(await api('/api/state')).json();if(guard&&!guard())return false;state=fresh;historyRevision=fresh.revision;if(!selected&&state.cards.length)selected=state.cards[0].id;if(beforeRender)beforeRender();if(!deferRender&&(!preserveDrafts||!PendingSaves.protectPage()))render();return true;}
+async function refresh({guard,beforeRender,snapshot,preserveDrafts=false,deferRender=!state&&!!el('initialDataLoading')}={}){
+ const fresh=snapshot??await(await api('/api/state')).json();
+ if(guard&&!guard())return false;
+ state=fresh;historyRevision=fresh.revision;
+ if(!selected&&fresh.cards.length)selected=fresh.cards[0].id;
+ if(beforeRender)beforeRender();
+ if(!deferRender){
+  if(!preserveDrafts||!PendingSaves.protectPage())render();
+  else if(typeof LocalBrand!=='undefined'&&(!fresh.profile||fresh.profile.permissions?.includes('settings.manage'))){
+   LocalBrand.set(fresh.settings?.congregation);
+  }
+ }
+ return true;
+}
 function mutationSnapshot(result){
  if(result.state_unavailable===true)throw new RequestError('Ændringen er gemt, men oversigten kunne ikke hentes. Brug Opdater før næste ændring.','response');
  if(!Object.prototype.hasOwnProperty.call(result,'state'))return undefined; // Older servers still use a page read.

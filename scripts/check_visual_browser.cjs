@@ -4,7 +4,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('n
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
 const root=path.resolve(__dirname,'../distrikt/app'),read=name=>fs.readFileSync(path.join(root,name),'utf8'),out=process.env.LTM_BROWSER_OUTPUT;
 if(out)fs.mkdirSync(out,{recursive:true});
-(async()=>{const browser=await chromium.launch({args:['--no-sandbox']});try{
+(async()=>{const browser=await chromium.launch({args:['--no-sandbox'],...(process.env.LTM_CHROME?{executablePath:process.env.LTM_CHROME}:{})});try{
  for(const width of [320,390,768,1440])for(const beta of [false,true]){
   const context=await browser.newContext({viewport:{width,height:240}}),page=await context.newPage();
   await context.route('**/*',route=>{const u=new URL(route.request().url());assert.equal(u.origin,'https://ltm.visual.test','No real service or map request');const file=u.pathname.slice(1);assert.ok(['style.css','workspace.css','brand-logo.svg','brand-mark.svg'].includes(file));return route.fulfill({path:path.join(root,file)});});
@@ -12,7 +12,7 @@ if(out)fs.mkdirSync(out,{recursive:true});
   await page.setContent(`<html><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="https://ltm.visual.test/style.css"><link rel="stylesheet" href="https://ltm.visual.test/workspace.css"></head><body class="${beta?'betaChannel':''}">${header.replaceAll('src="/','src="https://ltm.visual.test/').replace('<b>LTM</b>',`<b>LTM${beta?' Beta':''}</b>`)}</body></html>`);
   await page.locator('.brandWordmark').evaluate(n=>n.decode());await page.locator('.brandCompact').evaluate(n=>n.decode());
   await page.locator('#saveState').evaluate(n=>{n.textContent='Alle ændringer er gemt';n.dataset.saveKind='saved';});
-  assert.equal(await page.locator('#headerCongregation').count(),0);
+  assert.equal(await page.locator('#headerCongregation').isVisible(),false);
   assert.equal(await page.locator('.brand').getAttribute('aria-describedby'),null);
   const geometry=await page.evaluate(()=>{const box=s=>{const r=document.querySelector(s).getBoundingClientRect();return {x:r.x,right:r.right,width:r.width,height:r.height};};return {brand:box('.brand'),logo:box('.brandWordmark'),save:box('#saveState'),overflow:document.documentElement.scrollWidth>innerWidth};});
   assert.equal(geometry.overflow,false,`Header overflow ${width}/${beta}`);

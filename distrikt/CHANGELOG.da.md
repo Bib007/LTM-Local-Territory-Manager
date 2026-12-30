@@ -1,5 +1,13 @@
 # Ændringslog
 
+## 1.16.1-beta.2 · 2026-12-30
+
+- **Daglig brug og vagtplan:** Læg flere udleveringer i kø, registrér en gennemgang og behold kortet, søg afløser for din egen vagt, og se de næste to møder på forsiden.
+- **Distriktskort:** Find ledige kortnumre, brug stednavne på tværs af kortvisninger, og få tydeligere hjælp til opdeling og genprint af IB-bagsider.
+- **Indstillinger og brugere:** Indstillingerne er grupperet efter opgave. Brugeres forløb viser de seneste registrerede handlinger, og rolleindstillingerne forklarer, hvilke rettigheder en fuld databackup kræver.
+- **Google Drive og læsearkiv:** Drive er slået fra som standard og kan aktiveres under Forbindelser. Det lokale læsearkiv indeholder også digitale kort som separate PNG-billeder.
+- **Home Assistant:** Beta har sin egen app, egne data og eget login. Appinformationen og den primære ændringslog vises på engelsk med link til de danske noter.
+
 ## 1.16.1-beta.1 · 2026-12-27
 
 - **Home Assistant:** Forbered et selvstændigt 1.x-betaspor med egen app, egne data og eget login ved siden af 2.0-betaen.
