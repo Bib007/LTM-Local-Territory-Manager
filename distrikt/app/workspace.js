@@ -798,7 +798,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   return '<button type="button" class="taskCheck'+(n.resolved?' taskCheckDone':' primary')+'" data-work="resolve" data-id="'+esc(n.id)+'"'+due+(future?' disabled':'')+' '+I18n.attribute('aria',label)+' '+I18n.attribute('title',label)+' aria-pressed="'+!!n.resolved+'"><span class="taskCheckIcon" aria-hidden="true">'+icon+'</span><span class="taskCheckLabel">'+ui(label)+'</span></button>';
  },
  recurringTasks(){
-  const due=state.notes.filter(n=>!n.resolved&&n.recurrence?.next_due&&n.recurrence.next_due<=state.today).sort((a,b)=>cmp(a.recurrence.next_due,b.recurrence.next_due));
+  const due=(state.notes||[]).filter(n=>!n.resolved&&n.recurrence?.next_due&&n.recurrence.next_due<=state.today).sort((a,b)=>cmp(a.recurrence.next_due,b.recurrence.next_due));
   if(!due.length)return '';
   return `<section id="recurringTasks" class="panel"><h3>${ui('Planlagte opgaver klar til handling')}</h3><p class="hint">${ui('Markér kun udført, når arbejdet er gjort. Opgavetekst og historik bevares.')}</p>${due.slice(0,50).map(n=>`<article class="taskRow"><div><p>${esc(n.text)}</p>${typeof TerritoryHelperUI==='undefined'?'':TerritoryHelperUI.taskDiagnostics(n)}${this.taskOwner(n)}${this.taskSchedule(n)}</div><div class="actions">${this.taskDestinationButton(n)}${this.taskButton(n)}<button data-work="edit-note" data-id="${esc(n.id)}">${ui('Rediger')}</button></div></article>`).join('')}<button data-work="tasks">${ui('Se opgaver →')}</button>${due.length>50?`<p>${ui('De første 50 vises; se alle under Opgaver.')}</p>`:''}</section>`;
  },

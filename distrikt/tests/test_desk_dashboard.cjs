@@ -41,6 +41,10 @@ assert.equal(evalJS("ProfilesUI.has('dashboard.view')"),true);
 assert.equal(evalJS("ProfilesUI.pageAllowed('Forside')"),true);
 for(const page of ['Opgaver','Opfølgninger','Rapporter','Adresser','Kortoversigt'])
  assert.equal(evalJS(`ProfilesUI.pageAllowed('${page}')`),false,page);
+assert.doesNotMatch(evalJS('Workspace.dashboard()'),/data-work="dashboard-stats"/);
+evalJS('Workspace.moreStats()');
+assert.equal(elements.statsDialog,undefined);
+evalJS("state.profile.permissions.push('dashboard.statistics')");
 const html=evalJS('Workspace.dashboard()');
 assert.match(html,/data-dashboard-layout="compact-summary"/);
 assert.match(html,/data-work="dashboard-stats" aria-haspopup="dialog"/);
@@ -147,7 +151,7 @@ vm.runInContext(`ProfilesUI.admin={
         {id:'fictional-extra',permissions:['notes.view','ib.view','reports.view']}]
 };`,ctx);
 evalJS('ProfilesUI.userExtras()');
-assert.match(elements.profileEffectiveRights.innerHTML,/Se forsidestatus/);
+assert.match(elements.profileEffectiveRights.innerHTML,/Se tjenesteårets status på forsiden/);
 assert.doesNotMatch(elements.profileEffectiveRights.innerHTML,/Se opgaver|Se IB|Se rapportoversigt/);
 vm.runInContext(`state={
   ...state,
