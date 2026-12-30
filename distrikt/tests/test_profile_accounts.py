@@ -78,6 +78,20 @@ class ProfileAccountsTests(unittest.TestCase):
         self.assertNotIn('loans.reminders', restarted.data['roles'][role]['permissions'])
         self.assertIn('folder.manage', restarted.data['roles'][role]['permissions'])
 
+    def test_existing_dashboard_permissions_are_preserved_once(self):
+        role,user,_=self.user()
+        legacy=self.a._copy()
+        legacy['permission_schema']=5
+        legacy['roles'][role]['permissions']=['dashboard.view']
+        validated(legacy)
+        self.a.path.write_text(json.dumps(legacy))
+        upgraded=ProfileAccounts(self.root)
+        self.assertIn('dashboard.statistics',upgraded._permissions(upgraded.data,upgraded.data['users'][user]))
+        admin=upgraded.login('Fiktiv Admin','Fiktiv-Password-123','fictional-client')
+        upgraded.save_role(admin,'Fiktiv rolle',['dashboard.view'],role)
+        restarted=ProfileAccounts(self.root)
+        self.assertEqual(restarted._permissions(restarted.data,restarted.data['users'][user]),{'dashboard.view'})
+
     def test_disabling_or_resetting_an_account_invalidates_all_sessions(self):
         role,user,token=self.user();second=self.a.login('Fiktiv bruger','Fiktiv-Password-456','fictional-client-c')
         self.a.save_user(self.token,'Fiktiv bruger',[role],user,password='Fiktiv-Ny-Password-456')

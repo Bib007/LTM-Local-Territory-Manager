@@ -9,6 +9,7 @@
 - **Settings and users:** Settings are grouped by task. The user activity timeline shows recent recorded actions, and role settings explain which permissions a full data backup requires.
 - **Google Drive and readable archive:** Drive is off by default and can be enabled in Connections. The local readable archive also includes separate PNG files for digital maps.
 - **Home Assistant:** Beta keeps its own app, data and sign-in. The app information and default changelog are in English, with a link to the Danish notes.
+- **Home statistics and splitting:** Roles can be granted access to expanded home statistics. The split editor lets you renumber the card that keeps its history. Addresses by rounded outer edges are included, and the editor shows which addresses need a boundary adjustment.
 
 ## 1.16.1-beta.1 · 2026-12-27
 

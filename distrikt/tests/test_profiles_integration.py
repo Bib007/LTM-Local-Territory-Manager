@@ -154,6 +154,19 @@ class ProfilesIntegrationTests(unittest.TestCase):
         self.assertEqual(events,['login','left','returned','left','returned','left','returned'])
 
 
+    def test_dashboard_statistics_requires_separate_role_permission(self):
+        reader,role,_=self.reader(['dashboard.view'])
+        summary=self.state(reader)['dashboard_summary']
+        self.assertEqual(set(summary['periods']),{'service'})
+        self.assertNotIn('territory_totals',summary)
+        self.value('/api/profiles/roles/save',{'id':role,'name':'Fiktiv rolle',
+                   'permissions':['dashboard.view','dashboard.statistics']},self.admin)
+        state=self.state(reader)
+        summary=state['dashboard_summary']
+        self.assertEqual(set(summary['periods']),{'service','calendar','rolling'})
+        self.assertIn('territory_totals',summary)
+        self.assertEqual(state['cards'],[])
+
     def test_dashboard_targets_are_optional_validated_and_not_global_loan_rules(self):
         baseline=self.state(self.admin)
         wanted={'queue':180,'loan':120}

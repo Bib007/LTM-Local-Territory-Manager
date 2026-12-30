@@ -11,6 +11,13 @@ import re
 INTERNAL = re.compile(r"[A-Z0-9]{1,30}\Z")
 PREFIX = re.compile(r"[A-Z]{0,10}\Z")
 
+def split_retained_number(source, reserved, value):
+    from store import clean_text
+    number=clean_text(value,30) or source['number']
+    if any(c['id']!=source['id'] and c['number'].casefold()==number.casefold() for c in reserved):
+        raise ValueError('Det nye kortnummer findes allerede.')
+    return number
+
 
 def internal_code(value):
     if value is None or value == "":

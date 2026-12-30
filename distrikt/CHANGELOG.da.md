@@ -7,6 +7,7 @@
 - **Indstillinger og brugere:** Indstillingerne er grupperet efter opgave. Brugeres forløb viser de seneste registrerede handlinger, og rolleindstillingerne forklarer, hvilke rettigheder en fuld databackup kræver.
 - **Google Drive og læsearkiv:** Drive er slået fra som standard og kan aktiveres under Forbindelser. Det lokale læsearkiv indeholder også digitale kort som separate PNG-billeder.
 - **Home Assistant:** Beta har sin egen app, egne data og eget login. Appinformationen og den primære ændringslog vises på engelsk med link til de danske noter.
+- **Forsidestatistik og opdeling:** Roller kan få adgang til de udvidede forsidestatistikker. I opdelingseditoren kan kortet, der beholder historikken, få et nyt nummer. Adresser ved afrundede yderkanter kan indgå, og editoren viser de adresser, der kræver en rettelse af skellet.
 
 ## 1.16.1-beta.1 · 2026-12-27
 

@@ -105,10 +105,14 @@ class WorkspaceTests(unittest.TestCase):
   loan=self.s.active_loan(c)
   self.s.mutate('loan.finish',{'id':loan['id'],'date':'2026-01-03','complete':True})
   before=sorted(self.s.all('completions'),key=lambda e:e['date'])
-  draft={'mode':'split','ids':[c],'number':'2','address_ids':[a['id'] for a in records[:2]]}
+  draft={'mode':'split','ids':[c],'number':'2','retained_number':'3','address_ids':[a['id'] for a in records[:2]]}
   preview=self.s.mutate('card.restructure.preview',draft)
+  self.assertEqual(preview['retained_number'],'3')
+  with self.assertRaises(ValueError):
+   self.s.mutate('card.restructure.apply',dict(draft,retained_number='4',expected=preview['expected'],confirm='ÆNDR KORT'))
   self.assertEqual(sorted(self.s.all('completions'),key=lambda e:e['date']),before)
   ident=self.s.mutate('card.restructure.apply',dict(draft,expected=preview['expected'],confirm='ÆNDR KORT'))['id']
+  self.assertEqual(self.s.get('cards',c)['number'],'3')
   copied=sorted((e for e in self.s.all('completions') if e['card_id']==ident),key=lambda e:e['date'])
   self.assertEqual([e['date'] for e in copied],[e['date'] for e in before])
   self.assertTrue(all(e['source']=='split-history' and e['loan_id'] is None and e['assigned'] is None and e['visits']==0 and e['visits_unknown'] for e in copied))
@@ -118,6 +122,7 @@ class WorkspaceTests(unittest.TestCase):
   self.assertFalse(any(n.get('completion_id') and n['card_id']==ident for n in self.s.all('notes')))
   self.s.mutate('workflow.undo',{'expected_revision':self.s.revision})
   self.assertEqual(sorted(self.s.all('completions'),key=lambda e:e['date']),before)
+  self.assertEqual(self.s.get('cards',c)['number'],preview['numbers'][0])
  def test_split_plan_without_number_cannot_be_applied(self):
   c,records=self.geo_card()
   draft={'mode':'split','ids':[c],'address_ids':[a['id'] for a in records[:2]],'plan_only':True}
@@ -226,7 +231,7 @@ class WorkspaceTests(unittest.TestCase):
    for draft in (unnamed,dict(unnamed,plan_only=False)):
     with self.assertRaises(ValueError):self.s.mutate('card.restructure.apply',dict(draft,expected=planned['expected'],confirm='ÆNDR KORT'))
    self.assertEqual(len(self.s.all('cards')),1)
-  payload={'mode':'multi_split','ids':[c],'new_cards':[{'number':'2','kind':'Land'},{'number':'3','internal_number':'T003'}]}
+  payload={'mode':'multi_split','ids':[c],'retained_number':'4','new_cards':[{'number':'2','kind':'Land'},{'number':'3','internal_number':'T003'}]}
   before=self.s.get('cards',c)
   preview=self.s.mutate('card.restructure.preview',payload)
   self.assertEqual(len(preview['parts']),3)

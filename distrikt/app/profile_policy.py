@@ -314,8 +314,9 @@ def state_for(raw,user):
     if 'backup.notify' in p:result['backup_last_day']=raw['backup_last_day']
     if READ_ALL|WRITE_ALL|{'backup.restore'}<=p:result['recovery']=deepcopy(raw['recovery'])
     for key,permission in (('dashboard_summary','dashboard.view'),('report_summary','reports.view')):
-        summary=summaries(raw,exclude_planned=key=='report_summary') if permission in p else None
-        if summary and 'ib.view' not in p:
+        is_report=key=='report_summary'
+        summary=summaries(raw,exclude_planned=is_report,service_only=not is_report and 'dashboard.statistics' not in p) if permission in p else None
+        if summary and 'territory_totals' in summary and 'ib.view' not in p:
             for field in ('ib_total','ib_on_current_cards','cards_with_ib'):
                 summary['territory_totals'].pop(field,None)
         result[key]=summary
