@@ -138,7 +138,12 @@ class _CongregationIntake(SyntheticInbox):
         if type(source) is CongregationMemberSource:
             require(span[0] == span[1] and 5 <= span[0] <= MAX_COMMON_SEQUENCE)
         else:
-            require(span == ((5,5) if type(source) is SharedMemberSource else (1,1)))
+            from .haos_opening_renewal_intake import OpeningRenewalSource
+
+            if type(source) is OpeningRenewalSource:
+                require(span == (2,2))
+            else:
+                require(span == ((5,5) if type(source) is SharedMemberSource else (1,1)))
         token = self._first_account.set((batch,seed,recheck))
         try:
             recheck()
@@ -157,10 +162,15 @@ class _CongregationIntake(SyntheticInbox):
         require(type(source) is ReviewedCardSource and source._registry is self.registry
                 and source.binding == self.binding and source.credential_id == self.credential_id)
 
+        opening=getattr(source,"opening_account_sequence",1)
+        require(opening in (1,2))
         def verify(check):
-            return self._verify_committed_account_evidence(_pack(source.snapshot["events"][0]),
-                stream_id=self.desktop_stream, watermark=4, connection=connection,
-                delivery_commit=source.snapshot["directory_delivery_commit"], check_current=check)
+            return self._verify_committed_account_evidence(_pack(source.snapshot["events"][opening-1]),
+                stream_id=self.desktop_stream, watermark=opening+3, connection=connection,
+                delivery_commit=source.snapshot["directory_delivery_commit"], check_current=check,
+                renewed_personal=opening==2,
+                renewed_release=(_pack(source.snapshot["events"][-1])
+                    if opening==2 and len(source.snapshot["events"])==6 else None))
 
         source.bind_current_access(target=target, read_live_scope=read_live_scope,
                                    deadline=deadline, verify_history=verify)
@@ -278,7 +288,7 @@ class _CongregationIntake(SyntheticInbox):
                 and self._closing_ack.get() is None and self._incoming_offer.get() is None)
         account_recheck = getattr(source,"_reviewed_live_access",None)
         require(callable(account_recheck))
-        account_recheck(source.snapshot["events"][0]["payload"])
+        account_recheck(source.snapshot["events"][getattr(source,"opening_account_sequence",1)-1]["payload"])
         target.match_current_scope(scope,card_pair=self.binding,witnessed_card_revision=target.authorization_revision)
         desktop = _pointer("desktop",source.snapshot["state"])
         require(marker._pair["desktop"]==desktop)
@@ -318,7 +328,8 @@ class _CongregationIntake(SyntheticInbox):
                 and self._return_release.get() is None and self._incoming_offer.get() is None)
         account_recheck=getattr(source,"_reviewed_live_access",None)
         require(callable(account_recheck))
-        account_recheck(source.snapshot["events"][0]["payload"])
+        opening=getattr(source,"opening_account_sequence",1)
+        account_recheck(source.snapshot["events"][opening-1]["payload"])
         desktop=_pointer("desktop",source.snapshot["state"])
         require(marker._pair["desktop"]==desktop)
         recheck()
@@ -329,11 +340,11 @@ class _CongregationIntake(SyntheticInbox):
                                              challenge=challenge,returned=surrender,stage="surrender")
         event=source.snapshot["events"][-1]
         data=event["payload"]
-        require(event["event_type"]=="reservation.release" and event["stream_sequence"]==5
+        require(event["event_type"]=="reservation.release" and event["stream_sequence"]==opening+4
                 and (data["proof_event_id"],data["closing_stream_id"],data["closing_watermark"],data["closing_commit_id"])
                     ==(surrender["event_id"],ack["stream_id"],ack["contiguous_sequence"],ack["commit_id"]))
         batch={k:event[k] for k in ("installation_id","peer_id","security_epoch_id","contract_version","stream_id")}
-        batch.update(from_sequence=5,to_sequence=5,events=[event])
+        batch.update(from_sequence=opening+4,to_sequence=opening+4,events=[event])
         body=dict(batch=batch,receive_after={"stream_id":self.portal_stream,"sequence":0},max_events=1)
         source._bind_closing_receipt(ack=ack,recheck=recheck)
         return_token=self._return_check.set(recheck)
@@ -384,7 +395,7 @@ class _CongregationIntake(SyntheticInbox):
 
 def accept_addressed_card(request, offer, *, registry, binding, credential_id, tls,
                           connection, witness_key, source, desktop_state, witnessed_card_revision,
-                          read_live_scope, deadline):
+                          read_live_scope, deadline, renewed_personal=False):
     """Persist one exact offer and return its separate signed durable receipt.
 
     The private caller must supply the already verified projection source
@@ -395,7 +406,11 @@ def accept_addressed_card(request, offer, *, registry, binding, credential_id, t
     from .haos_peer_transport import VerifiedDesktopScope
 
     require(callable(read_live_scope) and type(deadline) in (float, int) and monotonic() < deadline)
+    require(type(renewed_personal) is bool)
+    prior=2 if renewed_personal else 1
     target, batch = decode_targeted_offer(offer)
+    if renewed_personal:
+        require(target.authorization_revision==3)
     require(source._registry is registry and source.binding == binding
             and source.credential_id == credential_id)
     scope = read_live_scope()
@@ -422,16 +437,16 @@ def accept_addressed_card(request, offer, *, registry, binding, credential_id, t
         slot=slot, tls=tls, witness_key=witness_key, marker=marker, trusted_recipient=current_recipient)
     require(desktop_state == source.snapshot["state"]
             and desktop_state["targeted_tail_sha256"] == sha256(encode_recipient_binding(target)).hexdigest()
-            and len(source.snapshot["events"]) == 4
-            and batch["events"] == source.snapshot["events"][1:]
-            and (batch["from_sequence"], batch["to_sequence"]) == (2, 4))
-    authority = source.snapshot["events"][0]
+            and len(source.snapshot["events"]) == prior+3
+            and batch["events"] == source.snapshot["events"][prior:]
+            and (batch["from_sequence"], batch["to_sequence"]) == (prior+1,prior+3))
+    authority = source.snapshot["events"][prior-1]
     with marker.desktop_offer(desktop_state):
         current_recipient(source, *grant_keys)
         # The account approval must be the one Portal already committed.
         # A fresh-looking account snapshot supplied by the sender never suffices.
         require(inbox.verify_committed_account_scope(_pack(authority), stream_id=slot["desktop_stream"],
-            watermark=1, delivery_commit=source.snapshot["directory_delivery_commit"], connection=connection))
+            watermark=prior, delivery_commit=source.snapshot["directory_delivery_commit"], connection=connection))
         response = inbox.receive_targeted(request, offer, connection=connection, source=source)
         current_recipient(source, *grant_keys)
         receipt = inbox.committed_targeted_receipt(request, response, offer, connection=connection)
@@ -519,7 +534,7 @@ def use_addressed_card(offer, *, registry, binding, credential_id, tls, connecti
 def poll_addressed_card_return(request, offer, *, registry, binding, credential_id, tls, connection,
                                witness_key, source, desktop_state, delivered_account, read_live_scope,
                                witnessed_card_revision, deadline, _closing=None, _surrender_only=False, _release=None,
-                               _active_claim=False, _claim_ack=False):
+                               _active_claim=False, _claim_ack=False, renewed_personal=False):
     """Read exact return history; accept a closing ACK only through its private paired adapter."""
     from .haos_card_source import ReviewedCardSource
     from .haos_peer_transport import VerifiedDesktopScope
@@ -527,13 +542,17 @@ def poll_addressed_card_return(request, offer, *, registry, binding, credential_
     require(callable(read_live_scope) and type(deadline) in (float, int) and monotonic() < deadline)
     scope = read_live_scope()
     target, batch = decode_targeted_offer(offer)
+    require(type(renewed_personal) is bool and (not renewed_personal or
+        type(source) is ReviewedCardSource and getattr(source,"opening_account_sequence",1)==2
+        and not (_active_claim or _claim_ack)))
+    prior=2 if renewed_personal else 1
     require(type(scope) is VerifiedDesktopScope and source._registry is registry
             and source.binding == binding and source.credential_id == credential_id
             and desktop_state == source.snapshot["state"]
             and desktop_state["targeted_tail_sha256"] == sha256(encode_recipient_binding(target)).hexdigest()
-            and len(source.snapshot["events"]) == (5 if _release is not None else 4)
-            and batch["events"] == source.snapshot["events"][1:4]
-            and (batch["from_sequence"], batch["to_sequence"]) == (2, 4))
+            and len(source.snapshot["events"]) == prior+3+int(_release is not None)
+            and batch["events"] == source.snapshot["events"][prior:prior+3]
+            and (batch["from_sequence"], batch["to_sequence"]) == (prior+1,prior+3))
     target.match_current_scope(scope, card_pair=binding, witnessed_card_revision=witnessed_card_revision)
     recipient = verified_reservation_recipient(target, grant=batch["events"][-1]["payload"],
         desktop_id=binding.desktop_id, installation_id=binding.portal_id, epoch_id=binding.epoch_id,
@@ -585,7 +604,8 @@ def poll_addressed_card_return(request, offer, *, registry, binding, credential_
 
 
 def receive_reviewed_card(request, offer, snapshot, *, registry, binding, credential_id, tls,
-                          connection, witness_key, witnessed_card_revision, read_live_scope, deadline):
+                          connection, witness_key, witnessed_card_revision, read_live_scope, deadline,
+                          renewed_personal=False):
     """Normal private ingress for an exact addressed Desktop front, no IB."""
     from .haos_card_source import ReviewedCardSource
 
@@ -593,7 +613,7 @@ def receive_reviewed_card(request, offer, snapshot, *, registry, binding, creden
     scope = read_live_scope()
     slot = read_card_slot(registry.path.parent,role="portal",binding=binding)
     source = ReviewedCardSource.from_offer(snapshot,offer,registry=registry,binding=binding,
-        credential_id=credential_id,slot=slot,scope=scope,witnessed_revision=witnessed_card_revision)
+        credential_id=credential_id,slot=slot,scope=scope,witnessed_revision=witnessed_card_revision,renewed_personal=renewed_personal)
 
     def recheck():
         require(read_live_scope() == scope)
@@ -601,4 +621,4 @@ def receive_reviewed_card(request, offer, snapshot, *, registry, binding, creden
 
     return accept_addressed_card(request,offer,registry=registry,binding=binding,credential_id=credential_id,tls=tls,
         connection=connection,witness_key=witness_key,source=source,desktop_state=source.snapshot["state"],
-        witnessed_card_revision=witnessed_card_revision,read_live_scope=recheck,deadline=deadline)
+        witnessed_card_revision=witnessed_card_revision,read_live_scope=recheck,deadline=deadline,renewed_personal=renewed_personal)

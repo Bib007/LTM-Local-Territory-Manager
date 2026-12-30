@@ -73,6 +73,30 @@ def _card_hold_name(card_id):
     return sha256(card_id.encode("utf-8")).hexdigest()+".json"
 
 
+def _paper_return_name(handoff_id):
+    from desktop_outbox import checked_uuid
+
+    return "paper-return-"+checked_uuid(handoff_id)+".json"
+
+
+def _confirmed_paper_return(root, fence):
+    """Match the retained hold to an exact final, committed Desktop guard."""
+    from desktop_outbox import digest, guard_path, read_guard
+    from portal.storage import _safe_ancestors
+
+    name = _paper_return_name(fence["handoff_id"])
+    keys = {*fence,"guard_sha256","release_event_id","portal_commit_id"}
+    receipt = _read_card_sidecar(root,name,keys)
+    if receipt is None:
+        return False
+    path = guard_path(root/"card-journal"/"workspace")
+    _safe_ancestors(path.parent)
+    mark = read_guard(path)
+    return (all(receipt[k]==fence[k] for k in fence)
+            and mark.get("status")=="committed" and mark["state"]["stream_sequence"]==6
+            and receipt["guard_sha256"]==digest(mark["state"]))
+
+
 def _paper_fence(root, card_id):
     import os
     from portal.haos_card_provision import CATALOG_PAUSE_FILE
@@ -84,8 +108,13 @@ def _paper_fence(root, card_id):
     keys = {"card_id","handoff_id"}
     legacy = _read_card_sidecar(root,"paper-handoff.json",keys)
     if legacy is not None and legacy["card_id"] == card_id:
-        # Even unreadable new metadata must not release the older paper hold.
-        return True
+        # Preserve the original hold for historical reports and downgrades.
+        # Without the exact durable completion, keep the paper card blocked.
+        try:
+            if not _confirmed_paper_return(root,legacy):
+                return True
+        except (OSError,ValueError,TypeError,KeyError,RuntimeError,PermissionError):
+            return True
     folder = root/_PAPER_HOLDS_V1
     if not os.path.lexists(folder):
         return False
@@ -198,7 +227,7 @@ def _common_card_publication(root, card_id, *, record=False):
 
 def _portal_publication_state(root):
     fence = _read_card_sidecar(root,"paper-handoff.json",{"card_id","handoff_id"})
-    if fence is None:
+    if fence is None or not _paper_fence(root,fence["card_id"]):
         return None
     try:
         receipt = _read_card_sidecar(root,"portal-card-publication.json",{"card_id","handoff_id","audience"})
@@ -424,7 +453,7 @@ def _fictional_source(store, deployment):
 
 def freeze_fictional_desktop_card(card_store, store, accounts, journal, token, *, publisher_id,
                                   expected, paper_removed, gate, portal_pointer, deadline, shared_group=None, congregation=False, append_legacy=False,
-                                  direct_common=False):
+                                  direct_common=False, opening_renewal=None):
     """Fence original paper record, then stage the same minimized card.
 
     A cross-store interruption leaves the original unavailable to paper;
@@ -446,6 +475,12 @@ def freeze_fictional_desktop_card(card_store, store, accounts, journal, token, *
                 and os.environ.get("LTM_CONGREGATION_CARD_REHEARSAL") == "1"))
     authorize = card_store._haos_card_exchange[3]
     require(authorize().desktop_id == journal.settings.installation)
+    renewed_personal=opening_renewal is not None and not congregation
+    renewed_common=opening_renewal is not None and congregation
+    if opening_renewal is not None:
+        from haos_opening_renewal_review import confirmed_opening_renewal
+        require(not append_legacy and shared_group is None
+                and type(opening_renewal) is tuple and len(opening_renewal)==3)
     with journal.checked_live_card_target(store,accounts,token,publisher_id=publisher_id,
             gate=gate,portal_pointer=portal_pointer,deadline=deadline) as (access,verify):
         require(expected == CardOfferCandidate(expected.card_id,access.account_id,access.publisher_id,
@@ -456,6 +491,8 @@ def freeze_fictional_desktop_card(card_store, store, accounts, journal, token, *
         if congregation and not direct_common:
             require(expected.card_id in _planned_portal_cards(store.require("settings","config")))
         outbox = card_store._desktop_outbox
+        if opening_renewal is not None:
+            confirmed_opening_renewal(card_store,journal,expected,access,opening_renewal,congregation=congregation)
         if append_legacy:
             from desktop_outbox import _common_append_predecessor, delivery_high
 
@@ -470,7 +507,7 @@ def freeze_fictional_desktop_card(card_store, store, accounts, journal, token, *
         else:
             evidence = read_delivered_account_scope(card_store,account_id=access.account_id,
                 publisher_id=access.publisher_id,group_id=access.group_id,role="publisher",_normal_haos=True,
-                _current_review=verify if congregation else None)
+                _current_review=verify if congregation and not renewed_common else None)
             grant = json.loads(evidence.event)["payload"]
         expires = (datetime.now(timezone.utc)+timedelta(seconds=max(0,min(5,deadline-monotonic())))
                    if congregation else datetime.fromisoformat(grant["expires_at"].replace("Z","+00:00")))
@@ -483,7 +520,7 @@ def freeze_fictional_desktop_card(card_store, store, accounts, journal, token, *
             reviewed = _hold_paper_source(store,DESKTOP,expected.card_id,handoff_id=handoff_id,expires=expires)
 
         def recheck():
-            if congregation:
+            if congregation or renewed_personal:
                 verify()
             require(monotonic() < deadline and datetime.now(timezone.utc) < expires
                     and store.require("cards",expected.card_id).get("haos_portal_hold") == handoff_id
@@ -492,7 +529,8 @@ def freeze_fictional_desktop_card(card_store, store, accounts, journal, token, *
         proof = _HeldFictionalCard(reviewed,handoff_id,recheck)
         outbox = card_store._desktop_outbox
         with card_store.transaction():
-            outbox._stage_held_haos_card(expected.card_id,handoff_id,proof,common_append=append_legacy)
+            outbox._stage_held_haos_card(expected.card_id,handoff_id,proof,common_append=append_legacy,
+                                         renewed_personal=renewed_personal,renewed_common=renewed_common)
             card_store.put("cards",reviewed)
         card_revision = _eligible_card(card_store,expected.card_id)
         require(type(card_revision) is int)
@@ -501,7 +539,7 @@ def freeze_fictional_desktop_card(card_store, store, accounts, journal, token, *
             reviewed_candidate = replace(expected,workspace_revision=card_store.revision)
             outbox.stage_reviewed_haos_assignment(card_store,reviewed_candidate,expected_revision=card_revision,
                 paper_removed=True,authorization_revision=grant["auth_revision"],shared_group=shared_group,
-                congregation=congregation)
+                congregation=congregation,renewed_personal=renewed_personal,renewed_common=renewed_common)
         return "awaiting_card_receipt"
 
 
@@ -529,8 +567,18 @@ def issue_one_fictional_card(store, accounts, journal, token, *, publisher_id, e
 
     from portal.card_diagnostics import observe_desktop_card_failure
 
-    with observe_desktop_card_failure("LTM-CARD-311"):
-        _run_pending_exchange(verify_account,deadline=deadline)
+    import os
+    from haos_card_authorization import ExpiredFirstCardApproval
+    try:
+        with observe_desktop_card_failure("LTM-CARD-311"):
+            _run_pending_exchange(verify_account,deadline=deadline)
+    except ExpiredFirstCardApproval:
+        if os.environ.get("LTM_OPENING_RENEWAL_REHEARSAL")!="1":
+            raise
+        from haos_opening_renewal_review import issue_renewed_opening_personal
+
+        return issue_renewed_opening_personal(store,accounts,journal,token,expected=expected,
+            publisher_id=publisher_id,gate=gate,portal_pointer=portal_pointer,deadline=deadline)
     with observe_desktop_card_failure("LTM-CARD-312"):
         return _run_pending_exchange(issue,deadline=deadline)
 
@@ -736,6 +784,7 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
     class CommonPublication:
         predecessor: str | None
         direct: bool
+        renewal: tuple | None = None
 
     setup_pending = {}
 
@@ -933,6 +982,9 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
                 pending[permit]=(token,request["publisher_id"],reviewed.candidate,None,None,(worker,reviewed),now+30)
             return dict(confirmation=permit,card=str(card["number"]),group=group)
 
+        import os
+        replacement=False
+        opening_review=None
         direct = type(request) is dict and request.keys()=={"card_id","publish_common"}
         if direct:
             from functools import partial
@@ -962,7 +1014,11 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
                     publisher_id = _run_pending_exchange(partial(choose_congregation_publication_member,
                         approved=approved,appending=append_predecessor() is not None),deadline=monotonic()+7)
             except CommonPublicationAnchorUnavailable:
-                raise
+                if (os.environ.get("LTM_OPENING_RENEWAL_REHEARSAL")!="1"
+                        or append_predecessor() is not None or not first_available()):
+                    raise
+                publisher_id=approved[0]
+                replacement=True
             except (OSError,ValueError,TypeError,RuntimeError) as error:
                 raise ValueError("Portal kunne ikke bekræfte den fælles kortliste. Intet kort er reserveret.") from error
             finally:
@@ -1054,9 +1110,17 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
                                 reviewed_actor=(access.account_id,access.publisher_id,access.group_id,verify))
 
                     with observe_common_preflight("desktop","LTM-CARD-323"):
-                        observed = _run_pending_exchange(check_common,deadline=monotonic()+7)
-                        require(observed is True if predecessor is not None else
-                                observed in ("empty","account_acknowledged","account_receipt_pending"))
+                        if replacement:
+                            from haos_opening_renewal_review import review_replacement_common_sponsor
+
+                            require(predecessor is None and direct)
+                            opening_review=review_replacement_common_sponsor(store,accounts,journal,token,
+                                expected=target,publisher_id=request["publisher_id"],gate=gate,
+                                portal_pointer=pointer,deadline=monotonic()+7)
+                        else:
+                            observed = _run_pending_exchange(check_common,deadline=monotonic()+7)
+                            require(observed is True if predecessor is not None else
+                                    observed in ("empty","account_acknowledged","account_receipt_pending"))
                 else:
                     require(_run_pending_exchange(check_empty_shared_group_pair,deadline=monotonic()+7) is True)
             except (OSError,ValueError,TypeError,RuntimeError) as error:
@@ -1067,7 +1131,7 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
                 raise ValueError(unavailable) from error
             finally:
                 active.release()
-        preview = CommonPublication(predecessor,direct) if predecessor is not None or direct else None
+        preview = CommonPublication(predecessor,direct,opening_review) if predecessor is not None or direct else None
         if expand:
             require(active.acquire(blocking=False))
             try:
@@ -1163,15 +1227,25 @@ def bind_fictional_card_issue(server, deployment_root, *, catalog_followup_opt_i
                 if preview.direct:
                     _common_card_publication(deployment_root,target.card_id,record=True)
                 return {"status":"received","members_pending":True}
-            if common:
+            if common and preview.renewal is not None:
+                from haos_opening_renewal_review import publish_with_replacement_common_sponsor
+
+                require(preview.direct)
+                result=publish_with_replacement_common_sponsor(store,accounts,journal,token,
+                    publisher_id=publisher_id,expected=target,gate=gate,portal_pointer=pointer,
+                    review=preview.renewal,deadline=monotonic()+22)
+                require(result["contiguous_sequence"]==5)
+            elif common:
                 from distrikt.app.haos_congregation_card_sender import rehearse_first_congregation_offer
 
                 result = rehearse_first_congregation_offer(store,accounts,journal,token,
                                                            deadline=monotonic()+14,direct_common=common_preview and preview.direct,**args)
                 require(result["contiguous_sequence"] == 4)
             elif second is None:
-                result = issue_one_fictional_card(store,accounts,journal,token,deadline=monotonic()+14,**args)
-                require(result["contiguous_sequence"] == 4)
+                result = issue_one_fictional_card(store,accounts,journal,token,deadline=monotonic()+22,**args)
+                import os
+                require(result["contiguous_sequence"] in ((4,5) if
+                    os.environ.get("LTM_OPENING_RENEWAL_REHEARSAL")=="1" else (4,)))
             else:
                 result = issue_one_fictional_group_card(store,accounts,journal,token,second_id=second,
                                                        deadline=monotonic()+27,**args)

@@ -419,6 +419,10 @@ def _verify_terminal_return(inbox, offer, *, owned_scope=None, normal_review_his
     require(type(release_source) is bool and (not release_source or include_verified_surrender))
     events = offer.snapshot["events"]
     count = 4 if owned_scope is not None else 3
+    if getattr(offer,"opening_account_sequence",1)==2:
+        from portal.haos_card_source import ReviewedCardSource
+        require(type(offer) is ReviewedCardSource and normal_review_history)
+        count=5
     if type(offer) is SharedCardSource:
         require(type(inbox) is SharedCardIntake and owned_scope is not None
                 and offer.history_watermark in (4,5))

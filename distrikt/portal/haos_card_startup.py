@@ -41,6 +41,17 @@ def _report_reviewed_card_failure(error):
 _CARD_PORT = 9247
 _REQUEST, _VERIFIED = b"LTM-CARD-BASELINE-1", b"LTM-CARD-COMPARED-1"
 _ACCOUNT = b"LTM-CARD-ACCOUNT--1"
+_RENEW_OPENING_REVIEW = b"LTM-CARD-NEWCHECK-1"
+_RENEW_OPENING_COMMIT = b"LTM-CARD-NEWAPPLY-1"
+_RENEW_OPENING_CARD = b"LTM-CARD-NEWISSUE-1"
+_RENEW_COMMON_CARD = b"LTM-CARD-NEWCOMN--1"
+_RENEW_RETURN_POLL = b"LTM-CARD-NEWRET---1"
+_RENEW_RETURN_ACK = b"LTM-CARD-NEWACK---1"
+_RENEW_RETURN_SURRENDER = b"LTM-CARD-NEWSURR--1"
+_RENEW_RETURN_RELEASE = b"LTM-CARD-NEWFREE--1"
+_RENEW_RETURN_OPS = (_RENEW_RETURN_POLL,_RENEW_RETURN_ACK,_RENEW_RETURN_SURRENDER,_RENEW_RETURN_RELEASE)
+assert len(set(_RENEW_RETURN_OPS))==4 and all(len(op)==len(_REQUEST) for op in _RENEW_RETURN_OPS)
+
 _TRANSFER_FINAL_STAGE = b"LTM-CARD-MOVEFIN--1"
 _TRANSFER_ACTIVE_STAGE = b"LTM-CARD-MOVEACT--1"
 _TRANSFER_DISABLED_STAGE = b"LTM-CARD-MOVEDIS--1"
@@ -631,6 +642,14 @@ class _CardCheck(socketserver.BaseRequestHandler):
                     shared = kind == "haos-beta-shared-group-offer-1"
                     opener = open_shared_browser_read if shared else open_reviewed_browser_read
                     extras = {"allow_return":True} if shared else {}
+                    if not shared:
+                        from .haos_targeted_reservation import decode_targeted_offer
+
+                        target,span=decode_targeted_offer(offer)
+                        if (span["from_sequence"],span["to_sequence"])==(3,5):
+                            require(os.environ.get("LTM_OPENING_RENEWAL_REHEARSAL")=="1"
+                                    and target.authorization_revision==3)
+                            extras={"renewed_personal":True}
                     reader = opener(snapshot,offer,connection=link,witness_key=key,
                         read_live_scope=scope,deadline=deadline,**inputs,**extras)
                     return_actor = scope().account_id if shared else None
@@ -654,7 +673,9 @@ class _CardCheck(socketserver.BaseRequestHandler):
                         link.sendall(b"4")
                         _frame(link,b"U",37,deadline,account+bytes([cycle]))
                 else:
-                    link.sendall(b"2" if reader._return_ready else b"1")
+                    # A hint schedules a private fetch; it never releases paper.
+                    link.sendall((b"8" if extras.get("renewed_personal") else b"2")
+                                 if reader._return_ready else b"1")
             return
         if request in (_TRANSFER_SIDE_STAGE,_TRANSFER_DISABLED_STAGE,_TRANSFER_ACTIVE_STAGE,_TRANSFER_FINAL_STAGE):
             from .haos_card_delivery_transport import receive_reviewed_transfer_side_stage
@@ -751,6 +772,73 @@ class _CardCheck(socketserver.BaseRequestHandler):
                 receive_congregation_frames(link,runtime=server.runtime,witness_key=key,
                                             deadline=deadline,**inputs)
             authorize()
+            return
+        if request in _RENEW_RETURN_OPS:
+            from .haos_card_delivery_transport import _receive_reviewed_ack_frames,_receive_reviewed_card_frames
+            from .haos_card_journal import _negotiate_portal_card_journal
+            from .haos_card_scope import pin_reviewed_card_scope
+
+            require(os.environ.get("LTM_OPENING_RENEWAL_REHEARSAL")=="1" and server.runtime is not None
+                    and authorize()==binding)
+            secret=server.registry.path.parent.parent/"card-startup-receipt.key"
+            with open(private_key_path(secret),"rb") as file:
+                key=file.read(33)
+            require(len(key)==32)
+            _negotiate_portal_card_journal(link,deadline=deadline,**inputs)
+            framing=dict(inputs,deadline=deadline,witness_key=key,renewed_personal=True,
+                pin_scope=lambda target:pin_reviewed_card_scope(server.runtime,target,card_pair=binding,deadline=deadline))
+            if request in (_RENEW_RETURN_POLL,_RENEW_RETURN_SURRENDER):
+                _receive_reviewed_card_frames(link,terminal_return=True,
+                    surrender_only=request==_RENEW_RETURN_SURRENDER,**framing)
+            else:
+                _receive_reviewed_ack_frames(link,release=request==_RENEW_RETURN_RELEASE,**framing)
+            authorize()
+            return
+        if request in (_RENEW_OPENING_REVIEW,_RENEW_OPENING_COMMIT,_RENEW_OPENING_CARD,_RENEW_COMMON_CARD):
+            from .haos_card_delivery_transport import _receive_reviewed_card_frames
+            from .haos_card_journal import _negotiate_portal_card_journal
+            from .haos_card_scope import pin_card_account_scope,pin_reviewed_card_scope
+            from .haos_opening_renewal_intake import receive_opening_renewal_frames
+            from .haos_opening_renewal_receipt import decode_opening_review_intent,receive_paired_opening_review
+            from .haos_peer_transport import _read_scope_frame
+            from .access_policy import uuid
+
+            require(os.environ.get("LTM_OPENING_RENEWAL_REHEARSAL")=="1" and server.runtime is not None
+                    and authorize()==binding)
+            if request==_RENEW_OPENING_REVIEW:
+                receive_paired_opening_review(link,runtime=server.runtime,authorize=authorize,deadline=deadline,**inputs)
+                return
+            secret=server.registry.path.parent.parent/"card-startup-receipt.key"
+            with open(private_key_path(secret),"rb") as file:
+                key=file.read(33)
+            require(len(key)==32)
+            _negotiate_portal_card_journal(link,deadline=deadline,**inputs)
+            if request==_RENEW_OPENING_COMMIT:
+                request_body=_read_scope_frame(link,deadline,maximum=2048)
+                require(request_body.keys()=={"operation_id","intent"})
+                intent=decode_opening_review_intent(request_body["intent"])
+                require(intent.audience in ("personal","congregation"))
+                receive_opening_renewal_frames(link,intent=intent,operation_id=uuid(request_body["operation_id"]),
+                    pin_scope=lambda target:pin_card_account_scope(server.runtime,target,card_pair=binding,deadline=deadline),
+                    deadline=deadline,witness_key=key,**inputs)
+                return
+            if request==_RENEW_COMMON_CARD:
+                from .haos_card_journal import _open_portal_card_snapshot
+                from .haos_congregation_card_transport import _receive_congregation_frames
+
+                require(getattr(server,"_fictional_congregation_card_rehearsal",False) is True)
+                with _open_portal_card_snapshot(server.registry,binding) as (_,current):
+                    require(current()["state"]["watermark"] in (2,5))
+                    authorize()
+                link.sendall(b"1")
+                _receive_congregation_frames(link,deadline=deadline,witness_key=key,renewed_sponsor=True,
+                    pin_scope=lambda target:pin_card_account_scope(server.runtime,target,card_pair=binding,deadline=deadline),
+                    **inputs)
+                authorize()
+                return
+            _receive_reviewed_card_frames(link,deadline=deadline,witness_key=key,renewed_personal=True,
+                pin_scope=lambda target:pin_reviewed_card_scope(server.runtime,target,card_pair=binding,deadline=deadline),
+                **inputs)
             return
         if request in (_ACCOUNT,_REVIEWED_CARD,_REVIEWED_RETURN,_REVIEWED_ACTIVE_CLAIM,_REVIEWED_CLAIM_ACK,_REVIEWED_CLOSING_ACK,_REVIEWED_SURRENDER,_REVIEWED_RELEASE,_REVIEWED_GROUP,_SHARED_MEMBER,_SHARED_RETURN,_GROUP_CAPABILITY):
             from .haos_card_delivery_transport import (receive_first_account_frames, receive_reviewed_card_frames,

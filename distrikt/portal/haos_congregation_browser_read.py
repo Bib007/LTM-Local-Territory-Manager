@@ -115,14 +115,16 @@ def _common_member_origin(db,source,scope,revision):
     event, = events
     data = event["payload"]
     seq = event["stream_sequence"]
+    first_member=source.batch["to_sequence"]+1
+    original=1<=seq<=source.sponsor_sequence
     require((event["installation_id"],event["peer_id"],event["security_epoch_id"],event["contract_version"],
              event["stream_id"]) == (*source.binding.identity(),source.desktop_stream)
             and (data["publisher_id"],data["group_id"],data["role"],data["auth_revision"],data["enabled"])
                 == (scope.publisher_id,scope.group_id,scope.role,revision,True)
-            and (seq == 1 or 5 <= seq <= source.history_watermark))
+            and (original or first_member <= seq <= source.history_watermark))
     receipt = _CongregationIntake._desktop_receipt(db,seq)
     require(receipt is not None and receipt[:2] == (event["event_id"],_digest(event))
-            and (seq == 1 or receipt[2] == source.snapshot["common_member_commits"][seq-5]))
+            and (original or receipt[2] == source.snapshot["common_member_commits"][seq-first_member]))
     expected = (revision,event["event_id"],data["issued_at"],data["expires_at"])
     require(db.execute("""SELECT revision,event_id,issued_at,expires_at FROM d66_authorization_windows
         WHERE account_id=?""",(scope.account_id,)).fetchone() == expected)

@@ -1,5 +1,17 @@
 # Ændringslog for LTM 2.0 HAOS Beta / LTM 2.0 HAOS Beta changelog
 
+## 2.0.0-beta.18
+
+### Dansk
+- **Gør ledigt i Portal:** Ved en udløbet godkendelse, før der er reserveret et kort, kan Desktop bruge en anden aktiv, kontrolleret Portal-adgang. Det fælles kort vises på tværs af grupper, og kun én kan tage det.
+- **Udlever digitalt:** En udløbet overførselsgodkendelse til den samme forkynder kan fornyes. Efter digital retur åbner Desktop først for papirudlån, når Portal har bekræftet afslutningen.
+- Opdatér begge tilføjelser. Til betatest med fiktive data.
+
+### English
+- **Make available in Portal:** When an approval has expired before any card was reserved, Desktop can use a different verified active Portal account. The shared card appears across groups and can be claimed only once.
+- **Issue digitally:** An expired transfer approval for the same publisher can be renewed. After a digital return, Desktop allows paper lending only after Portal confirms completion.
+- Update both add-ons. For beta testing with fictional data.
+
 ## 2.0.0-beta.17
 
 ### Dansk

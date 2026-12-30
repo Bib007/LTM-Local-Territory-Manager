@@ -118,6 +118,12 @@ _NORMAL_PREVIOUS_PROFILE_ADMISSIONS = {
                       "00ed12ad0ca11febaa4dbb14a013695bbf4ad6d7",
                       "7ec35ce9450ed748133bffc5da91b3bd2e16deef",
                       "d4d3a69403ce9dbc2ee34abc04da40d912875138"),
+    "2.0.0-beta.18": ("8fe2157002799452d608603c3bc0ea5ce72d30cb",
+                      "cca068092e423dfb159569427cb2dff742f860e1",
+                      "00ed12ad0ca11febaa4dbb14a013695bbf4ad6d7",
+                      "7ec35ce9450ed748133bffc5da91b3bd2e16deef",
+                      "d4d3a69403ce9dbc2ee34abc04da40d912875138",
+                      "dc2deb9d3da946d10e88af59593330013a187063"),
 }
 
 
@@ -735,7 +741,7 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
                     shared = type(result) is tuple and len(result) == 2 and result[0] == "shared_return_ready"
                     catalog = type(result) is tuple and len(result) == 2 and result[0] == "catalog_progress_ready"
                     common = type(result) is tuple and len(result) == 2 and result[0] == "common_claim_ready"
-                    if result != "return_ready" and not (shared or catalog or common):
+                    if result not in ("return_ready","renewed_return_ready") and not (shared or catalog or common):
                         return
                     # Both operations use the same local card port. Continue
                     # in the single-flight card worker; the independent V1
@@ -751,6 +757,10 @@ def launch(volume, *, port=8788, options=None, normal_private_beta=False, operat
                             fetch_congregation_claim(result[1],deadline=monotonic()+7)
                         elif shared:
                             fetch_shared_group_return(result[1],deadline=monotonic()+7)
+                        elif result=="renewed_return_ready":
+                            from haos_reviewed_card_return import process_renewed_haos_return
+
+                            process_renewed_haos_return(store,root=deployment_root,deadline=monotonic()+25)
                         else:
                             fetch_reviewed_card_return(deadline=monotonic()+7)
                     except (OSError,ValueError,TypeError,RuntimeError) as error:
