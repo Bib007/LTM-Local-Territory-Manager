@@ -4,9 +4,10 @@ const DeskScheduleUI={
  settings(){
   const plan=state.desk_schedule;
   if(!plan?.can_configure)return '';
-  return `<form id="deskScheduleToggle" data-desk-form="toggle" class="settingsSection">
+  return `<section class="panel"><h2 id="settings-schedule">${ui('Vagtplan')}</h2>
+   <form id="deskScheduleToggle" data-desk-form="toggle" class="settingsSection">
    <label class="check"><input type="checkbox" name="enabled" ${plan.enabled?'checked':''}> ${ui('Vis vagtplan for distriktsbordet')}</label>
-   <button>${ui('Gem')}</button></form>`;
+   <button class="primary">${ui('Gem')}</button></form></section>`;
  },
  page(){
   const plan=state.desk_schedule;

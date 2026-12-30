@@ -1385,20 +1385,34 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   }
  },
  followupsSummary(){const loaded=(typeof GeoUI!=='undefined'&&GeoUI.loaded)||!!state?.ib_reviews?.length||!!(state?.profile&&typeof ProfilesUI!=='undefined'&&!ProfilesUI.has('geo.view')),items=loaded?this.followupItems():[];return `<section class="panel dashboardAttention"><span class="eyebrow">${ui('NÆSTE SKRIDT')}</span><h3>${ui('Opfølgninger')}</h3><p class="hint">${ui('Kortkontrol, genprint og adresseændringer samlet ét sted. For gamle udleveringer findes under Forkyndere.')}</p>${loaded?`<p><b>${ui('Til opfølgning: {count}',{count:items.length})}</b></p>${items.slice(0,3).map(r=>`<button class="attentionCard" data-work="followups" data-value="${r.category}"><span>${r.card?`${ui('Kort')} ${esc(r.card.number)}`:esc(r.change.after.label||'')}<small>${ui(r.text,r.params)}</small></span><span aria-hidden="true">→</span></button>`).join('')}`:''}<button class="attentionLink" data-work="followups">${ui('Åbn opfølgninger →')}</button></section>`;},
- settingsTabs(){
+ settingsGroups(){
   const allowed=k=>typeof ProfilesUI==='undefined'||ProfilesUI.settingsAllowed(k);
-  return [['general','Menighedstilpasning'],['areas','Områder'],['printing','Print'],...(typeof UsageStatsUI!=='undefined'?[['usage','Brugsstatistik']]:[]),['connections','Forbindelser'],['import','Import'],['data','Backup og eksport'],...(typeof ProfilesUI!=='undefined'?[['users','Brugere og roller']]:[])].filter(([k])=>allowed(k));
+  return [
+   ['work','Dagligt arbejde',[
+    ['general','Menighedstilpasning'],['areas','Områder'],['printing','Printprofiler'],
+    ...(typeof DeskScheduleUI!=='undefined'&&state.desk_schedule?.can_configure?[['schedule','Vagtplan']]:[]),
+   ]],
+   ['system','Data og forbindelser',[['connections','Forbindelser'],['import','Import'],['data','Backup, eksport og historik']]],
+   ['administration','Adgang og aktivitet',[
+    ...(typeof ProfilesUI!=='undefined'?[['users','Brugere og roller']]:[]),
+    ...(typeof UsageStatsUI!=='undefined'?[['usage','Brugsstatistik']]:[]),
+   ]],
+  ].map(([key,title,tabs])=>[key,title,tabs.filter(([tab])=>allowed(tab))]).filter(([, ,tabs])=>tabs.length);
  },
+ settingsTabs(){return this.settingsGroups().flatMap(([, ,tabs])=>tabs);},
  normalizeSettingsSection(){
   if(Navigation.settingsSection==='sharing')Navigation.settingsSection='connections';
   const tabs=this.settingsTabs();
   if(!tabs.some(([k])=>k===Navigation.settingsSection))Navigation.settingsSection=tabs[0]?.[0]||'general';
  },
  settingsNav(){
-  this.normalizeSettingsSection();
-  const tabs=this.settingsTabs();
   const button=([k,t])=>`<button type="button" data-work="settings-tab" data-value="${k}" class="${Navigation.settingsSection===k?'active':''}" ${Navigation.settingsSection===k?'aria-current="page"':''}>${ui(t)}</button>`;
-  return `<nav class="settingsSectionNav" ${I18n.attribute('aria','Indstillinger')}><div class="settingsSectionTabs">${tabs.map(button).join('')}</div></nav>`;
+  const groups=this.settingsGroups().map(([key,title,tabs])=>`
+   <div class="settingsNavGroup" role="group" aria-labelledby="settings-group-${key}">
+    <span class="settingsNavLabel" id="settings-group-${key}">${ui(title)}</span>
+    <div class="settingsSectionTabs">${tabs.map(button).join('')}</div>
+   </div>`).join('');
+  return `<nav class="settingsSectionNav" ${I18n.attribute('aria','Indstillinger')}>${groups}</nav>`;
  },
  async inspect(kind){if(!['checks','addressChanges'].includes(kind))return;const generation=openDialog.generation,origin=page;if(kind==='addressChanges'||!GeoUI.loaded)await GeoUI.load();if(openDialog.generation!==generation||page!==origin)return;openDialog(this[kind](),I18n.language());},
  tools(){return `<div class="toolbar compactTools"><button data-work="editor">${ui("Rediger distriktskort")}</button><button data-work="boundary">${ui("Samlet distriktsgrænse")}</button></div>`;},
@@ -1480,11 +1494,33 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   }
   if(canConnect&&typeof ConnectionBackupUI!=='undefined')panel.insertAdjacentHTML('beforeend',ConnectionBackupUI.html());
  },
+ mountSettings(app){
+  const heading=app.querySelector('.top');
+  if(heading)heading.insertAdjacentHTML('afterend',this.settingsNav());
+  else app.insertAdjacentHTML('afterbegin',this.settingsNav());
+  const selected=Navigation.settingsSection;
+  if(selected==='import'&&typeof SetupUI!=='undefined'){
+   app.querySelector('.foot')?.insertAdjacentHTML('beforebegin',SetupUI.imports());
+  }
+  for(const key of ['general','areas','printing','schedule','connections','import','data','users']){
+   const panel=el('settings-'+key)?.closest('.panel');
+   if(!panel)continue;
+   if(typeof ProfilesUI!=='undefined'&&!ProfilesUI.settingsAllowed(key))panel.remove();
+   else panel.hidden=key!==selected;
+  }
+  if(selected==='connections')this.connectionControls();
+  if(selected!=='data')return;
+  const dataHeading=el('settings-data'),panel=dataHeading?.closest('.panel');
+  if(!panel)return;
+  if(typeof ProfilesUI==='undefined'||ProfilesUI.has('settings.manage')){
+   dataHeading.insertAdjacentHTML('afterend',`<div class="notice"><b>${ui('Installeret version {version}',{version:state.version})}</b><p>${ui('Hent en frisk privat backup før en Home Assistant-opdatering. Afinstaller ikke appen.')}</p>${this.backupHistory()}</div>`);
+  }
+  if(typeof ProfileBackupUI!=='undefined')panel.insertAdjacentHTML('beforeend',ProfileBackupUI.html());
+  panel.insertAdjacentHTML('beforeend',this.runtimePanel());
+ },
  afterRender(){if(typeof window.requestAnimationFrame!=='function')return;const same=this.lastPage===page,y=same?(window.scrollY||0):this.scroll;this.lastPage=page;this.scroll=0;
   const app=el('app');if(!app)return;
-  if(page==='Indstillinger'){app.insertAdjacentHTML('afterbegin',this.settingsNav());if(Navigation.settingsSection==='import'&&typeof SetupUI!=='undefined')app.querySelector('.foot')?.insertAdjacentHTML('beforebegin',SetupUI.imports());for(const key of ['general','areas','printing','connections','import','data','advanced','users']){const n=el('settings-'+key);if(n){const panel=n.closest('.panel');if(typeof ProfilesUI!=='undefined'&&!ProfilesUI.settingsAllowed(key))panel.remove();else panel.hidden=key!==Navigation.settingsSection;}}if(Navigation.settingsSection==='connections')this.connectionControls();if(Navigation.settingsSection==='data'&&(typeof ProfilesUI==='undefined'||ProfilesUI.has('settings.manage')))el('settings-data')?.insertAdjacentHTML('afterend',`<div class="notice"><b>${ui('Installeret version {version}',{version:state.version})}</b><p>${ui('Hent en frisk privat backup før en Home Assistant-opdatering. Afinstaller ikke appen.')}</p>${this.backupHistory()}</div>`);}
-  if(page==='Indstillinger'&&Navigation.settingsSection==='data'&&typeof ProfileBackupUI!=='undefined')el('settings-data')?.closest('.panel').insertAdjacentHTML('beforeend',ProfileBackupUI.html());
-  if(page==='Indstillinger'&&Navigation.settingsSection==='data')el('settings-data')?.closest('.panel').insertAdjacentHTML('beforeend',this.runtimePanel());
+  if(page==='Indstillinger')this.mountSettings(app);
   if(page==='Kortoversigt')app.insertAdjacentHTML('beforeend',this.filters());
   if(page==='Adresser')app.insertAdjacentHTML('afterbegin',this.tools());
   if(page==='Kortopsætning'&&typeof SetupUI!=='undefined'&&SetupUI.returning)app.insertAdjacentHTML('afterbegin','<button data-setup="return"><span data-ui="← Tilbage til opsætning">← Tilbage til opsætning</span></button>');
@@ -1571,8 +1607,10 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
    if(!this.settingsTabs().some(([k])=>k===target))break;
    if(target===Navigation.settingsSection&&target!=='users')break;
    if(typeof SettingsViewDrafts!=='undefined'&&SettingsViewDrafts.dirty(document)){toast(I18n.text('Gem ændringerne, før du skifter fane.'));break;}
-   if(target==='users'&&state.profile){await ProfilesUI.openAdmin();break;}
-   Navigation.settingsSection=target;render();break;
+   if(target==='users'&&state.profile)await ProfilesUI.openAdmin();
+   else{Navigation.settingsSection=target;render();}
+   document.querySelector('.settingsSectionNav [aria-current="page"]')?.focus({preventScroll:true});
+   break;
   }
   case 'report-view':this.reportPreview=true;this.reportWithoutMap=false;render();break;
   case 'report-tab':reportTab=d.value;render();break;
