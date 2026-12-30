@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {webcrypto} from 'node:crypto';
 import {mountPublisherProposal, publisherProposalInput, publisherProposalQueued} from '../../portal/frontend/group-publisher-proposal.mjs';
+import {mountHAOSCongregationView} from '../../portal/frontend/haos-congregation-view.mjs';
 if(!globalThis.crypto) globalThis.crypto=webcrypto;
 const receipt={proposal_id:'12345678-1234-4234-8234-123456789abc',status:'pending_desktop'};
 
@@ -9,6 +10,8 @@ class Element {
   constructor(ownerDocument){this.ownerDocument=ownerDocument;this.children=[];this.handlers={};this.value='';}
   replaceChildren(...children){this.children=children;}
   append(...children){this.children.push(...children);}
+  get options(){return this.children;}
+  classList={add(){}};
   setAttribute(){}
   addEventListener(event,fn){this.handlers[event]=fn;}
   removeEventListener(event){delete this.handlers[event];}
@@ -57,4 +60,43 @@ test('unconfirmed proposal cannot resend and cleared scope ignores late receipt'
   assert.equal(g.root.hidden,true);
   assert.equal(g.status.textContent,'');
   assert.equal(g.name.value,'');
+});
+
+test('normal group statistics preserves the current draft but not across changed roster or logout',async()=>{
+  const doc={createElement:()=>new Element(doc)};
+  const root=new Element(doc), calls=[];
+  let roster={members:[{row_ref:1,display_name:'Testmedlem',loans:[]}]};
+  const mounted=mountHAOSCongregationView(root,{group:true,statistics:true,proposals:true,send:async(op)=>{
+    calls.push(op);
+    if(op==='groups.mine') return roster;
+    if(op==='statistics.congregation') return null;
+    if(op==='groups.publisher.propose') return {status:'rejected'};
+    throw new Error('Unexpected request');
+  }});
+  const [buttons,,view]=root.children;
+  const [group,stats]=buttons.children;
+  const load=async tab=>{tab.handlers.click(); await new Promise(resolve=>setImmediate(resolve));};
+  const form=()=>view.children[1].children[2];
+  const fields=(f)=>f.children.slice(0,2).map(label=>label.children[1]);
+  await load(group);
+  const original=form();
+  const [name,reason]=fields(original);
+  name.value='Fiktivt navn';reason.value='Fiktivt forslag';
+  await load(stats);
+  assert.equal(view.children.length,1);
+  await load(group);
+  assert.equal(form(),original);
+  assert.deepEqual(fields(form()).map(x=>x.value),['Fiktivt navn','Fiktivt forslag']);
+  await original.handlers.submit({preventDefault(){}});
+  await load(stats);
+  await load(group);
+  await original.handlers.submit({preventDefault(){}});
+  assert.equal(calls.filter(op=>op==='groups.publisher.propose').length,1);
+  await load(stats);
+  roster={members:[{row_ref:1,display_name:'Andet testmedlem',loans:[]}]};
+  await load(group);
+  assert.notEqual(form(),original);
+  assert.deepEqual(fields(form()).map(x=>x.value),['','']);
+  mounted.dispose();
+  assert.equal(root.children.length,0);
 });

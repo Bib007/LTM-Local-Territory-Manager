@@ -45,7 +45,7 @@ def _private(path, *, folder=False):
         raise ValueError("Den fiktive Desktop-mappe er ikke sikker.")
 
 
-def peer_probe(capsule, scratch_parent):
+def peer_probe(capsule):
     """Report only a fresh authenticated Hello rejection from the fixed app peer."""
     def probe():
         try:
@@ -57,7 +57,7 @@ def peer_probe(capsule, scratch_parent):
             from scripts.ltm2_haos_peer_bridge import desktop_once, PROFILE
             from distrikt.app.desktop_outbox import OutboxQuarantined
             try:
-                observation = desktop_once(capsule, "hello", scratch_parent=scratch_parent)
+                observation = desktop_once(capsule, "hello", durable=True, bound=True)
             except (LocalOutboxQuarantined, OutboxQuarantined):
                 return "unverified"
             if observation["profile"] == PROFILE and observation["status"] == 503:
@@ -258,7 +258,7 @@ def boot(base, *, bind="0.0.0.0", port=8099, supervisor_ip=SUPERVISOR_IP):
         desktop.update_checker.fetcher = lambda: []
         private_peer = base.parent / PEER_FOLDER
         if os.path.lexists(private_peer):
-            desktop.portal_transport_probe = peer_probe(private_peer, base)
+            desktop.portal_transport_probe = peer_probe(private_peer)
         gateway = Ingress((bind, port), desktop, supervisor_ip=supervisor_ip)
         thread = threading.Thread(target=desktop.serve_forever, kwargs={"poll_interval": .05}, daemon=True)
         thread.start()
@@ -273,6 +273,18 @@ def boot(base, *, bind="0.0.0.0", port=8099, supervisor_ip=SUPERVISOR_IP):
             desktop.server_close()
         store.close()
         server.VERSION = previous
+
+
+def run_peer_fixture(capsule, action, **data):
+    """Explicit local trial entry; no web/Ingress action can invoke it."""
+    if Path(capsule).name != PEER_FOLDER:
+        raise ValueError("A dedicated fictional Desktop peer capsule is required.")
+    _private(capsule, folder=True)
+    from scripts.ltm2_haos_peer_bridge import desktop_first_offer, desktop_return_poll
+    operations = {"offer": desktop_first_offer, "return": desktop_return_poll}
+    if action not in operations:
+        raise ValueError("Unsupported Desktop fixture action.")
+    return operations[action](capsule, **data)
 
 
 if __name__ == "__main__":

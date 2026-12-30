@@ -1,5 +1,6 @@
 """HAOS preview checks, isolated from any existing device or installation."""
-from contextlib import closing
+from contextlib import closing, contextmanager, nullcontext
+import asyncio
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,253 @@ from haos_preview_restore_probe import load_fixture, restore
 
 
 class HaosPreview(unittest.IsolatedAsyncioTestCase):
+    async def test_one_ingress_review_only_for_blank_transport(self):
+        from portal import haos_pair_setup as pair
+        options = {"congregation_peer_transport": True, "public_beta_login": False,
+                   "private_device_login": False, "fictional_catalog_followup": False}
+        app = create_preview_app(paired_connection=True, congregation_transport=True, pairing_options=options)
+        local, peer = "a"*64, "b"*64
+        with tempfile.TemporaryDirectory() as work, patch.object(pair, "PORTAL", Path(work)), \
+                patch.object(pair, "isolated_owned_login_image", return_value=False), \
+                patch.object(pair, "portal_setup_fingerprint", return_value=local) as fingerprint:
+            for field in ("peer_fingerprint", "version_token", "paired_local_origin",
+                          "accept_desktop_witness_setup", "public_beta_login", "private_device_login"):
+                self.assertIsNone(pair._blank_portal_review(dict(options, **{field:True})))
+            review = app.state.first_review = pair._blank_portal_review(options)
+            app.state.pair_help = None
+            app.state.peer_listener_started = False
+            with patch("portal.haos_deployment.preparation_state", return_value="not_configured"):
+                page = (await request(app, INGRESS_PEER, "/"))[2]
+            self.assertNotIn(b"haos-test-cards", page)
+            self.assertIn(b"./first-review.js", page)
+            self.assertIn(b"./approve-desktop", (await request(app, INGRESS_PEER, "/first-review.js"))[2])
+            nonce = review.challenge(local)
+            self.assertIn(f'data-review="{nonce}"'.encode(), page)
+            headers = [(b"x-ingress-path", b"/api/hassio_ingress/fixture"),
+                       (b"sec-fetch-site", b"same-origin"), (b"content-type", b"text/plain"),
+                       (b"content-length", b"64"), (b"x-ltm-review", nonce.encode())]
+
+            async def submit(ip=INGRESS_PEER, fields=headers, value=peer):
+                return (await request(app, ip, "/approve-desktop", method="POST",
+                                      headers=fields, body=value.encode()))[0]
+
+            self.assertEqual(await submit("127.0.0.1"), 403)
+            self.assertEqual(await submit(fields=headers[:-1]), 403)
+            self.assertEqual(await submit(value=local), 403)
+            self.assertEqual(await submit(value="X"*64), 403)
+            fingerprint.return_value = "c"*64
+            self.assertEqual(await submit(), 403)
+            fingerprint.return_value = local
+            review.deadline = 0
+            self.assertEqual(await submit(), 403)
+            headers[-1] = (b"x-ltm-review", review.challenge(local).encode())
+            self.assertEqual(await submit(), 202)
+            self.assertEqual(await submit(), 403)
+            self.assertEqual(review.peer, peer)
+            self.assertIsNone(review.challenge(local))
+            self.assertNotIn("peer_fingerprint", options)
+
+    def test_public_choice_is_bound_to_pair_and_provisioned_tunnel(self):
+        from portal import haos_pair_setup as pair
+        from portal.container import haos_public_beta_tunnel as tunnel
+        from uuid import uuid4
+
+        installation, epoch, connector = [str(uuid4()) for _ in range(3)]
+        with tempfile.TemporaryDirectory() as work, patch.object(pair, "PORTAL", Path(work)), \
+                patch.object(tunnel, "provisioned_beta_tunnel", return_value=connector) as provisioned, \
+                patch.object(pair, "portal_setup_fingerprint", return_value="a"*64), \
+                patch.object(pair, "isolated_owned_login_image", return_value=False):
+            options = {"congregation_peer_transport": True}
+            review = pair._blank_portal_review(options)
+            self.assertEqual(review.tunnel, connector)
+            self.assertIsNone(pair._blank_portal_review(dict(options, public_beta_login=False)).tunnel)
+            nonce = review.challenge(review.local)
+            self.assertFalse(review.approve(nonce, "b"*64, tunnel="other"))
+            self.assertTrue(review.approve(nonce, "b"*64, tunnel=connector))
+            self.assertIsNone(pair._reviewed_connector(installation, epoch))
+            self.assertEqual(pair._reviewed_connector(installation, epoch, approval=review.approved_tunnel), connector)
+            self.assertEqual(pair._reviewed_connector(installation, epoch), connector)
+            self.assertIsNone(pair._reviewed_connector(installation, str(uuid4())))
+            self.assertIsNone(pair._reviewed_connector(str(uuid4()), epoch))
+            provisioned.return_value = str(uuid4())
+            self.assertIsNone(pair._reviewed_connector(installation, epoch))
+            provisioned.return_value = None
+            self.assertIsNone(pair._reviewed_connector(installation, epoch))
+
+    async def test_review_wakes_only_the_fresh_worker_and_requires_a_receipt(self):
+        from portal import haos_pair_setup as pair
+        from threading import Event
+        from types import SimpleNamespace
+        state = SimpleNamespace(peer_listener_started=False)
+        options = dict(private_device_login=False, fictional_catalog_followup=False)
+        local, peer = "a"*64, "b"*64
+        reviewed = Event()
+        seen = []
+
+        def ceremony(role, inputs, **kwargs):
+            seen.append((role, dict(inputs)))
+            reviewed.set()
+            return "paired"
+
+        with tempfile.TemporaryDirectory() as work, patch.object(pair, "PORTAL", Path(work)), \
+                patch.object(pair, "isolated_owned_login_image", return_value=False), \
+                patch.object(pair, "portal_setup_fingerprint", return_value=local), \
+                patch.object(pair, "_identity"), \
+                patch("portal.container.haos_public_beta_tunnel.provisioned_beta_tunnel", return_value=None), \
+                patch.object(pair, "pair_from_options", side_effect=ceremony), \
+                patch.object(pair, "_portal_received_witness", return_value=False) as receipt, \
+                patch("portal.haos_peer_transport.portal_transport_service") as listener:
+            with pair.serve_portal_pairing(options, state, review_only=True):
+                for _ in range(100):
+                    if state.first_review:
+                        break
+                    await asyncio.sleep(.01)
+                review = state.first_review
+                self.assertIsNotNone(review)
+                self.assertEqual(seen, [])
+                self.assertTrue(review.approve(review.challenge(local), peer))
+                self.assertTrue(await asyncio.to_thread(reviewed.wait, 2))
+            expected = dict(options, congregation_peer_transport=True, peer_fingerprint=peer, accept_desktop_witness_setup=True)
+            self.assertEqual(seen, [("portal", expected)])
+            receipt.assert_called_once_with(expected)
+            listener.assert_not_called()
+            self.assertFalse(state.peer_listener_started)
+            self.assertIsNone(state.first_review)
+
+    async def test_internal_pair_help_distinguishes_setup_from_pairing(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work) / "portal-synthetic"
+            cases = (
+                ("not_configured", False, False, "mangler lokal opsætning"),
+                ("invalid", True, False, "kunne ikke læses"),
+                ("configured", False, False, "slået fra"),
+                ("configured", True, False, "kunne ikke åbne den interne forbindelse"),
+                ("configured", True, True, "Portal lytter internt"),
+            )
+            with patch.object(storage, "_persistent_root", return_value=root):
+                for setup, enabled, listening, hint in cases:
+                    app = create_preview_app(paired_connection=True, congregation_transport=enabled)
+                    target = "portal.haos_peer_transport.portal_transport_service"
+                    with patch("portal.haos_deployment.preparation_state", return_value=setup), patch(
+                            target, return_value=nullcontext(), side_effect=None if listening else OSError()):
+                        async with app.router.lifespan_context(app):
+                            code, _, body = await request(app, INGRESS_PEER, "/")
+                            self.assertEqual(code, 200)
+                            self.assertIn(b"Forbind til Desktop", body)
+                            self.assertIn(hint.encode(), body)
+                            self.assertEqual((await request(app, "127.0.0.1", "/"))[0], 403)
+                            self.assertEqual((await request(app, "192.0.2.7", "/"))[0], 403)
+                ordinary = create_preview_app()
+                async with ordinary.router.lifespan_context(ordinary):
+                    self.assertNotIn(b"Forbind til Desktop", (await request(ordinary, INGRESS_PEER, "/"))[2])
+
+    async def test_initial_public_portal_pin_only_appears_in_ingress_before_pairing(self):
+        pin = "ab" * 32
+        with tempfile.TemporaryDirectory() as work:
+            for setup, enabled, value in (("not_configured", True, pin),
+                                          ("configured", True, pin),
+                                          ("not_configured", False, pin),
+                                          ("not_configured", True, "<script>")):
+                app = create_preview_app(paired_connection=True, congregation_transport=enabled,
+                                         pairing_options={})
+                with patch.object(storage, "_persistent_root", return_value=Path(work) / "portal"), patch(
+                        "portal.haos_pair_setup.serve_portal_pairing", return_value=nullcontext()), patch(
+                        "portal.haos_deployment.preparation_state", return_value=setup), patch(
+                        "portal.haos_pair_setup.portal_setup_fingerprint", return_value=value) as read_pin:
+                    async with app.router.lifespan_context(app):
+                        self.assertEqual((await request(app, "192.0.2.7", "/"))[0], 403)
+                        status, _, page = await request(app, INGRESS_PEER, "/")
+                        self.assertEqual(status, 200)
+                        self.assertEqual(read_pin.call_count, int(enabled and setup == "not_configured"))
+                        self.assertEqual(pin.encode() in page, enabled and setup == "not_configured" and value == pin)
+                        self.assertNotIn(b"<script>", page)
+                        self.assertNotIn(pin.encode(), (await request(app, INGRESS_PEER, "/health"))[2])
+
+    def test_isolated_owned_login_requires_exact_test_mode(self):
+        from portal.container.haos_preview import _isolated_owned_login,_open_isolated_invitation_runtime
+
+        options = dict(paired_candidate=True,congregation_transport=True,rehearsal=False,
+                       device_login=False,public_beta=False)
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            self.assertEqual(_isolated_owned_login(root,**options),{})
+            marker = root / "ci-owned-login"
+            marker.write_bytes(b"isolated owned login only\n")
+            factories = _isolated_owned_login(root,**options)
+            self.assertTrue(callable(factories["open_owned_origin"]))
+            self.assertIs(factories["open_owned_accounts"],_open_isolated_invitation_runtime)
+            for overrides in ({"paired_candidate":False},{"congregation_transport":False},
+                              {"rehearsal":True},{"device_login":True},{"public_beta":True}):
+                with self.assertRaises(ValueError):
+                    _isolated_owned_login(root,**(options|overrides))
+            (root / "ci-local-peer").touch()
+            with self.assertRaises(ValueError):
+                _isolated_owned_login(root,**options)
+
+    async def test_paired_startup_owns_one_account_receiver_without_a_preview_fallback(self):
+        for state in ("existing", "setup", "invalid-runtime"):
+            with self.subTest(state=state), tempfile.TemporaryDirectory() as work:
+                root = Path(work) / "portal-synthetic"
+                lifetime = []
+                runtime = object()
+
+                @contextmanager
+                def owned():
+                    lifetime.append("account-open")
+                    if state == "invalid-runtime":
+                        raise PermissionError("No current Desktop authority")
+                    try:
+                        yield runtime
+                    finally:
+                        lifetime.append("account-close")
+
+                @contextmanager
+                def peer(handle):
+                    self.assertIs(handle, runtime)
+                    lifetime.append("peer-open")
+                    try:
+                        yield
+                    finally:
+                        lifetime.append("peer-close")
+
+                @contextmanager
+                def owned_origin(handle):
+                    self.assertIs(handle,runtime)
+                    lifetime.append("browser-open")
+                    try:
+                        yield
+                    finally:
+                        lifetime.append("browser-close")
+
+                app = create_preview_app(paired_connection=True, congregation_transport=True,
+                    pairing_options={},open_owned_accounts=owned,open_owned_origin=owned_origin)
+                with (patch.object(storage, "_persistent_root", return_value=root),
+                      patch("portal.haos_pair_setup.pair_from_options",
+                            return_value="setup" if state == "setup" else "existing") as pair,
+                      patch("portal.haos_account_runtime.serve_owned_peer_transport", side_effect=peer),
+                      patch("portal.haos_peer_transport.portal_transport_service") as fallback):
+                    async with app.router.lifespan_context(app):
+                        for _ in range(50):
+                            if app.state.peer_listener_started or app.state.pair_help:
+                                break
+                            await asyncio.sleep(.01)
+                        self.assertEqual(app.state.peer_listener_started, state == "existing")
+                        if state == "invalid-runtime":
+                            self.assertIn("Parringen er gemt",app.state.pair_help)
+                        self.assertEqual((await request(app, INGRESS_PEER, "/"))[0], 200)
+                    pair.assert_called_once()
+                    fallback.assert_not_called()
+                self.assertEqual(lifetime, {"existing":["account-open","peer-open","browser-open","browser-close","peer-close","account-close"],
+                                            "setup":[], "invalid-runtime":["account-open"]}[state])
+
+        for options in ({}, {"public_beta":True}, {"device_login":True}, {"rehearsal":True}):
+            with self.assertRaises(ValueError):
+                if options:
+                    create_preview_app(paired_connection=True, congregation_transport=True,
+                        pairing_options={},open_owned_accounts=lambda:None,**options)
+                else:
+                    create_preview_app(open_owned_accounts=lambda:None)
+
     def test_cli_stages_only_the_private_app_from_exact_commit(self):
         repo = Path(__file__).resolve().parents[2]
         command = [sys.executable, "scripts/stage_haos_preview.py"]

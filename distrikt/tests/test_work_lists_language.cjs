@@ -63,7 +63,8 @@ tagged.push({dataset:{ui:'Kort',uiParams:'broken-json'},textContent:''});assert.
   await run('Workspace.submit')({dataset:{workForm:'note',id:'n'},fields:[['card_id','folder'],['text','Noter <fictional> & Kort'],['task','on']]});
   await run('Workspace.submit')({dataset:{workForm:'note',id:''},fields:[['card_id',''],['text','UNSAVED <fictional>']]});
   const form={id:'publisherForm',dataset:{id:'p'},fields:[['name','Forkynder <fictional>']],reportValidity(){return true;},querySelector(){return {disabled:false};}};
-  await listeners.submit.find(fn=>!String(fn).includes('workForm'))({target:form,preventDefault(){}});
+  const event={target:form,preventDefault(){}};
+  for(const listener of listeners.submit)await listener(event);
   payloads[language]=JSON.parse(JSON.stringify(calls.slice(start)));
  }
  assert.deepEqual(payloads.en,payloads.da);

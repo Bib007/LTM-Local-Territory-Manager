@@ -51,7 +51,7 @@ def preview(store,data):
             if 'group' in fields:values['group']=v['group']
             if 'group_role' in fields:
                 role=norm(v['group_role'])
-                if role not in role_names:raise ValueError('Gruppefunktion skal være Gruppetilsynsmand, Assistent eller stå tomt.')
+                if role not in role_names:raise ValueError('Gruppefunktion skal være Gruppetilsynsmand, Assistent, Distriktstjener eller stå tomt.')
                 values['group_role']=role_names[role]
             if 'pioneer' in fields:
                 value=norm(v['pioneer'])

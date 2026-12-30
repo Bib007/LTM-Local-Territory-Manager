@@ -41,6 +41,16 @@ export function publisherProposalQueued(receipt) {
 }
 
 export function mountPublisherProposal(root,{send,language='da',delivery=false}={}) {
+  return mountProposal(root,{send,language,delivery,normal:false});
+}
+
+export function mountNormalPublisherProposal(root,{send,language='da'}={}) {
+  // A normal view is mounted only by a composition with verified Desktop
+  // proposal delivery and receipt support. Never accept fixture receipts.
+  return mountProposal(root,{send,language,delivery:true,normal:true});
+}
+
+function mountProposal(root,{send,language,delivery,normal}) {
   if (!root?.ownerDocument || typeof send!=='function') throw new TypeError('Trusted proposal sender required');
   const doc=root.ownerDocument;
   const title=doc.createElement('h3'), hint=doc.createElement('p'), status=doc.createElement('p');
@@ -60,7 +70,11 @@ export function mountPublisherProposal(root,{send,language='da',delivery=false}=
   let live=true,pending=false,locked=false,state='',proposalId=null;
 
   function paint() {
-    const t=copy[language==='en'?'en':'da'];
+    const lang=language==='en'?'en':'da';
+    const normalStates=lang==='en'
+      ? {processed:'Processed in Desktop.',rejected:'Rejected in Desktop.',delivered:'Received in Desktop. Not approved.'}
+      : {processed:'Behandlet i Desktop.',rejected:'Afvist i Desktop.',delivered:'Modtaget i Desktop. Ikke godkendt.'};
+    const t=normal ? {...copy[lang],...normalStates} : copy[lang];
     root.hidden=!live;
     title.textContent=t.title;hint.textContent=t.hint;
     nameText.textContent=t.name;reasonText.textContent=t.reason;
@@ -96,10 +110,13 @@ export function mountPublisherProposal(root,{send,language='da',delivery=false}=
     const id=proposalId;
     pending=true;paint();
     try {
-      const result=await send('groups.publisher.fixture.receipt',id?{proposal_id:id}:{latest:true});
+      const operation=normal?'groups.publisher.receipt':'groups.publisher.fixture.receipt';
+      const result=await send(operation,id?{proposal_id:id}:{latest:true});
       if(!live||proposalId!==id) return;
-      const states={pending_desktop:'done',stored_in_fixture_desktop:'delivered',
-                    processed_in_fixture_desktop:'processed',rejected_in_fixture_desktop:'rejected'};
+      const states=normal
+        ? {pending_desktop:'done',stored_in_desktop:'delivered',processed_in_desktop:'processed',rejected_in_desktop:'rejected'}
+        : {pending_desktop:'done',stored_in_fixture_desktop:'delivered',
+           processed_in_fixture_desktop:'processed',rejected_in_fixture_desktop:'rejected'};
       if(!result || Object.keys(result).length!==2) throw new Error('Unconfirmed receipt');
       if(!id && result.status==='no_proposal' && result.proposal_id===null) {state='none';return;}
       if((id?result.proposal_id!==id:!proposalUUID(result.proposal_id)) || !Object.hasOwn(states,result.status))

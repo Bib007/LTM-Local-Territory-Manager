@@ -465,9 +465,45 @@ class AccessPolicyTest(unittest.TestCase):
                                       payload=data | {"statistics_revision":2})
         self.denied(self.policy.congregation_statistics, self.s1)
 
+    def test_statistics_detail_has_one_fixed_shape_and_requires_its_own_exact_review(self):
+        from portal.access_policy import _readonly
+        counts = dict.fromkeys(("completions","territories","completed_territories","missing",
+                                "assigned","home","missing_assigned","missing_home"), 1)
+        period = {"start":"2026-09-01","end":"2026-12-11", **counts}
+        detail = {"monthly_completions": [{"month": f"2026-{month:02d}", "recorded": n}
+                                         for month,n in enumerate((5, None, 0, 6), 9)],
+                  "rounded_completed_return_days": 10}
+        data = {"projection_version":"1.1.0","statistics_revision":1,"as_of":"2026-12-11",
+                "periods":dict.fromkeys(("calendar","service","rolling"), period),
+                "territory_totals":dict.fromkeys(("visit_points","unknown_visit_cards",
+                    "complete_visit_points","temporary_cards"), 1), "reviewed_detail":detail}
+        selection = {k:v for k,v in data.items() if k != "projection_version"}
+        self.evidence.stats = Projection(data, 1, self.fresh, True)
+        base = {k:v for k,v in selection.items() if k != "reviewed_detail"}
+        self.evidence.disclosure_safe = lambda view: view == _readonly(base)
+        self.denied(self.policy.congregation_statistics, self.s1)
+        held = []
+        self.evidence.disclosure_safe = lambda view: held.append(view) is None and view == _readonly(selection)
+        output = self.policy.congregation_statistics(self.s1)
+        self.assertEqual(output, selection)
+        with self.assertRaises(TypeError):
+            held[0]["reviewed_detail"]["monthly_completions"][0]["recorded"] = 6
+        output["reviewed_detail"]["monthly_completions"][0]["recorded"] = 9
+        self.assertEqual(held[0]["reviewed_detail"]["monthly_completions"][0]["recorded"], 5)
+        for malformed in (dict(detail, sample_size=17), dict(detail, rounded_completed_return_days=3),
+                          dict(detail, monthly_completions=detail["monthly_completions"][:-1])):
+            self.evidence.stats = replace(self.evidence.stats, payload=data | {"reviewed_detail":malformed})
+            self.evidence.disclosure_safe = lambda view: True
+            self.denied(self.policy.congregation_statistics, self.s1)
+        for row_change in ({"month":"2026-08"}, {"recorded":1}, {"recorded":True}):
+            rows = detail["monthly_completions"]
+            bad = dict(detail, monthly_completions=[rows[0] | row_change, *rows[1:]])
+            self.evidence.stats = replace(self.evidence.stats, payload=data | {"reviewed_detail":bad})
+            self.denied(self.policy.congregation_statistics, self.s1)
+
 
 class GroupRosterScaleTest(unittest.TestCase):
-    def test_six_groups_126_people_and_paper_members(self):
+    def test_six_groups_126_people_with_digital_and_paper_loans(self):
         fixture = generate("load")
         db = sqlite3.connect(":memory:", isolation_level=None)
         self.addCleanup(db.close)
@@ -478,7 +514,7 @@ class GroupRosterScaleTest(unittest.TestCase):
                           NOW + timedelta(minutes=5), True)
         evidence = Evidence()
         policy = AccessPolicy(db, evidence, clock=lambda: NOW)
-        sessions, expected, paper_cards = {}, {}, {}
+        sessions, expected, expected_loans = {}, {}, {}
         for index, group in enumerate(fixture["groups"], 1):
             gid = group["group_id"]
             people = [person for person in fixture["publishers"] if person["group_id"] == gid]
@@ -487,8 +523,27 @@ class GroupRosterScaleTest(unittest.TestCase):
             account = fixture_id("account", index)
             card = fixture["cards"][index - 1]
             cid = card["card_id"]
-            paper_cards[gid] = (paper, card["number"])
             db.execute("INSERT INTO accounts VALUES (?,?,1,1)", (account, leader))
+            digital = fixture["cards"][index + 5]
+            dcid, loan, handover = digital["card_id"], fixture_id("loan", index), fixture_id("handover", index)
+            db.execute("INSERT INTO assignments VALUES (?,?,?,?,?,?,?,?,?,?,?,?,NULL)",
+                       (loan, dcid, leader, account, DIGITAL, 1, 1, 1, 1, 1, "2026-07-01", "2026-11-01"))
+            grant = {"card_id": dcid, "card_revision": 1, "projection_revision": 1,
+                     "generation": 1, "handover_id": handover}
+            evidence.cards[dcid] = Projection({
+                **grant, "projection_version": "1.0.0", "scope": DIGITAL,
+                "card": {"addresses": ["PRIVATE-FICTIONAL-ADDRESS"]},
+            }, 1, fresh, True, grant, True)
+            evidence.digital_status[loan] = DigitalLoanStatus(
+                loan, dcid, leader, account, 1, 1, 1, 1, "2026-07-01", "2026-11-01",
+                1, 1, handover, True, False, fresh)
+            evidence.deadlines[dcid] = OverdueDeadline(
+                gid, 1, leader, dcid, "digital", "2026-07-01", "2026-11-01",
+                "2026-12-11", "2027-03-01", DESKTOP_CALENDAR_RULE, 1, 1, fresh)
+            expected_loans[gid] = {
+                (paper, card["number"], "physical", 163, True),
+                (leader, digital["number"], "digital", 163, False),
+            }
             role = "group_assistant" if index % 2 else "group_overseer"
             evidence.auth[account] = Authorization(account, leader, gid, role, 1, True, False, fresh)
             sessions[gid] = Session(account, leader, install, epoch, 1, "authenticated")
@@ -513,8 +568,9 @@ class GroupRosterScaleTest(unittest.TestCase):
                 self.assertEqual({row["publisher_id"] for row in roster}, expected[gid])
                 self.assertEqual({row["group_id"] for row in roster}, {gid})
                 loans = [(row["publisher_id"], loan["card_number"], loan["loan_type"],
-                          loan["overdue_boolean"]) for row in roster for loan in row["loans"]]
-                self.assertEqual(loans, [(*paper_cards[gid], "physical", True)])
+                          loan["age_days"], loan["overdue_boolean"]) for row in roster for loan in row["loans"]]
+                self.assertCountEqual(loans, list(expected_loans[gid]))
+                self.assertNotIn("PRIVATE-FICTIONAL-ADDRESS", repr(roster))
                 for other in sessions.keys() - {gid}:
                     with self.assertRaises(AccessDenied):
                         policy.group_status(session, other)

@@ -619,7 +619,7 @@ class PasskeyWireBrowser(unittest.TestCase):
                           window.mineOps=[];
                           window.releaseMine=null;
                           window.unmountLogin=mountPortalLogin(document.querySelector('#portal-login'),{
-                            accountId,showMine:true,showMap:true,showActions:true,showAvailable:true,
+                            accountId,showMine:true,showMap:true,showActions:true,showAvailable:true,mapBrowserBack:true,
                             renderS12:async asset=>{
                               const canvas=await renderS12Front(asset);
                               if(window.holdE67Front){
@@ -679,6 +679,11 @@ class PasskeyWireBrowser(unittest.TestCase):
                         page.evaluate("()=>releaseMine()")
                         page.get_by_text("Territory "+number,exact=True).wait_for()
                         page.get_by_text("Active · Paper",exact=True).wait_for()
+                        facts=page.locator("[data-mine-list] .mine-card-facts")
+                        facts.get_by_text(own["card"]["base"]["name"],exact=True).wait_for()
+                        self.assertRegex(facts.inner_text(),r"Assigned: \d{4}-\d{2}-\d{2}")
+                        self.assertNotIn(ADDRESS,facts.inner_html())
+                        self.assertEqual(page.evaluate("()=>document.documentElement.scrollWidth"),320)
                         self.assertNotIn("cards.available",page.evaluate("()=>mineOps"))
                         page.get_by_role("button",name="Load available territories").click()
                         available=page.locator("[data-available]")
@@ -692,8 +697,7 @@ class PasskeyWireBrowser(unittest.TestCase):
                         # E28 reads C17 details only when the owner opens this card.
                         self.assertNotIn("cards.detail",page.evaluate("()=>mineOps"))
                         map_button=page.get_by_role("button",name="View map · Territory "+number)
-                        # Simulate a long list on a short screen. This mount
-                        # does not opt into browser-history integration.
+                        # Simulate a long list on a short screen with normal HAOS navigation.
                         map_button.evaluate("""button=>{
                           document.querySelector('.territory-map').style.marginTop='1000px';
                           button.addEventListener('click',()=>{window.mapListScroll=scrollY},
@@ -811,11 +815,23 @@ class PasskeyWireBrowser(unittest.TestCase):
                             self.assertTrue(page.evaluate("()=>document.documentElement.scrollWidth===innerWidth"))
                             self.assertGreater(viewport.bounding_box()["height"],185)
                         page.set_viewport_size({"width":320,"height":700})
-                        page.get_by_role("button",name="Back to My territories").click()
+                        self.assertEqual(page.evaluate("()=>Object.keys(history.state)"),["ltmFictionalMap"])
+                        self.assertRegex(page.evaluate("()=>history.state.ltmFictionalMap"), r"^[a-f0-9-]{36}$")
+                        current_url=page.url
+                        page.evaluate("()=>history.back()")
+                        map_heading.wait_for(state="hidden")
+                        self.assertEqual(page.url,current_url)
                         self.assertEqual(outline.get_attribute("d"),"")
                         self.assertEqual(page.evaluate("()=>mineOps.filter(x=>x==='cards.detail').length"),1)
                         self.assertTrue(map_button.evaluate("e=>document.activeElement===e"))
                         self.assertAlmostEqual(page.evaluate("()=>scrollY"),page.evaluate("()=>mapListScroll"),delta=1)
+                        page.evaluate("""()=>{window.e67Forwarded=false;
+                            addEventListener('popstate',()=>{window.e67Forwarded=true},{once:true});
+                            history.forward();}""")
+                        page.wait_for_function("()=>window.e67Forwarded && history.state===null")
+                        self.assertFalse(map_heading.is_visible())
+                        self.assertEqual(outline.get_attribute("d"),"")
+                        self.assertEqual(page.evaluate("()=>mineOps.filter(x=>x==='cards.detail').length"),1)
                         page.evaluate("()=>document.querySelector('.territory-map').style.removeProperty('margin-top')")
                         for protected in (ADDRESS,STREET,CANARY,own["loan_id"],own["card_id"]):
                             self.assertNotIn(protected,page.content())
@@ -1008,7 +1024,9 @@ class PasskeyWireBrowser(unittest.TestCase):
                           const {mountProtectedIbList}=await import('/protected-ib-list.mjs');
                           const {mountIbCaseSummary}=await import('/ib-case-summary.mjs');
                           window.unmountLogin=mountPortalLogin(document.querySelector('#portal-login'),{
-                            accountId,showMine:true,showMap:true,showAvailable:true,mountIbList:mountProtectedIbList,
+                            accountId,showMine:true,showMap:true,showAvailable:true,mountIbList:(panel,options)=>mountProtectedIbList(panel,{
+                              ...options,editAgeLimitMs:115000,clock:()=>performance.now()+(window.ibTimeOffset||0),
+                            }),
                             mountIbCases:mountIbCaseSummary,mountIbNote,editIb:true,
                             createReadyClient:async()=>{
                               const client=await mod.createContentClient(d,p);await client.bootstrap();
@@ -1124,6 +1142,19 @@ class PasskeyWireBrowser(unittest.TestCase):
                         panel.get_by_role("button",name="Show approved addresses").click()
                         self.assertEqual(target.locator("time").get_attribute("datetime"),date)
                         self.assertEqual(target.get_by_label("New date").input_value(),date)
+                        before_expiry=f.db.execute("SELECT COUNT(*) FROM c65_cases").fetchone()[0]
+                        page.evaluate("()=>window.ibTimeOffset=120000")
+                        target.get_by_label("New date").fill(earlier)
+                        target.get_by_role("button",name="Request date change").click()
+                        panel.get_by_text("This edit option has expired. Reload approved addresses before submitting.",exact=True).wait_for()
+                        self.assertTrue(panel.get_by_role("button",name="Reload approved addresses").evaluate("e=>e===document.activeElement"))
+                        self.assertTrue(target.get_by_role("button",name="Request deletion").is_disabled())
+                        self.assertEqual(f.db.execute("SELECT COUNT(*) FROM c65_cases").fetchone()[0],before_expiry)
+                        panel.get_by_role("button",name="Hide IB").click()
+                        self.assertNotIn(ib_label,page.content())
+                        self.assertEqual(panel.get_by_role("button",name="Show approved addresses").get_attribute("aria-expanded"),"false")
+                        panel.get_by_role("button",name="Show approved addresses").click()
+                        self.assertTrue(target.get_by_role("button",name="Request deletion").is_enabled())
                         page.get_by_role("button",name="Sign out of the test").click()
                         page.get_by_text("Test sign-in ended.").wait_for()
                         page.evaluate("()=>unmountLogin()")

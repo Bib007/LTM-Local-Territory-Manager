@@ -83,12 +83,86 @@ class ProfileRuntime:
         with self.accounts.authorized_session(token) as user,self.server.store.lock:
             result=state_for(raw,user)
             setup=result.get('settings',{}).get('portal_setup')
+            # All card operators must see the paper fence, even while Portal
+            # is paused. Only authorized Portal administrators see the audience
+            # class; neither the private handoff identifier nor names leave here.
+            read_publication = getattr(self.server.store,"_haos_portal_publication_state",None)
+            if callable(read_publication):
+                try:
+                    publication = read_publication()
+                except (OSError,ValueError,TypeError,RuntimeError):
+                    publication = None
+                held = {card["id"] for card in raw.get("cards",[]) if card.get("haos_portal_hold")}
+                if publication:
+                    held.add(publication[0])
+                permissions = set(user["permissions"])
+                portal_operator = (setup and
+                    {"settings.manage","users.manage","roles.manage","cards.view","loans.view","loans.issue"}
+                    <= permissions)
+                catalog_publication = getattr(self.server.store,"_haos_catalog_publication_state",None)
+                progress = getattr(self.server.store,"_haos_portal_progress_state",None)
+                for card in result.get("cards",[]):
+                    if card["id"] in held:
+                        card["haos_paper_blocked"] = True
+                    if not portal_operator:
+                        continue
+                    audience = publication[1] if publication and card["id"] == publication[0] else None
+                    if audience is None and callable(catalog_publication) and card["id"] in held:
+                        try:
+                            audience = catalog_publication(card["id"])
+                        except (OSError,ValueError,TypeError,RuntimeError):
+                            pass
+                    if audience is None:
+                        continue
+                    if setup["state"] == "setup":
+                        card["haos_portal_publication"] = audience
+                    if callable(progress) and "history.view" in permissions:
+                        try:
+                            # Pausing local setup does not erase verified history.
+                            card["haos_portal_progress"] = progress(card["id"])
+                        except (OSError,ValueError,TypeError,RuntimeError):
+                            card["haos_portal_progress_unverified"] = True
+            if ({"history.view","loans.view","publishers.view","cards.view"} <= set(user["permissions"])
+                    and callable(getattr(self.server.store,"_haos_portal_report_state",None))):
+                from haos_normal_desktop_issue import portal_report_rows
+                result["haos_portal_report"] = portal_report_rows(self.server.store,result)
+            # Retain only the non-sensitive readiness enum for administrators
+            # whose scoped settings already allow Portal setup.
+            readiness = raw.get('haos_deployment_state')
+            if setup and readiness in ('configured','not_configured','invalid'):
+                result['haos_deployment_state'] = readiness
+            pairing = raw.get('haos_pairing_state')
+            if setup and setup['state']=='setup' and pairing in ('paired','setup','unconfirmed'):
+                result['haos_pairing_state'] = pairing
             inbox = getattr(self.server, 'fixture_proposal_inbox', None)
             if setup and callable(inbox):
                 result['settings']['fixture_proposal_inbox'] = inbox()
                 decisions=getattr(self.server,'fixture_proposal_decisions',None)
                 if decisions is not None:
                     result['settings']['fixture_proposal_review']=decisions.list(token)
+            if (setup and setup['state']=='setup' and callable(self.server.haos_publisher_preview)
+                    and setup.get('origin') == 'https://betaportal.localterritorymanager.com'
+                    and 'publishers.view' in user['permissions']):
+                setup['can_preview_publisher']=True
+                ready=getattr(self.server,'haos_card_offer_available',None)
+                if callable(ready) and ready() and {
+                        'cards.view','loans.view','loans.issue'} <= set(user['permissions']):
+                    setup['can_issue_beta_card']=True
+                catalog=getattr(self.server,'haos_catalog_issue_available',None)
+                if (callable(catalog) and
+                        {'settings.manage','users.manage','roles.manage','cards.view','loans.view','loans.issue'}
+                        <= set(user['permissions']) and catalog()):
+                    setup['can_issue_catalog_followup']=True
+                if (callable(getattr(self.server,'haos_catalog_setup_review_probe',None)) and
+                        {'settings.manage','users.manage','roles.manage','cards.view','loans.view','loans.issue'}
+                        <= set(user['permissions'])):
+                    setup['can_review_catalog_setup']=True
+            plan = self.server.haos_card_plan_ids
+            if (setup and setup['state']=='setup' and callable(plan)
+                    and setup.get('origin') == 'https://betaportal.localterritorymanager.com'
+                    and {'settings.manage','users.manage','roles.manage','cards.view','loans.view','loans.issue'}
+                    <= set(user['permissions'])):
+                setup['planned_portal_cards'] = plan()
             if setup and setup['state']=='setup' and callable(self.server.portal_transport_probe):
                 setup['can_test_connection']=True
                 previous=self.server.portal_last_probe

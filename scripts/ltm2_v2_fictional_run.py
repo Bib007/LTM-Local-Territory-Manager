@@ -18,9 +18,9 @@ from scripts.preflight_ltm2_private_https import origin_identity
 
 
 def run_trial(*, certificate, key, ca_bundle, bundle, on_ready, finish_in=None,
-              on_desktop_sync=None, auth_only=False, declared_origin=None, **peer_material):
+              on_desktop_sync=None, auth_only=False, declared_origin=None, marker_dir=None, **peer_material):
     """Use only the original proof window; the test's temporary state is discarded."""
-    if type(auth_only) is not bool:
+    if type(auth_only) is not bool or (auth_only and marker_dir is not None):
         raise ValueError("Invalid fictional runtime mode")
     if finish_in is not None and (type(finish_in) is not int or not 1 <= finish_in <= 50):
         raise ValueError("Choose a trial duration between 1 and 50 seconds")
@@ -36,7 +36,7 @@ def run_trial(*, certificate, key, ca_bundle, bundle, on_ready, finish_in=None,
         if declared_origin is not None and declared_origin != origin:
             raise ValueError("Configured HTTPS origin disagrees with the verified loopback listener")
         verified = prepare_listener(origin, listener, certificate=certificate, key=key, ca_bundle=ca_bundle)
-        with fictional_workspace(on_desktop_sync=on_desktop_sync, **peer_material) as (inbox, peer, source, account, reconcile):
+        with fictional_workspace(on_desktop_sync=on_desktop_sync, marker_dir=marker_dir, **peer_material) as (inbox, peer, source, account, reconcile):
             with _open_fixture_v2_channel(inbox, connection=peer, source=source, origin=origin) as channel:
                 wire = _FixtureV2AuthTransport(channel, synthetic_ib_display=not auth_only, auth_only=auth_only)
                 invitation = wire._issue_committed_desktop_invitation(_pack(source.snapshot["events"][-1]))
@@ -74,12 +74,13 @@ def main():
     parser.add_argument("--bundle", type=Path, required=True)
     parser.add_argument("--guided-chromium", type=Path, metavar="LINUX_CHROMIUM",
                         help="Generate isolated certificates and open a disposable Chromium profile")
+    parser.add_argument("--marker-dir", type=Path, help="Use a fresh private workerd marker directory")
     parser.add_argument("--finish-in", type=int, default=45, metavar="SECONDS",
                         help="Stop the browser trial and check Desktop within the original proof window")
     args = vars(parser.parse_args())
     del args["private_fictional"]
     chromium = args.pop("guided_chromium")
-    cert_options = [name for name in args if name not in ("bundle", "finish_in")]
+    cert_options = [name for name in args if name not in ("bundle", "finish_in", "marker_dir")]
     if chromium is not None and any(args[key] is not None for key in cert_options):
         parser.error("Choose either isolated guided Chromium or the complete set of manual TLS files")
     if chromium is None and any(args[key] is None for key in cert_options):
@@ -104,7 +105,7 @@ def main():
             if browser.poll() is not None:
                 raise RuntimeError("The isolated Chromium window did not open")
             result = run_trial(bundle=content, on_ready=announce, finish_in=args["finish_in"],
-                               on_desktop_sync=desktop_reports.append, **credentials)
+                               on_desktop_sync=desktop_reports.append, marker_dir=args["marker_dir"], **credentials)
     evidence = desktop_reports[0] if desktop_reports else {"state": "unconfirmed"}
     print(json.dumps({**result, "desktop_sync": evidence}), flush=True)
 

@@ -164,3 +164,74 @@ class FixtureV2Codec(unittest.TestCase):
                 process.wait(timeout=5)
             for fd in (process.stdin, process.stdout, process.stderr):
                 fd.close()
+
+
+@unittest.skipUnless(shutil.which("node") and (ROOT/"portal/node_modules/jose").is_dir(),
+                     "B62 Node toolchain required")
+class ReviewedTransferClient(unittest.TestCase):
+    def test_only_explicit_v1_client_sends_reviewed_transfer_operations(self):
+        sign, enc = key(), key()
+        d = descriptor(sign, enc, profile=p.PROFILE, version=p.VERSION)
+        d["origin"] = "https://betaportal.localterritorymanager.com"
+        source = """
+          import assert from 'node:assert/strict';
+          import {createInterface} from 'node:readline';
+          import {createContentClient} from './portal/frontend/content_crypto.mjs';
+          const lines = createInterface({input:process.stdin,crlfDelay:Infinity})[Symbol.asyncIterator]();
+          const read = async () => JSON.parse((await lines.next()).value);
+          const {descriptor:d,fingerprint}=await read();
+          globalThis.location={origin:d.origin};
+          let calls=0;
+          globalThis.fetch=async (endpoint,request)=>{
+            assert.equal(endpoint,'/v1/content');
+            calls++;
+            process.stdout.write(JSON.stringify(request.body)+'\\n');
+            return new Response(await read(),{headers:{'content-type':'application/jose','cache-control':'no-store'}});
+          };
+          const normal=await createContentClient(d,fingerprint);
+          await normal.bootstrap();
+          await assert.rejects(normal.send('auth.transfer.redeem',{}),/DENIED/);
+          await assert.rejects(normal.send('auth.transfer.register',{}),/DENIED/);
+          assert.equal(calls,2);
+          normal.discard();
+          const transfer=await createContentClient(d,fingerprint,{reviewedTransfer:true});
+          await transfer.bootstrap();
+          assert.deepEqual(await transfer.send('auth.transfer.redeem',{}),{wireTest:'redeem'});
+          assert.deepEqual(await transfer.send('auth.transfer.register',{}),{wireTest:'register'});
+          assert.equal(calls,6);
+          transfer.discard();
+        """
+        with subprocess.Popen(["node","--input-type=module","-e",source],cwd=ROOT,text=True,
+                              stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE) as process:
+            try:
+                def write(value):
+                    process.stdin.write(json.dumps(value)+"\n")
+                    process.stdin.flush()
+                write({"descriptor":d,"fingerprint":p.digest(d)})
+                for operation in ("bootstrap.begin","bootstrap.confirm","bootstrap.begin",
+                                  "bootstrap.confirm","auth.transfer.redeem","auth.transfer.register"):
+                    with selectors.DefaultSelector() as selector:
+                        selector.register(process.stdout,selectors.EVENT_READ)
+                        self.assertTrue(selector.select(10),"Expected a request")
+                        line=process.stdout.readline()
+                    self.assertTrue(line,process.stderr.read() if process.poll() is not None else "EOF")
+                    parsed=p.decrypt(json.loads(line),enc)
+                    at=int(time.time())
+                    if operation=="bootstrap.begin":
+                        offered=parsed.peek()["payload"]
+                        client_sign,client_enc=offered["signing_jwk"],offered["encryption_jwk"]
+                        session,csrf,challenge=uid(),p.b64(bytes(32)),p.b64(bytes([1])*32)
+                        result=dict(session_id=session,auth_revision=None,kind="pre_auth",csrf=csrf,
+                                    client_challenge=offered["client_challenge"],server_challenge=challenge)
+                    else:
+                        result={"confirmed":True} if operation=="bootstrap.confirm" else {"wireTest":operation.rsplit(".",1)[-1]}
+                    request=parsed.verify(client_sign,at)
+                    self.assertEqual(request["operation"],operation)
+                    self.assertEqual(request["session_id"],None if operation=="bootstrap.begin" else session)
+                    write(p.seal(response(request,result,at),sign,client_enc,at))
+                process.stdin.close()
+                self.assertEqual(process.wait(timeout=10),0,process.stderr.read())
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait(timeout=5)

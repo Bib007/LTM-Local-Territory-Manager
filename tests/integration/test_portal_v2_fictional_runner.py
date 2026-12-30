@@ -69,6 +69,14 @@ class TrialPairTest(unittest.TestCase):
                 self.assertIsNone(reconcile())
 
     def test_real_clock_workspace_delivers_three_committed_card_actions_to_desktop(self):
+        self._real_clock_workspace_delivers_actions()
+
+    @unittest.skipUnless(os.environ.get("LTM_G41_WORKERD") == "1", "requires local workerd")
+    def test_real_clock_workspace_with_persistent_pair_marker(self):
+        with tempfile.TemporaryDirectory(prefix="ltm-g41-witness-") as directory:
+            self._real_clock_workspace_delivers_actions(marker_dir=Path(directory))
+
+    def _real_clock_workspace_delivers_actions(self, *, marker_dir=None):
         from dataclasses import replace
         from datetime import datetime
         from zoneinfo import ZoneInfo
@@ -90,7 +98,7 @@ class TrialPairTest(unittest.TestCase):
             args = dict(peer_ca=folder / "ca.pem",
                         desktop_cert=folder / "desktop.pem", desktop_key=folder / "desktop.key",
                         portal_cert=folder / "portal.pem", portal_key=folder / "portal.key")
-            with fictional_workspace(**args) as (inbox, peer, source, account, reconcile):
+            with fictional_workspace(marker_dir=marker_dir, **args) as (inbox, peer, source, account, reconcile):
                 binding = source.binding
                 projection = next(e["payload"] for e in source.snapshot["events"]
                                   if e["event_type"] == "card.projection.upsert")
@@ -215,8 +223,11 @@ class TrialPairTest(unittest.TestCase):
             launch_args = dict(env=environment, args=[
                 argument for argument in arguments if not argument.startswith("--user-data-dir=")
             ])
-            with ThreadPoolExecutor(max_workers=1) as pool:
+            with (ThreadPoolExecutor(max_workers=1) as pool,
+                  tempfile.TemporaryDirectory(prefix="ltm-g41-browser-witness-") as directory):
+                marker_dir = Path(directory) if os.environ.get("LTM_G41_WORKERD") == "1" else None
                 result = run_trial(bundle=Path(os.environ["B62_BROWSER_BUNDLE"]).read_bytes(), **credentials,
+                                   marker_dir=marker_dir,
                                    on_ready=lambda *values: jobs.append(pool.submit(browser_flow, *values)),
                                    on_desktop_sync=desktop.append)
                 self.assertEqual(len(jobs), 1)

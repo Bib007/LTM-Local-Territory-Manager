@@ -76,7 +76,8 @@ assert.match(run("formEnd('Gem gennemgang')"),/lang="en">Save completion/);
 
 async function submit(id,fields,dataset={},valid=true){
  const button={disabled:false},form={id,fields,dataset:{...dataset},reportValidity(){return valid;},querySelector(){return button;}};
- await listeners.submit[0]({target:form,preventDefault(){}});
+ const event={target:form,preventDefault(){}};
+ for(const listener of listeners.submit)await listener(event);
  assert.equal(form.dataset.saving,undefined);assert.equal(button.disabled,false);
  return context.calls.at(-1);
 }

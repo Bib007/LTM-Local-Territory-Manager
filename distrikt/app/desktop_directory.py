@@ -1,10 +1,11 @@
 """Private D66 directory publishers for an explicitly provisioned D20 fixture."""
+from dataclasses import dataclass
 import json
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-from desktop_outbox import DesktopOutbox, checked_uuid, require
+from desktop_outbox import DesktopOutbox, canonical, checked_uuid, delivery_high, require
 from profile_accounts import ProfileAccounts
 from portal_statistics import congregation_projection
 
@@ -86,6 +87,75 @@ def _account(store, kind, account_id, events, now):
         data.update(publisher_id=publisher_id,group_id=group[0],role=role,enabled=True,
                     issued_at=_time(now),expires_at=_time(now+timedelta(seconds=60)))
     return data
+
+
+
+@dataclass(frozen=True)
+class DeliveredAccountScope:
+    """Material for a peer verifier, not by itself a freshness grant."""
+    event: bytes
+    stream_id: str
+    delivered_sequence: int
+    delivered_commit_id: str
+
+
+def read_delivered_account_scope(store, *, account_id, publisher_id, group_id, role, revision=None, now=None, _normal_haos=False):
+    """Read the exact current, acknowledged D66 account snapshot.
+
+    Compare against current Desktop records to refuse stale access before
+    an updated group or revocation has even reached the outbox. Callers must
+    separately authenticate the peer, challenge and independent version, and
+    validate Portal's adopted state; this function cannot confer access.
+    """
+    require(type(_normal_haos) is bool)
+    if _normal_haos:
+        from portal.haos_pair_setup import DESKTOP
+        require(store.root == DESKTOP/"card-journal"/"workspace"
+                and getattr(store,"_haos_card_exchange",None) is not None)
+    for ident in (account_id,publisher_id,group_id):
+        checked_uuid(ident)
+    require(role in ("publisher","group_assistant","group_overseer")
+            and (revision is None or type(revision) is int and revision > 0))
+    stamp = now if now is not None else datetime.now(timezone.utc)
+    require(type(stamp) is datetime and stamp.tzinfo is timezone.utc)
+    outbox = store._desktop_outbox
+    require(type(outbox) is DesktopOutbox)
+    with outbox.lock:
+        db = outbox.db
+        require(outbox.active is None and not db.in_transaction and enabled(db))
+        current = outbox.verify()
+        delivered = delivery_high(db)
+        require(current["contract_version"] == "2.0.0" and delivered == current["stream_sequence"])
+        mapping = db.execute("""SELECT a.local_publisher_id,g.name FROM main.d20_accounts a
+             JOIN main.d66_directory_groups g ON g.group_id=?
+             WHERE a.account_id=? AND a.publisher_id=?""",(group_id,account_id,publisher_id)).fetchone()
+        require(mapping is not None)
+        person = store.get("publishers",mapping[0])
+        require(person is not None and person.get("group") == mapping[1]
+                and (_normal_haos or person.get("name","").startswith("TEST-")))
+        local_role = {"assistant":"group_assistant","overseer":"group_overseer"}.get(person.get("group_role"),"publisher")
+        require(local_role == role)
+        row = db.execute("""SELECT e.sequence,e.body,admin.actor_id FROM main.d20_events e
+              LEFT JOIN main.d66_directory_admin admin ON admin.event_id=e.event_id
+              WHERE json_extract(e.body,'$.payload.account_id')=?
+                AND json_extract(e.body,'$.event_type') IN
+                  ('authorization.snapshot','authorization.revoke','account.disable')
+              ORDER BY e.sequence DESC LIMIT 1""",(account_id,)).fetchone()
+        require(row is not None and row[2] is not None and row[0] <= delivered)
+        event = json.loads(row[1])
+        body = event["payload"]
+        require(event["event_type"] == "authorization.snapshot" and body["enabled"] is True
+                and (body["account_id"],body["publisher_id"],body["group_id"],body["role"])
+                    == (account_id,publisher_id,group_id,role)
+                and (revision is None or body["auth_revision"] == revision))
+        issued = datetime.fromisoformat(body["issued_at"].replace("Z","+00:00"))
+        expires = datetime.fromisoformat(body["expires_at"].replace("Z","+00:00"))
+        require(issued <= stamp < expires and timedelta(0) < expires-issued <= timedelta(seconds=60))
+        commit = db.execute("SELECT commit_id FROM main.d21_delivery WHERE last_sequence=?",
+                            (delivered,)).fetchone()
+        require(commit is not None and outbox.verify() == current)
+        checked_uuid(commit[0])
+        return DeliveredAccountScope(canonical(event),current["stream_id"],delivered,commit[0])
 
 
 def _invite(store, account_id, events, now):

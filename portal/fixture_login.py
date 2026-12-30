@@ -57,26 +57,40 @@ def local_fixture_login(config, *, with_card=False, with_ib=False, with_proposal
 @contextmanager
 def _owned_fixture_login(profile, *, origin, rp_id, with_card=False, with_ib=False,
                          with_proposals=False, with_statistics=False, proposal_receipt=None, with_audit=False,
-                         card_journey_only=False, beta_config=None):
+                         card_journey_only=False, beta_config=None, paired_read=None, paired_actions=False,
+                         existing_beta_login=False):
     # Private to explicitly validated fictional compositions; never paired.
     if card_journey_only and (not with_card or with_ib or with_proposals or with_statistics):
         raise ValueError("The fictional map journey must be isolated from other data features")
     role = "group_assistant" if with_proposals else "publisher"
     if beta_config is not None and (not card_journey_only or with_audit or profile != "small"):
         raise ValueError("Persistent login requires the isolated fictional Beta")
+    if type(paired_actions) is not bool or (paired_actions and paired_read is None):
+        raise ValueError("An explicit guarded fictional action view is required")
+    if paired_read is not None:
+        from .paired_beta_read import PairedBetaRead, PairedBetaRequestView
+        if type(paired_read) not in (PairedBetaRead, PairedBetaRequestView) or beta_config is None:
+            raise ValueError("A guarded paired read requires the owned beta login")
+    if existing_beta_login and (beta_config is None or not paired_actions):
+        raise ValueError("An existing login is only required by the paired Beta origin")
     with ExitStack() as stack:
         if beta_config is None:
             path = stack.enter_context(development_store(profile))
             keys = ServerKeys(p.ECKey.generate_key("P-256"), p.ECKey.generate_key("P-256"))
         else:
             from .public_beta_state import public_beta_state
-            path, keys = stack.enter_context(public_beta_state(beta_config))
+            path, keys = stack.enter_context(public_beta_state(beta_config, existing_only=existing_beta_login))
         db = stack.enter_context(closing(sqlite3.connect(
             path.as_uri() + "?mode=rw", uri=True, isolation_level=None, check_same_thread=False,
         )))
         db.execute("PRAGMA foreign_keys=ON")
         installation, epoch = db.execute("SELECT installation_id,epoch_id FROM instance").fetchone()
         account, publisher, group = (fixture_id(k, 1) for k in ("account", "publisher", "group"))
+        if existing_beta_login and db.execute("""SELECT 1 FROM b12_credentials WHERE revoked=0
+                AND account_id=? AND publisher_id=? AND installation_id=? AND epoch_id=?
+                AND revision=1 AND origin=? AND rp_id=? LIMIT 1""",
+                (account, publisher, installation, epoch, origin, rp_id)).fetchone() is None:
+            raise ValueError("An enrolled fictional Beta passkey is required")
         create = AccountCommand("create", account, publisher, 0, 1)
         snapshot = AccountCommand("snapshot", account, publisher, 1, 1,
                                   role=role, group_id=group, enabled=True)
@@ -125,6 +139,7 @@ def _owned_fixture_login(profile, *, origin, rp_id, with_card=False, with_ib=Fal
         content = authority
         routes = None
         proposals = None
+        intent = None
         if with_proposals:
             from .publisher_proposals import SyntheticPublisherProposalQueue
 
@@ -136,7 +151,14 @@ def _owned_fixture_login(profile, *, origin, rp_id, with_card=False, with_ib=Fal
             if proposal_receipt is not None:
                 from .fixture_proposal_delivery import STATUS_OPERATION, receipt_route
                 routes[STATUS_OPERATION] = receipt_route(db, proposal_receipt, valid_until)
-        if with_card:
+        if paired_read is not None:
+            routes = paired_read.routes(login_instance=installation, login_epoch=epoch, include_mine=paired_actions)
+            if paired_actions:
+                from .paired_beta_intent import PairedBetaIntentAdmission
+                intent = PairedBetaIntentAdmission(paired_read, db, login_instance=installation,
+                    login_epoch=epoch, origin=origin, clock=lambda: datetime.now(timezone.utc))
+                routes.update(intent.routes())
+        elif with_card:
             from .fixture_cards import seed_digital_card
             content = seed_digital_card(db, authority, installation=installation, epoch=epoch,
                                         started=started, valid_until=valid_until, with_ib=with_ib,
@@ -169,6 +191,11 @@ def _owned_fixture_login(profile, *, origin, rp_id, with_card=False, with_ib=Fal
             verify_grant=invitations.verify_grant, publisher_proposals=proposals,
             fixture_audit=fixture_audit,
         )
+        if intent is not None:
+            intent._attach(transport)
+            transport._paired_beta_intent = intent
+        if paired_read is not None and type(paired_read) is PairedBetaRequestView:
+            transport._paired_beta_request_view = paired_read
         enrolled = beta_config is not None and db.execute("SELECT 1 FROM b12_credentials LIMIT 1").fetchone()
         pending = previous and previous[2] is not None and issued < previous[1]
         invitation = None if enrolled or pending else invitations.issue(decision)

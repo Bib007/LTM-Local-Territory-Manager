@@ -26,7 +26,6 @@ from portal.device_access import PlanError
 from portal.public_beta_login import BETA_HOST, BETA_ORIGIN, public_beta_login
 from scripts.ltm2_public_beta_login import SOCKET_NAME, run
 from scripts.ltm2_v2_fictional_certificates import _authority, _leaf
-from test_portal_haos_smoke import request
 
 
 def _packaged_request(sock, tls, method, path, headers=(), body=b""):
@@ -108,6 +107,8 @@ class PublicBetaLoginTests(unittest.TestCase):
                 runtime_directory=None)
 
     def test_exact_origin_and_no_direct_network_transport(self):
+        from test_portal_haos_smoke import request
+
         async def exercise():
             with public_beta_login(enabled=True, bundle=b"// fictional") as (app, handoff):
                 self.assertTrue(handoff.url.startswith(BETA_ORIGIN + "/#device-key="))

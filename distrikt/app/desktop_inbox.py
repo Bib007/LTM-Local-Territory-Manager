@@ -381,9 +381,15 @@ class _Poll:
     window: object
     witness_key: bytes
 
+    recheck: object = None
+
     def final_check(self):
-        require(type(self.peers) is DesktopPeerStore
-                and self.wall <= time.time() < self.wall+60
+        if self.recheck is None:
+            require(type(self.peers) is DesktopPeerStore)
+        else:
+            require(callable(self.recheck))
+            self.recheck()
+        require(self.wall <= time.time() < self.wall+60
                 and self.mono <= elapsed() < self.mono+60)
         self.peers.deadlines.check(self.window,self.peers.clock())
         require(self.peers.authorize_transport(self.socket,self.binding.credential_id) == self.binding)
@@ -427,13 +433,17 @@ def prepare_portal_poll(store, peers, socket, credential_id, raw, *, witness_key
     outside any Store transaction. No arbitrary cursor or combined D batch.
     """
     require(type(peers) is DesktopPeerStore)
+    return _prepare_committed_portal_poll(store,peers,socket,credential_id,raw,witness_key=witness_key)
+
+
+def _prepare_committed_portal_poll(store, peers, socket, credential_id, raw, *, witness_key, recheck=None):
     owner = store._desktop_outbox
     require(type(owner) is DesktopOutbox)
     wall,mono = time.time(),elapsed()
     start = peers.clock()
     window = peers.deadlines.capture(start,int(start)+60)
     binding = peers.authorize_transport(socket,credential_id)
-    poll = _Poll(store,peers,socket,binding,raw,wall,mono,window,witness_key)
+    poll = _Poll(store,peers,socket,binding,raw,wall,mono,window,witness_key,recheck)
     with owner.lock:
         current = owner.verify()
         require(has_inbox(owner.db))
@@ -652,6 +662,10 @@ def stage_inbound(owner,evidence,sequence):
         require(sequence == _check_prefix(owner.db,events)+1 <= events[-1]["stream_sequence"])
         event = events[sequence-events[0]["stream_sequence"]]
         p,kind = event["payload"],event["event_type"]
+        if owner._isolated_v3_progress is not None:
+            from haos_normal_catalog_issue import _bind_v3_d23_event
+
+            _bind_v3_d23_event(ticket,evidence,event,events)
         db,store = owner.db,evidence.poll.store
         # Reject reused ID even when a malicious peer moves it to a new sequence.
         require(db.execute("SELECT 1 FROM main.d23_inbox WHERE event_id=?",

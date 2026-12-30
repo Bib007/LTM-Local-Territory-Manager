@@ -7,17 +7,24 @@ Prøven skal ikke gentage tidligere loginforsøg eller ændre 1.16 Stable.
 
 | Del | Verificeret | Mangler på den samlede kandidat |
 | --- | --- | --- |
-| Eksisterende Betaportal | 0.1.4 er tilgængelig på samme HAOS-app-repository. Testlogin og genlogin er tidligere bekræftet af ejeren på den separate beta-origin. I [pakkeskifteprøven](https://github.com/Bib007/LTM-Local-Territory-Manager/pull/459) bevarede 0.1.4 sin registrering og det fiktive testkort efter udskiftning af appfilerne. | Den kørende version skal aflæses ved prøven. Automatiseret pakkeskift er ikke Supervisor-opdatering. 0.1.4 har TEST-001 og S-12-forside, ikke parret aflevering, S-12-bagside eller IB. |
-| Desktop/server | Papirudlån, mappe og genstart er afprøvet i den fiktive Store. [Efterkontrollen](https://github.com/Bib007/LTM-Local-Territory-Manager/actions/runs/50946026405) viste, at et reserveret kort ikke kan genbruges som papir, mens et almindeligt papirkort stadig virker. | Versionsløftet på det eksisterende Desktop Beta-spor og genstart/rollback på den faktiske Supervisor. Se [Isoleret opgraderingsprøve](private-haos-beta1-supervisor-check.md). Stable skal ikke flyttes, opdateres eller bruges til testen. |
-| Bindeled mellem apps | Bevogtede fiktive scenarier har afprøvet handlinger, returkvitteringer og gendannelse på isolerede lagre. | G41: beslut og verificér en markør uden for begge apps' gendannelsesområde. En afkoblet USB-backup kan bevare en kopi, men kan ikke bekræfte frisk tilstand under løbende synkronisering. Uden den godkendte løsning forbliver parring og synkronisering lukket. |
+| Portal Beta | In-place-opgraderingen 0.1.4 → 0.1.6 og genstart bestod i [isoleret Supervisor](https://github.com/Bib007/LTM-Local-Territory-Manager/actions/runs/51590237883). Det fiktive forhåndsvisningslager blev bevaret. | Prøven godkendte ikke den gamle forhåndsvisningsnøgle til en parret konto. Verificér den normale installerede parring og det parrede startlink. |
+| Desktop Beta | 1.16.0-beta.10 → 2.0.0-beta.1 bestod i [isoleret Supervisor](https://github.com/Bib007/LTM-Local-Territory-Manager/actions/runs/51579666033) med samme fiktive profil, adgangskode, genstart og separat backup/gendannelse. | Brug ikke Stable som prøve. Verificér på den samlede kandidat, at samme profil forbliver urørt af den separate kortjournal. |
+| Parret login og kort | Normalt parret testlogin med samme fiktive adgangsnøgle og privat HTTPS bestod i [komponentprøven](https://github.com/Bib007/LTM-Local-Territory-Manager/actions/runs/51593625482). | Kør den samlede rejse på de to normalt installerede apps. Witness må kun modtage revisionsnumre og kontrolsummer. En komponentprøve erstatter ikke den installerede kortrejse. |
 | Mobil og adgang | Chromium/WebKit og afgrænsede fysiske loginprøver dækker forskellige ting. | Den samlede kandidat på iPhone/Safari, Android/Chrome og PC. Beskyttet IB og S-12-bagside kræver fortsat godkendt vej. |
 
 ## Klargøring før den fysiske prøve
 
-- Benyt **to** 2.0.0-testapps på samme HAOS: eksisterende Betaportal og
-  Desktop Beta som arbejdsflade fra en PC-browser. Betaportalens særskilte
-  HTTPS-adresse og hele private startlink bevares. Normal Portal og 1.16
-  Stable forbliver urørte. Opret ikke et tredje Desktop-spor.
+- Opdatér **de to eksisterende beta-apps** på samme HAOS, og først når
+  udgivelsen er godkendt og de korrekte versioner vises som **Opdatér**:
+  [Desktop Beta](https://github.com/Bib007/LTM-Local-Territory-Manager#beta)
+  (`9e5a50d1_distrikt_beta`, kandidat `2.0.0-beta.1`) og
+  [Portal Beta](https://github.com/Bib007/LTM-Local-Territory-Manager#portal-haos-preview)
+  (`a688c396_ltm_portal_fixture_preview`, kandidat `0.1.6`). Afinstallér
+  ikke og tilføj ikke repository igen. Stemmer den tilbudte version eller
+  identitet ikke med releasebeskeden, så stop og lad appen være.
+  Desktop åbnes i en PC-browser, og Portal bruger
+  `betaportal.localterritorymanager.com`. Normal Portal og 1.16 Stable
+  forbliver urørte.
 - Notér nøjagtig version, kildecommit og kontrolsum for begge pakker, plus
   Supervisor-version og arkitektur. En udgivet HAOS-pakke er ikke det samme
   som en installeret og genstartet pakke.
@@ -27,10 +34,11 @@ Prøven skal ikke gentage tidligere loginforsøg eller ændre 1.16 Stable.
 - Før Desktop Beta opdateres, verificér en selvstændig Beta-kopi og en
   afprøvet tilbagevej. En Supervisor-backup er ikke nok for Beta 10's
   ekskluderede data. Ingen kopiering mellem Beta og Stable.
-- Genbrug allerede registrerede loginbeviser. Fra 0.1.3 kræver den
-  planlagte overgang én sidste fiktiv oprettelse. Fra 0.1.4 er nyt login
-  efter genstart forventet, men det skal bruge den eksisterende adgangsnøgle.
-  Bed ikke om ny nøgle blot for at køre samme prøve igen.
+- Genbrug den eksisterende **parrede** adgangsnøgle og det samme startlink
+  til samme konto. En nøgle fra den gamle, særskilte forhåndsvisning er
+  ikke en parret konto og flyttes ikke automatisk. Hvis den normale
+  opdatering beder om en ny nøgle til en allerede parret konto, notér det
+  som afvigelse frem for at nulstille kontoen.
 
 ## Prøven, når den samlede kandidat er klar
 
@@ -42,9 +50,10 @@ Prøven skal ikke gentage tidligere loginforsøg eller ændre 1.16 Stable.
    rotation og S-12-forside med [E67-tjeklisten](E67-mobile-check.md).
    Google Maps må kun modtage distriktets midtpunkt efter bekræftelse.
 3. **Parrede handlinger, kun når aktiveret i godkendt testkandidat:**
-   Brug et særskilt fiktivt digitalt kort. Meld gennemgået, behold det, og
-   aflever det derefter. Se forskellen på gemt i Portal og bekræftet i
-   Desktop. Kontrollér én kvittering efter genstart eller genforsøg.
+   Klargør ét fiktivt distrikt i Desktop til den valgte forkynder. Kontrollér
+   at en anden konto ikke ser det. Modtag og åbn dit kort i Portal, meld
+   gennemgået, og aflever. Se forskellen på gemt i Portal og bekræftet i
+   Desktop. Genstart begge apps og kontrollér samme login og én kvittering.
    Forsøg ikke at frigive en uafklaret reservation manuelt.
 4. **Rettigheder og IB, kun når godkendt til den konkrete prøve:**
    Vis egne sager, men ikke andre gruppers private data. Kontrollér,

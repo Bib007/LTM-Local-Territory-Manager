@@ -16,17 +16,22 @@ KEYS_NAME = "server-keys.json"
 
 
 @contextmanager
-def public_beta_state(config):
+def public_beta_state(config, *, existing_only=False):
     """Use a single owned slot, with no fall back to a newly generated login."""
     _private(config, directory=True)
     folder = config / STATE_NAME
-    _private_directory(folder)
+    if existing_only:
+        _private(folder, directory=True)
+    else:
+        _private_directory(folder)
     with _slot_lock(folder):
         path, key_file = folder / DB_NAME, folder / KEYS_NAME
         if {p.name for p in folder.iterdir()} - {DB_NAME, LOCK_NAME, KEYS_NAME}:
             raise ValueError("Unrecognized beta state; no reset was attempted")
         fresh = not os.path.lexists(path) and not os.path.lexists(key_file)
         if fresh:
+            if existing_only:
+                raise ValueError("An existing fictional Beta login is required")
             keys = ServerKeys(p.ECKey.generate_key("P-256"), p.ECKey.generate_key("P-256"))
             fd = os.open(key_file, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as file:

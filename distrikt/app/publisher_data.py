@@ -1,7 +1,8 @@
 """Service functions are territory records, never account permissions."""
 from card_import import norm
 
-ROLES={'':'Ingen gruppefunktion','overseer':'Gruppetilsynsmand','assistant':'Assistent'}
+ROLES={'':'Ingen gruppefunktion','overseer':'Gruppetilsynsmand','assistant':'Assistent','territory_servant':'Distriktstjener'}
+UNIQUE_GROUP_ROLES = frozenset({'overseer', 'assistant'})
 UNGROUPED = 'Ikke i en tjenestegruppe'
 
 
@@ -39,14 +40,14 @@ def normalized(data,old=None):
         result['exclude_from_suggestions']=data['exclude_from_suggestions']
     if not isinstance(result['group_role'],str) or result['group_role'] not in ROLES:raise ValueError('Vælg en gyldig gruppefunktion.')
     if type(result['pioneer']) is not bool:raise ValueError('Pioner skal være Ja eller Nej.')
-    if result['group_role'] and not result['group']:raise ValueError('Angiv tjenestegruppe før gruppefunktion.')
+    if result['group_role'] in UNIQUE_GROUP_ROLES and not result['group']:raise ValueError('Angiv tjenestegruppe før gruppefunktion.')
     return result
 
 
 def validate_groups(people):
     roles={}
     for p in people:
-        if not p.get('group_role'):continue
+        if p.get('group_role') not in UNIQUE_GROUP_ROLES:continue
         key=(norm(p.get('group')),p['group_role'])
         if key in roles:raise ValueError('Der er flere med samme gruppefunktion i tjenestegruppen. Ret valget før gemning.')
         roles[key]=p.get('id')
@@ -64,7 +65,7 @@ class PublisherIndex:
     def add(self,person):
         person_names,function=self.keys(person)
         for name in person_names:self.names.setdefault(name,set()).add(person['id'])
-        if function[1]:self.functions.setdefault(function,set()).add(person['id'])
+        if function[1] in UNIQUE_GROUP_ROLES:self.functions.setdefault(function,set()).add(person['id'])
 
     def remove(self,person):
         person_names,function=self.keys(person)
@@ -75,7 +76,7 @@ class PublisherIndex:
         person_names,function=self.keys(person)
         for name in person_names:
             if self.names.get(name,set())-{person['id']}:raise ValueError('Navnet findes allerede. Vælg den eksisterende forkynder.')
-        if function[1] and self.functions.get(function,set())-{person['id']}:
+        if function[1] in UNIQUE_GROUP_ROLES and self.functions.get(function,set())-{person['id']}:
             raise ValueError('Der er flere med samme gruppefunktion i tjenestegruppen. Ret valget før gemning.')
 
 

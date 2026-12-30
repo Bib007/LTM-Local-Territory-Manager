@@ -11,7 +11,7 @@ import zipfile
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'app'))
 from store import Store
 from portable import snapshot,Restores
-from profile_policy import mutation
+from profile_policy import mutation,route
 from sharing import Publications
 
 
@@ -23,6 +23,18 @@ class SecurityBoundaryTests(unittest.TestCase):
 
     def tearDown(self):
         self.source.close();self.target.close();self.temp.cleanup()
+
+    def test_portal_group_move_route_requires_all_five_owner_permissions(self):
+        path='/api/portal/publisher-group-intent'
+        rights={'settings.manage','users.manage','roles.manage','publishers.view','publishers.manage'}
+        route(rights,path,post=True)
+        for missing in rights:
+            with self.subTest(missing=missing),self.assertRaises(PermissionError):
+                route(rights-{missing},path,post=True)
+        with self.assertRaises(PermissionError):
+            route(rights,path)
+        with self.assertRaises(PermissionError):
+            route(rights,path+'/other',post=True)
 
     def test_composite_actions_require_each_affected_module(self):
         user={'id':'fictional','permissions':{'cards.view','cards.edit'}}

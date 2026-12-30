@@ -48,7 +48,7 @@ def _leaf(folder, label, ca, signing_key, now, san, usage):
                    .serial_number(x509.random_serial_number())
                    .not_valid_before(now - timedelta(minutes=2)).not_valid_after(now + timedelta(minutes=15))
                    .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
-                   .add_extension(x509.SubjectAlternativeName([san]), critical=False)
+                   .add_extension(x509.SubjectAlternativeName(san if isinstance(san, tuple) else [san]), critical=False)
                    .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
                    .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(signing_key.public_key()),
                                   critical=False)

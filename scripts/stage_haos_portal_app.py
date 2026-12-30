@@ -29,7 +29,7 @@ def stage(bundle, *, output_parent=None):
     (root / "config.json").write_text(json.dumps(manifest, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     (root / "probe.json").unlink()
     (root / "stage.json").write_text(json.dumps({
-        **pack, "haos_installable": True, "runtime": "portal-local-app-fictional-auth-only",
+        **pack, "haos_installable": True, "runtime": "portal-local-app-fictional-auth-or-peer",
         "enabled_by_default": False, "device_reachable": False, "publishable": False,
     }, indent=2) + "\n", encoding="utf-8")
     root.rename(folder)

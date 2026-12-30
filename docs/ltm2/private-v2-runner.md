@@ -32,3 +32,12 @@ Efter udløb startes en ny tom prøve.
 Der er ingen mailafsendelse, ingen HAOS Ingress-login og ingen adgang
 fra en telefon på netværket. Godkendt IB på S-12-bagsiden er fiktiv og
 skrivebeskyttet. Den almindelige V1-pakke er uændret.
+
+Til G41-prøven kan samme program startes med `--marker-dir /sti/til/ny-privat-mappe`.
+Installer først arbejdsprocessens afhængigheder med
+`npm --prefix scripts/g41-fictional-marker ci --ignore-scripts` på Node 24.
+Markørmappen skal være privat, tom ved første start og uden for begge
+appdatamapper. Den lokale workerd-proces gemmer kun revisionsnumre, hashes og
+skrivetilladelser. Appdata sendes ikke til Cloudflare. Genbrug ikke en markørmappe
+til en frisk prøve: Den tidligere markør afviser den nye begyndelsestilstand.
+Dette tilvalg åbner ikke Portal eller Desktop på netværket.

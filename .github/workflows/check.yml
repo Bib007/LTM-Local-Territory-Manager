@@ -178,7 +178,7 @@ jobs:
           name: fictional-visual-checks
           path: ${{ runner.temp }}/ltm-visual
           if-no-files-found: ignore
-          retention-days: 7
+          retention-days: 3
       - name: Report optional visual artifact upload failure
         if: ${{ always() && steps.fictional-visual-artifact.outcome == 'failure' }}
         run: echo "::warning::Visual screenshots could not be uploaded to GitHub artifacts. The independent visual browser assertions still determine pass/fail; review the upload log and retry if screenshots are needed."

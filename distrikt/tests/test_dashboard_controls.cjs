@@ -211,7 +211,7 @@ run("state.loans=state.loans.filter(l=>!['old-completed','boundary-completed','f
 // F35: unpaired setup is visibly distinct from both standalone and sync.
 const beforePortalDashboard=requests.length;
 for(const lang of ['da','en']){
- run(`I18n.set('${lang}'); delete state.settings.portal_setup;`);
+ run(`I18n.set('${lang}'); delete state.haos_pairing_state; delete state.settings.portal_setup;`);
  const local=run('Workspace.dashboard()');
  assert.doesNotMatch(local,/data-portal-setup-notice/);
  for(const status of ['disabled','unexpected']){
@@ -219,19 +219,25 @@ for(const lang of ['da','en']){
   assert.equal(run('Workspace.dashboard()'),local);
  }
  run("state.settings.portal_setup={state:'setup',can_test_connection:true,last_probe:'verified',origin:'https://fictional.example.test'}");
+ assert.match(run('Workspace.portalSetupNotice()'),lang==='da'?/parring er ikke bekræftet/:/pairing has not been confirmed/);
+ run("state.haos_pairing_state='paired'; state.settings.portal_setup.last_probe='failed'");
+ assert.match(run('Workspace.portalSetupNotice()'),lang==='da'?/Portal er parret med Desktop/:/Portal is paired with Desktop/);
+ run("state.haos_pairing_state='setup'; state.settings.portal_setup.last_probe='verified'");
  const setup=run('Workspace.dashboard()');
  assert.match(setup,/data-portal-setup-notice/);
  assert.match(setup,lang==='da'?/Portal er ikke parret/:/Portal is not paired/);
  assert.match(setup,/<button type="button" class="attentionLink" data-work="connections">/);
  assert.match(setup,lang==='da'?/Åbn forbindelsesindstillinger/:/Open connection settings/);
  assert.doesNotMatch(local,/data-work="connections"/);
- run("globalThis.ProfilesUI={settingsAllowed:()=>false}");
+ run("globalThis.ProfilesUI={settingsAllowed:()=>true,pageAllowed:p=>p==='Portal'}");
+ assert.match(run('Workspace.portalSetupNotice()'),/data-navigation="2:3"/);
+ run("globalThis.ProfilesUI={settingsAllowed:()=>false,pageAllowed:()=>false}");
  assert.match(run('Workspace.portalSetupNotice()'),/data-portal-setup-notice/);
  assert.doesNotMatch(run('Workspace.portalSetupNotice()'),/data-work="connections"/);
  run("delete globalThis.ProfilesUI");
  assert.doesNotMatch(setup,/fictional\.example\.test|data-portal-connection-test/);
 }
-run("I18n.set('da'); delete state.settings.portal_setup;");
+run("I18n.set('da'); delete state.haos_pairing_state; delete state.settings.portal_setup;");
 assert.equal(requests.length,beforePortalDashboard,'Status rendering must not start any request');
 const spotlightHtml=run('Workspace.dashboard()');
 assert.match(spotlightHtml,/Gennemsnitlig udlånstid/);

@@ -11,7 +11,7 @@ from uuid import uuid4
 from desktop_inbox import adopt_portal_poll, prepare_portal_poll
 from distrikt.app.assignment_sync import prepare_synthetic_exchange, accept_synthetic_ack
 from portal.account_administration import AccountAdministration, AccountCommand
-from portal.assignment_inbox import SyntheticInbox
+from portal.assignment_inbox import SyntheticInbox, _read_guard
 from portal.card_assignments import _pack
 from portal.fixtures import fixture_id, generate
 from portal.s12_pdf import static_pdf
@@ -32,7 +32,7 @@ def _read_exact(sock, count):
 
 
 @contextmanager
-def fictional_workspace(*, on_desktop_sync=None, **peer_material):
+def fictional_workspace(*, on_desktop_sync=None, marker_dir=None, **peer_material):
     """Issue a single fake card and verify the actual mTLS receipt before yielding."""
     with ExitStack() as cleanup:
         path, registry, binding, credential, desktop, tls, client, server = cleanup.enter_context(
@@ -68,14 +68,23 @@ def fictional_workspace(*, on_desktop_sync=None, **peer_material):
                       ib_front=static_pdf(b"BT /F1 14 Tf 30 40 Td (TEST-D66) Tj ET\n"),
                       ib_addresses=[(card, address, 1, "TEST-D66 Address 1")],
                       ib_entries=[(card, address, today)])
-        store = cleanup.enter_context(closing(open_fixture(root, contract_version="2.0.0")))
+        marker = None
+        if marker_dir is not None:
+            from desktop_outbox import guard_path, read_guard
+            from scripts.ltm2_fictional_pair_marker import open_pair_marker
+            marker = cleanup.enter_context(open_pair_marker(marker_dir, independent_of=(root.parent, path.parent)))
+        inbox = SyntheticInbox(path, registry, binding, credential, desktop_stream, portal_stream,
+                               witness_key=witness_key, tls=tls, synthetic_ib_enabled=True,
+                               fixture_marker=marker.participant("portal") if marker is not None else None)
+        inbox.provision()
+        if marker is not None:
+            marker.provision(read_guard(guard_path(root))["state"], _read_guard(inbox.guard))
+        store = cleanup.enter_context(closing(open_fixture(root, contract_version="2.0.0",
+            fixture_marker=marker.participant("desktop") if marker is not None else None)))
         with store.transaction():
             store._desktop_outbox.stage_assignment(card, expected_revision=1, paper_removed=True,
                                                      auth_revision=None)
         provision_trial_invitation(store, account)
-        inbox = SyntheticInbox(path, registry, binding, credential, desktop_stream, portal_stream,
-                               witness_key=witness_key, tls=tls, synthetic_ib_enabled=True)
-        inbox.provision()
         source = CommittedSource.capture(store=store, desktop=desktop, connection=client, registry=registry,
                                          binding=binding, credential_id=credential,
                                          desktop_stream=desktop_stream, portal_stream=portal_stream,
@@ -92,6 +101,22 @@ def fictional_workspace(*, on_desktop_sync=None, **peer_material):
                               endpoint=endpoint, body=body, payload_sha256=sha256(_pack(body)).hexdigest()))
 
         def exchange(message):
+            if marker is not None:
+                from concurrent.futures import ThreadPoolExecutor
+                from scripts.ltm2_fictional_a05_exchange import receive_exchange, send_exchange
+
+                authority = b"ltm-portal-fixture.test"
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    worker = pool.submit(receive_exchange, server, inbox, source=source, authority=authority)
+                    try:
+                        result = send_exchange(client, message, authority=authority)
+                    except Exception:
+                        # If the Portal refused to publish, preserve its real failure.
+                        worker.result(timeout=7)
+                        raise
+                    worker.result(timeout=7)
+                    return result
+
             client.sendall(message)
             response = inbox.receive(_read_exact(server, len(message)), endpoint=endpoint,
                                      connection=server, source=source)

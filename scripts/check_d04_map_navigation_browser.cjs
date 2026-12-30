@@ -132,10 +132,13 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    await p.locator('.territoryFilterStatus [data-action=clear-territory-filter]:not([data-filter])').click();
    assert.deepEqual(new Set(await ids()),new Set(fixture.ids));
    assert.equal(await p.locator('#territorySort').inputValue(),'oldest');
-   await p.setViewportSize({width,height:480});
-   await p.evaluate(()=>window.scrollTo(0,240));
+   // Keep the tested width, but use a short viewport even on spacious
+   // desktop layouts where five fixture rows can otherwise fit at 480px.
+   await p.setViewportSize({width,height:300});
+   await p.waitForFunction(()=>document.scrollingElement.scrollHeight>innerHeight);
+   await p.evaluate(()=>window.scrollTo({top:240,behavior:'instant'}));
+   await p.waitForFunction(()=>window.scrollY>0);
    const scroll=await p.evaluate(()=>window.scrollY);
-   assert.ok(scroll>0,'Fictional list is long enough to verify scroll restoration');
    await p.locator('.territoryViewSwitch [data-view=Kort]').evaluate(button=>button.click());
    await mapSearch.waitFor();
    await p.evaluate(()=>OverviewMap.map.setView([55.015,10.03],15,{animate:false}));
