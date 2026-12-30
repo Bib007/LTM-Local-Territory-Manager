@@ -362,6 +362,11 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                 result=summarize(self.server.store.activity(limit=None))
                 result['users']=self.server.profiles.authors(result['users'])
                 return self.send(result)
+            if path=='/api/profiles/journey':
+                from user_journey import entries
+                result=entries(self.server.store,self.profile_user,q.get('actor',[''])[0])
+                result['actors']=self.server.profiles.authors(result['actors'])
+                return self.send(result,headers={'Cache-Control':'no-store'})
             if path=='/api/map':
                 with self.server.store.lock:
                     m=self.server.store.get('maps','background')
@@ -493,6 +498,10 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                 owner=hmac.new(self.server.token.encode(),identity.encode(),hashlib.sha256).hexdigest()
                 data['data']={**payload,'_owner':owner}
             if self.profile_post(self.path,data):return
+            if self.path=='/api/profiles/journey':
+                from user_journey import record
+                record(self.server.store,self.profile_user,data)
+                return self.send({'ok':True})
             if self.path=='/api/desk-schedule':
                 from desk_schedule import write
                 return self.send(write(self.server.store,self.server.accounts,self.profile_user,data))

@@ -747,6 +747,42 @@ class ProfilesIntegrationTests(unittest.TestCase):
         self.assertEqual(recovered['batch'],event['batches'][0])
         self.assertNotIn('Opdigtet privat opgave',str(event))
 
+    def test_user_journey_uses_session_identity_and_scopes_card_numbers(self):
+        url='/api/profiles/journey'
+        reader,role,actor=self.reader(['cards.view','activity.view'])
+        revision=self.store.revision
+        payload={'event':'card','target_id':self.card}
+        self.assertTrue(self.value(url,payload,reader)['ok'])
+        self.assertTrue(self.value(url,payload,reader)['ok'])
+        self.assertEqual(self.store.revision,revision)
+        for invalid,code in [({'event':'reports'},403),({**payload,'actor_id':'forged'},400),({'event':'loan.issue'},400)]:
+            with self.assertRaises(urllib.error.HTTPError) as error:self.value(url,invalid,reader)
+            self.assertEqual(error.exception.code,code)
+        with self.assertRaises(urllib.error.HTTPError) as denied:self.value(url,session=reader)
+        self.assertEqual(denied.exception.code,403)
+        data=self.value(url+'?actor='+actor,session=self.admin)
+        self.assertEqual([(i['event'],i['actor_id'],i['cards']) for i in data['items']],[('card',actor,['F101'])])
+        self.assertEqual(data['actors'],[{'actor_id':actor,'actor_name':'Fiktiv bruger'}])
+        with zipfile.ZipFile(io.BytesIO(snapshot(self.store,'fixture'))) as archive:
+            notes=archive.read('kortnoter.sqlite3')
+            self.assertNotIn(b'user_journey',notes)
+            self.assertNotIn(actor.encode(),notes)
+        base=self.state(self.admin)
+        self.change(self.admin,base,'loan.issue',
+                    {'card_id':self.card,'publisher_name':'Privat fiktiv modtager','date':base['today'],'initial':True})
+        data=self.value(url,session=self.admin)
+        self.assertIn('loan.issue',[i['event'] for i in data['items']])
+        self.assertNotIn('Privat fiktiv modtager',str(data))
+        issued=next(item for item in self.store.activity() if item['action']=='loan.issue')
+        self.value(url,{'event':'recap_detail','target_id':issued['id']},self.admin)
+        detail=next(i for i in self.value(url,session=self.admin)['items'] if i['event']=='recap_loan')
+        self.assertEqual((detail['cards'],detail['detail_at']),(['F101'],issued['at']))
+        self.value('/api/profiles/roles/save',
+                   {'id':role,'name':'Fiktiv rolle','permissions':['settings.manage','activity.view']},self.admin)
+        allowed=self.value(url+'?actor='+actor,session=reader)
+        self.assertEqual(allowed['items'][0]['event'],'card')
+        self.assertNotIn('cards',allowed['items'][0])
+
     def test_reversible_overlap_followup_is_authorized_audited_and_concurrent_safe(self):
         second_card=self.store.mutate('card.save',{'number':'F102','temporary':True})['id']
         key=json.dumps(['checks','overlap',*sorted([self.card,second_card])],separators=(',',':'))

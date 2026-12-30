@@ -1102,9 +1102,10 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
       ${this.dashboardFact('Åbne opgaver',open,{work:'tasks'})}
     </div>
     ${!total?`<section class="dashboardStart panel"><div><h3>${ui('Begynd med dit første kort')}</h3><p class="hint">${ui('Et kortnummer er nok til at komme i gang. Adresser og grænser kan tilføjes senere.')}</p></div><button class="primary" data-action="new-card">${ui('Tilføj første kortnummer')}</button></section>`:''}
+    ${typeof DeskScheduleUI!=='undefined'?DeskScheduleUI.upcomingPanel():''}
     <div class="dashboardLower"><section class="panel dashboardTrend">${this.dashboardChart(chart.start,chart.end,chart.mode)}</section>${this.followupsSummary()}</div>
     ${this.dashboardStatsActions()}
-    <div class="dashboardBelow">${typeof DeskScheduleUI!=='undefined'?DeskScheduleUI.upcomingPanel():''}${typeof Onboarding!=='undefined'?Onboarding.panel():''}${this.backupReminder()}${this.recurringTasks()}${this.addressTaskPanel(true)}</div>
+    <div class="dashboardBelow">${typeof Onboarding!=='undefined'?Onboarding.panel():''}${this.backupReminder()}${this.recurringTasks()}${this.addressTaskPanel(true)}</div>
     ${!state.profile||ProfilesUI.canAction('settings.save')?`<div class="actions"><button type="button" data-work="dashboard-goals"><span aria-hidden="true">✎</span> ${ui('Redigér forside')}</button></div>`:''}
    </div>`;
  },
@@ -1269,7 +1270,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   if(item.ibReview)return ibReviewLabel('Åbn IB-bagsiden og kontrollér det fysiske kort. Afslut opfølgningen, når IB er revideret. Indleveringen ændrer ikke IB.','Open the DNC back side and check the physical card. Complete the follow-up once DNC is reviewed. Returning the card does not change DNC.');
   if(item.change)return 'Kontrollér adressen og det viste besøgstal. Vælg Godkend eller Afvis. En godkendt ændring skal bagefter indarbejdes på de berørte kort.';
   if(item.loan)return 'Følg op med kortholderen. Registrér Gennemgået, hvis distriktet er gennemgået, eller Aflever, hvis kortet skal tilbage i kassen.';
-  if(item.side)return item.side==='back'&&item.card&&loanFor(item.card.id)?'Aftal ajourføring med kortholderen. Bekræft først print af den rettede IB-bagside, når det fysiske kort er opdateret.':'Åbn kortet, kontrollér oplysningerne, og print den viste side. Bekræft først print, når det fysiske kort er klar.';
+  if(item.side)return item.side==='back'&&item.card&&loanFor(item.card.id)?'Kortet er udleveret. Print den rettede IB-bagside, og giv kortholderen besked, hvis oplysningerne kom fra en anden. Bekræft først print, når den nye bagside er på kortet.':'Åbn kortet, kontrollér oplysningerne, og print den viste side. Bekræft først print, når det fysiske kort er klar.';
   if(item.relatedCard)return 'Åbn begge kort, og sammenlign deres grænser. Ret et utilsigtet overlap i korteditoren; der ændres intet automatisk.';
   const kind=JSON.parse(item.key)[2];
   return ({coordinate:'Kontrollér den importerede adresse, hent eventuelt flere lokale adresser, og kør koordinatforslaget igen.',area:'Redigér kortet, vælg en områdegruppe, og gem.',addresses:'Åbn kortet, og tilføj den korrekte vejliste, når den er kendt. Kortnummer og udlån kan bruges imens.',boundary:'Åbn kortets geografiske visning, og tegn den korrekte grænse i korteditoren.',duplicate:'Undersøg begge kort. Vælg hvilket kort adressen hører til på, og ret adressevalget i korteditoren.',ignored:'Kontrollér om adressen skal bruges eller fortsat springes over. Ret adressevalget eller markeringen Se bort fra.',retired:'Kontrollér den nedlagte adresse. Fjern den ikke fra kortet, før ændringen og eventuel IB er gennemgået.'})[kind]||'Åbn kortet, kontrollér forholdet, og gem den relevante rettelse.';
@@ -1520,6 +1521,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
  },
  afterRender(){if(typeof window.requestAnimationFrame!=='function')return;const same=this.lastPage===page,y=same?(window.scrollY||0):this.scroll;this.lastPage=page;this.scroll=0;
   const app=el('app');if(!app)return;
+  if(typeof UserJourney!=='undefined')UserJourney.view(page,reportTab);
   if(page==='Indstillinger')this.mountSettings(app);
   if(page==='Kortoversigt')app.insertAdjacentHTML('beforeend',this.filters());
   if(page==='Adresser')app.insertAdjacentHTML('afterbegin',this.tools());
@@ -1612,7 +1614,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
    document.querySelector('.settingsSectionNav [aria-current="page"]')?.focus({preventScroll:true});
    break;
   }
-  case 'report-view':this.reportPreview=true;this.reportWithoutMap=false;render();break;
+  case 'report-view':this.reportPreview=true;this.reportWithoutMap=false;render();if(typeof UserJourney!=='undefined')UserJourney.record('report_preview');break;
   case 'report-tab':reportTab=d.value;render();break;
   case 'more-history':this.historyLimit+=100;render();break;case 'more-checks':this.checkLimit+=100;render();break;
   case 'editor':if(!GeoUI.loaded)await GeoUI.load();GeoUI.openCard('');break;

@@ -74,8 +74,11 @@ def write_snapshot(store,version,out,*,browser=False,actor_id=None):
                 db=sqlite3.connect(str(target))
                 try:
                     store.db.backup(db,name=store.alias(module))
-                    if module=='notes' and not db.execute('SELECT 1 FROM task_images LIMIT 1').fetchone():
-                        db.execute('DROP TABLE task_images')
+                    if module=='notes':
+                        db.execute('PRAGMA secure_delete=ON')
+                        db.execute('DROP TABLE IF EXISTS user_journey')
+                        if not db.execute('SELECT 1 FROM task_images LIMIT 1').fetchone():
+                            db.execute('DROP TABLE task_images')
                         db.commit()
                     if module=='geo':
                         # Legacy custom connection values are not record-backup data.
@@ -225,7 +228,7 @@ class Restores:
             if not data or data['expires']<time.monotonic():raise ValueError('Forhåndsvisningen er udløbet. Vælg sikkerhedskopien igen.')
             if digest(self.store)!=data['digest']:raise ValueError('Data er ændret siden forhåndsvisningen. Vælg sikkerhedskopien igen.')
             local_geo_token=(self.store.get('geo','config') or {}).get('token')
-            local_drive_enabled=self.store.require('settings','config').get('drive_sharing_enabled') is True
+            local_drive_enabled=self.store.require('settings','config').get('drive_sharing_enabled')
             folder=self.store.root/'backups';folder.mkdir(mode=0o700,exist_ok=True)
             filename='foer-import-'+datetime.now().strftime('%Y%m%d-%H%M%S')+'-'+secrets.token_hex(3)+'.zip'
             write_private_bytes(folder/filename,snapshot(self.store,self.version))
@@ -245,8 +248,12 @@ class Restores:
                     self.store.put('geo',config)
                 # An imported backup cannot opt this installation in to Google Drive.
                 settings=self.store.require('settings','config')
-                settings['drive_sharing_enabled']=local_drive_enabled
-                self.store.put('settings',settings)
+                if type(local_drive_enabled) is bool:
+                    settings['drive_sharing_enabled']=local_drive_enabled
+                    self.store.put('settings',settings)
+                elif 'drive_sharing_enabled' in settings:
+                    del settings['drive_sharing_enabled']
+                    self.store.put('settings',settings)
                 # Never resume public uploads from a different installation or an older backup.
                 for item in self.store.all('maps'):
                     if item.get('entity')=='publication':
@@ -271,6 +278,7 @@ class Restores:
                 self.store._dirty_modules.update(MODULES)
                 for module in MODULES:self.store.db.execute('DELETE FROM '+self.store.alias(module)+'.records')
                 self.store.db.execute('DELETE FROM notes.task_images')
+                self.store.db.execute('DELETE FROM notes.user_journey')
                 self.store.put('settings',{'id':'config','congregation':'','folder_minimum':0,
                     'rural_mode':'auto','rural_minimum':0,'require_revision':False,'schema':1})
             self.store.workflow_init()

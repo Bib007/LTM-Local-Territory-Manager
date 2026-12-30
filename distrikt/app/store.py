@@ -108,6 +108,8 @@ class Store(TerritoryNumbering,SetupStore,WorkflowStore,AdminStore,GeoStore,Foll
             os.chmod(path, 0o600)
         from task_images import create_table
         create_table(self.db)
+        from user_journey import create_table as create_journey_table
+        create_journey_table(self.db)
         self.db.commit()
         with self.transaction():
             self.migrate_tasks()

@@ -542,11 +542,16 @@ dialog:has(form[data-work-form="partition-edit"]){width:min(1180px,calc(100vw - 
 
 #dialog:has(#deskScheduleSetup)>.dialogClose{margin-top:0}
 .deskScheduleHeading{
- position:sticky;top:0;z-index:5;display:flex;align-items:center;justify-content:space-between;
+ position:sticky;top:0;z-index:5;display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;
  gap:.75rem;padding:.4rem 0 .75rem;margin-inline-end:2.5rem;background:var(--surface);
 }
 .deskScheduleHeading h2{margin:0;font-size:clamp(1rem,3vw,1.4rem)}
 .deskScheduleHeading button{flex:none}
+.journeyTimeline{list-style:none;padding:0;margin:1rem 0}
+.journeyTimeline li{display:grid;grid-template-columns:minmax(0,11rem) minmax(0,1fr);gap:.5rem 1rem;padding:.65rem 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.journeyTimeline time{color:var(--muted)}
+.journeyDetail{display:block;color:var(--muted)}
+@media(max-width:500px){.journeyTimeline li{grid-template-columns:minmax(0,1fr);gap:.2rem}}
 .deskSchedulePage .tablewrap,.deskUpcoming ul{margin-block:.75rem 0}
 .deskScheduleTable tbody tr:nth-child(even)>*{background:var(--surface2)}
 .deskUpcoming ul{list-style:none;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));gap:.5rem}
