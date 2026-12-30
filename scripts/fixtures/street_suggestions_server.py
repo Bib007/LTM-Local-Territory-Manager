@@ -60,6 +60,7 @@ with tempfile.TemporaryDirectory(prefix='ltm-fictional-streets-') as root:
     failed_card=store.mutate('card.save',{'number':'F-ERR','addresses':[{'road':'Unlisted <Test> Way','numbers':'11–19','count':4,'type':'Hus'}]})['id']
     store.mutate('setup.onboarding.save',{'answers':{'mode':'desk','boundary':'later','cards':'numbers','ib':'later'},'tour_completed':True})
     server=Server(('127.0.0.1',0),store)
+    server.sharing.set_enabled(True)
     def road(data,progress):
         if data['road']=='Unlisted <Test> Way' and data['postcode']=='9999':
             raise ValueError('Vejnavn og postnummer kunne ikke findes entydigt i DAR.')

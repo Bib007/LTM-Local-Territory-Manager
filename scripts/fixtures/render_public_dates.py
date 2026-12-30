@@ -27,6 +27,7 @@ def run(stage,fixture,data):
                 for ib in fixture['ib']:store.put('ib',ib)
             publications=Publications(store)
             publications.drive=FakeDrive()
+            publications.set_enabled(True)
             if stage=='prepare':return publications.prepare(card['id'])
             if stage=='date-preview':return publications.date_preview(data)
             result=publications.enqueue(data)

@@ -62,6 +62,7 @@ module.exports=async(browser,out)=>{
      assert.equal(input.front_png,await page.locator('.sharePreview').nth(1).getAttribute('src'));
      const {pdf,...result}=backend('publish',input);uploadedPdf=pdf;return json(result);
     }
+    if(u.pathname==='/api/address-source/status')return json({configured:false});
     throw Error('Unexpected API request '+u.pathname);
    }
    if(u.pathname==='/s12-template.png')return route.fulfill({path:path.resolve(root,'../templates/S-12-source.png')});
