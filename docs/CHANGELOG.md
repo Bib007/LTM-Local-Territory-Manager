@@ -1,5 +1,9 @@
 # Ændringslog
 
+## 1.16.2 · 2026-12-31
+
+- Brugere med backupretten kan hente en delvis sikkerhedskopi, når private opgaver spærrer for en fuld backup. ZIP-filen udelader private opgaver uden adgang og deres billeder. Import stopper, hvis den ville fjerne private opgaver, som mangler i filen.
+
 ## 1.16.2-beta.1 · 2026-12-31
 
 - Brugere med backupretten kan hente en delvis sikkerhedskopi, når private opgaver spærrer for en fuld backup. ZIP-filen udelader private opgaver uden adgang og deres billeder. Import stopper, hvis den ville fjerne private opgaver, som mangler i filen.

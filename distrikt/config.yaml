@@ -1,5 +1,5 @@
 name: Local Territory Manager
-version: "1.16.2-beta.1"
+version: "1.16.2"
 slug: distrikt
 init: false
 description: "Local territory cards, assignments, completions and printing"

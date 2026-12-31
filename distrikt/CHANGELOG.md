@@ -2,6 +2,10 @@
 
 [Dansk / Danish changelog](CHANGELOG.da.md)
 
+## 1.16.2 · 2026-12-31
+
+- Users with backup permission can download a partial backup when private tasks block a full backup. The ZIP file omits private tasks they cannot access and their images. Import stops if it would remove private tasks missing from the file.
+
 ## 1.16.2-beta.1 · 2026-12-31
 
 - Users with backup permission can download a partial backup when private tasks block a full backup. The ZIP file omits private tasks they cannot access and their images. Import stops if it would remove private tasks missing from the file.
