@@ -704,6 +704,14 @@ html[data-theme=light] .recap{--recap-in:#216346}
 #historyTrendScroll{max-width:100%;overflow-x:auto;border:1px solid var(--line);border-radius:8px;overscroll-behavior-inline:contain}
 #historyTrendScroll:focus-visible{outline:2px solid var(--link);outline-offset:2px}
 #historyTrendScroll svg{display:block;max-width:none}
+#historyTrendScroll [data-trend-month]{cursor:pointer}
+#historyTrendScroll [data-ktm-marker]{pointer-events:none}
+#historyTrendScroll [data-trend-month]:hover .historyTrendHit,#historyTrendScroll [aria-pressed="true"] .historyTrendHit{fill:var(--surface2)}
+#historyTrendScroll [data-trend-month]:focus-visible .historyTrendHit,#historyTrendScroll [aria-pressed="true"] .historyTrendHit{stroke:var(--link);stroke-width:2}
+#historyTrendDetails{min-height:4rem;padding:.65rem .8rem;margin-block:.6rem;border:1px solid var(--line);border-radius:8px}
+#historyTrendDetails dl{display:flex;flex-wrap:wrap;gap:.45rem 1.25rem;margin:.25rem 0 0}
+#historyTrendDetails dt{color:var(--muted);font-size:.875rem}
+#historyTrendDetails dd{margin:0}
 .historyTrendMonth,.historyTrendCount{fill:currentColor;text-anchor:middle;font-size:11px}
 .historyTrendCount{font-weight:600}
 .historyTrend [data-comparison]{--trend-color:var(--link)}

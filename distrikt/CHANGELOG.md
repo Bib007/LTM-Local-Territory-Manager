@@ -2,6 +2,11 @@
 
 [Dansk / Danish changelog](CHANGELOG.da.md)
 
+## 1.16.1-beta.4 · 2026-12-31
+
+- Select a month in the multi-year history chart to open its details below the graph. The selection stays open while scrolling and zooming until you select the same month again or choose another.
+- The user journey shows the most recent actions first and the sign-in at the bottom of each group.
+
 ## 1.16.1-beta.3 · 2026-12-31
 
 - The home history dialog has a taller chart, a timeline through the next scheduled circuit overseer visit, comparison colors, and average time on loan by month.
