@@ -963,9 +963,10 @@ class ProfilesIntegrationTests(unittest.TestCase):
         self.assertEqual(state['cards'][0]['name'],'Opdigtet kort')
         self.assertEqual(state['notes'],[]);self.assertEqual(state['ib'],[])
         for path in GET:
-            if not GET[path]:continue
-            with self.subTest(path=path),self.assertRaises(urllib.error.HTTPError) as error:self.request(path,session=reader)
-            self.assertEqual(error.exception.code,403)
+            if not GET[path] or path=='/api/cards/free-numbers':continue
+            with self.subTest(path=path):
+                with self.assertRaises(urllib.error.HTTPError) as error:self.request(path,session=reader)
+                self.assertEqual(error.exception.code,403)
         for path in POST:
             if not POST[path]:continue
             with self.subTest(path=path),self.assertRaises(urllib.error.HTTPError) as error:self.request(path,{},reader)

@@ -41,7 +41,7 @@ class RolesGuidesTests(unittest.TestCase):
         import uuid
         second='role-'+uuid.uuid4().hex;data['roles'][second]={'id':second,'name':'Fiktiv geografisk læser','permissions':['geo.view']};data['users'][user]['roles'].append(second);data['permission_schema']=2
         Path(self.a.path).write_text(json.dumps(data));upgraded=ProfileAccounts(self.temp.name);u=upgraded.data['users'][user];rights=upgraded._permissions(upgraded.data,u)
-        self.assertEqual(rights,set(DASHBOARD_LEGACY)|{'dashboard.view','reports.view','activity.recap','publishers.phone_view'})
+        self.assertEqual(rights,set(DASHBOARD_LEGACY)|{'dashboard.view','dashboard.statistics','reports.view','activity.recap','publishers.phone_view'})
         self.assertGreater(len(u['roles']),2);self.assertTrue(any(r['name'].startswith('Bevaret oversigtsadgang') for r in upgraded.data['roles'].values()))
         admin=upgraded.login('Fiktiv admin','Fiktiv-password-123','fictional-c');compat=u['roles'][-1]
         upgraded.save_role(admin,'Fiktiv ændret bevaret rolle',[],compat)
@@ -123,11 +123,10 @@ class RolesGuidesHTTPTests(unittest.TestCase):
             'date':today,'initial':True})
         actual=self.request('/api/state',desk)
         expected=self.request('/api/state',self.admin)
-        for field in ('ib_total','ib_on_current_cards','cards_with_ib'):
-            expected['dashboard_summary']['territory_totals'].pop(field,None)
-            self.assertNotIn(field,actual['dashboard_summary']['territory_totals'])
-        self.assertEqual(actual['dashboard_summary'],expected['dashboard_summary'])
-        period=actual['dashboard_summary']['periods']['service']
+        summary=actual['dashboard_summary']
+        self.assertNotIn('territory_totals',summary)
+        period=expected['dashboard_summary']['periods']['service']
+        self.assertEqual(summary['periods'],{'service':period})
         self.assertEqual((period['territories'],period['assigned'],period['home']),(2,1,1))
         self.assertTrue(actual['profile']['desk_only'])
         self.assertEqual(self.a.authorize(desk,'dashboard.view'),
@@ -141,6 +140,12 @@ class RolesGuidesHTTPTests(unittest.TestCase):
         self.assertNotIn('Fiktiv skjult adresse',json.dumps(actual,ensure_ascii=False))
         self.assertNotIn(review,json.dumps(actual))
         self.assertNotIn('Fiktiv returperson',json.dumps(actual['dashboard_summary']))
+        self.a.save_role(self.admin,'Fiktiv skrivebordsrolle',['dashboard.statistics'],desk_role)
+        expanded=self.request('/api/state',desk)['dashboard_summary']
+        self.assertEqual(expanded['periods'],expected['dashboard_summary']['periods'])
+        self.assertIn('visit_points',expanded['territory_totals'])
+        for field in ('ib_total','ib_on_current_cards','cards_with_ib'):
+            self.assertNotIn(field,expanded['territory_totals'])
         self.assertFalse(any(s['id'] in ('tasks','reports') for s in
                              self.request('/api/profiles/guide',desk)['steps']))
         for path in ('/api/geo','/api/export/s13','/api/export/backup'):

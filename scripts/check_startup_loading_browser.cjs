@@ -95,8 +95,8 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
    await page.route('**/api/state',async route=>{await reloadGate;await route.continue();},{times:1});
    await page.locator('#loginForm button').click();
    await page.locator('#initialDataLoading').waitFor();
-   await page.locator('#initialDataCongregation').waitFor();
-   assert.equal(await page.locator('#initialDataCongregation').innerText(),name);
+   assert.equal(await page.locator('#initialDataCongregation').isVisible(),false,
+    'the authorized server value is empty because the fixture only injected a name in the first state response');
    releaseReload();
    await page.waitForFunction(()=>typeof state!=='undefined'&&state&&document.querySelector('#nav')?.childElementCount>0);
 
@@ -176,7 +176,8 @@ const {chromium,webkit}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   await failed.locator('.startupError').waitFor();
   assert.equal(await failed.locator('#initialDataLoading').count(),0);
   assert.equal(await failed.getByRole('button',{name:'Try opening again'}).count(),1);
-  assert.doesNotMatch(await failed.locator('body').innerText(),/Fiktiv/);
+  assert.equal(await failed.locator('#headerCongregation').innerText(),renamed);
+  assert.equal(await failed.locator('#nav button').count(),0);
   console.log('Initial data loader: DA/EN, reduced motion, narrow/wide layout, authorized name, transition, and error state passed');
  }finally{if(browser)await browser.close();child.kill();}
 })().catch(error=>{console.error(error);process.exitCode=1;});

@@ -5,8 +5,10 @@ import io
 import tempfile
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 import zipfile
 import build_beta as beta
+import build_beta_1x
 import test_build_release as fixtures
 
 class BetaBuildTests(unittest.TestCase):
@@ -46,6 +48,20 @@ class BetaBuildTests(unittest.TestCase):
             self.assertFalse(any(n.startswith(('.github/','data/','Distrikt-lokal/')) or n.endswith(('.sqlite3','.db')) for n in names))
             self.assertFalse(any(b'DO_NOT_PACKAGE_PRIVATE_TEST_RECORD' in archive.read(n) for n in names))
             self.assertEqual(archive.getinfo('distrikt/run.sh').external_attr>>16&0o777,0o755)
+    def test_1x_beta_uses_separate_password_and_profile_cookies(self):
+        self.add('distrikt/app/access.py', "cookie = 'distrikt_beta_session'\n")
+        self.add('distrikt/app/profile_routes.py', "cookie = 'ltm_profiles_beta' if beta else 'ltm_profiles'\n")
+        files = beta.entries()
+        with patch.object(beta.release, 'version', return_value='1.16.1-beta.2'), \
+                patch.object(beta, 'entries', return_value=files.copy()):
+            isolated = build_beta_1x.entries()
+        for path, shared, separate in (
+            ('distrikt/app/access.py', b"'distrikt_beta_session'", b"'distrikt_beta_1x_session'"),
+            ('distrikt/app/profile_routes.py', b"'ltm_profiles_beta'", b"'ltm_profiles_beta_1x'"),
+        ):
+            self.assertIn(shared, files[path][0])
+            self.assertNotIn(shared, isolated[path][0])
+            self.assertIn(separate, isolated[path][0])
     def test_rejects_stable_version_and_nonempty_output(self):
         output=self.root/'occupied';output.mkdir();(output/'keep.txt').write_text('preserve')
         with self.assertRaises(ValueError):beta.build(output,self.root/'assets')

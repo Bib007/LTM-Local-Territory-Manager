@@ -48,6 +48,7 @@ class HTTPTests(unittest.TestCase):
 
     def test_edit_issue_and_return_survive_status_changes_and_menu_reads(self):
         from datetime import date
+        self.server.sharing.set_enabled(True)
         day=date.today().isoformat()
         card=self.store.mutate('card.save',{'number':'101','temporary':True})['id']
         self.store.mutate('folder.set',{'ids':[card],'in_folder':True})

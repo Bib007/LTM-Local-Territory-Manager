@@ -29,6 +29,7 @@ def entries():
     # Cookies are scoped by host, not port; a separate name prevents beta logins
     # on the same Home Assistant host from overwriting one another.
     replace('distrikt/app/access.py', 'distrikt_beta_session', 'distrikt_beta_1x_session')
+    replace('distrikt/app/profile_routes.py', "'ltm_profiles_beta'", "'ltm_profiles_beta_1x'")
     replace('repository.yaml', 'Local Territory Manager - Beta', 'Local Territory Manager - 1.x Beta')
     replace('repository.yaml', '#beta\n', '#beta-1x\n')
     guide = ('# Local Territory Manager 1.x Beta\n\n'
