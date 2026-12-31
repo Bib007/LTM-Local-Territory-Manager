@@ -3167,6 +3167,7 @@ const I18n={
   "Importen ville fjerne private opgaver, som ikke er med i den delvise sikkerhedskopi.":"Import would remove private tasks missing from the partial backup.",
   "Den delvise sikkerhedskopi udelader private opgaver, som den, der hentede den, ikke havde adgang til.":"The partial backup omits private tasks that the person who downloaded it could not access.",
   "Ukendt type sikkerhedskopi.":"Unknown backup type.",
+  "Delvis sikkerhedskopi kræver adgang via browseren.":"Partial backups require browser access.",
   "Antal år med historik":"Years of history to retain",
   "Antal år med historik skal være mellem 1 og 100.":"Years of retained history must be between 1 and 100.",
   "Grænsen bruges ved import og manuel oprydning. Ændringen sletter ikke eksisterende historik automatisk.":"The period applies to history import and manual cleanup. Changing it does not automatically delete existing history.",
