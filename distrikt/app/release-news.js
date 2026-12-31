@@ -18,6 +18,20 @@ const ReleaseNews=(()=>{
         en:'Set one advisory limit for the oldest available territory and another for the average time on loan. The example uses 12 and 4 months. Limits do not change the loan rules.'},
   image:{src:'/recap-news/dashboard-limits-da.png',srcEn:'/recap-news/dashboard-limits-en.png',
          alt:{da:'Ældste kort i rækken med en grænse på 12 måneder og gennemsnitlig udlånstid med en grænse på 4 måneder.',en:'Oldest territory in the queue with a 12-month limit and average time on loan with a 4-month limit.'}}
+ },{
+  id:'available-card-numbers',version:'1.16.1',firstBeta:3,
+  rights:['cards.view'],
+  title:{da:'Se ledige kortnumre',en:'Find available territory numbers'},
+  body:{da:'Åbn Distriktskort. Vælg Kortværktøjer, og tryk på Ledige kortnumre for at se, hvilke numre der er ledige.',
+        en:'Open Territory cards. Choose Card tools, then select Available card numbers to see which numbers are available.'},
+  image:{src:'/recap-news/available-numbers-da.png',srcEn:'/recap-news/available-numbers-en.png',
+         alt:{da:'Kortværktøjer er åbnet, og knappen Ledige kortnumre er fremhævet.',en:'Card tools is open with the Available card numbers button highlighted.'}}
+ },{
+  id:'expanded-home-history',version:'1.16.1',firstBeta:3,
+  rights:['cards.view','loans.view','history.view','publishers.view','notes.view','geo.view','dashboard.view'],
+  title:{da:'Større historikvisning på forsiden',en:'Larger history chart on the home page'},
+  body:{da:'Vælg Vis flere års historik på forsiden. Du kan se frem til næste planlagte KTM-besøg og tjekke den gennemsnitlige udlånstid for hver måned.',
+        en:'Choose View several years of history on the home page. See the timeline up to the next scheduled circuit overseer visit and check the average time on loan for each month.'}
  }]);
  const safe=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
  const localImage=(item,lang)=>{

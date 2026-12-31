@@ -50,7 +50,8 @@ const SaveStatus={kind:'loading',message:'Åbner dine data…',detail:'',guidanc
   if(dialog&&!dialog.open&&this.kind!=='saving')dialog.querySelector?.('[data-save-progress]')?.remove();
   if(dialog?.open&&document.createElement&&dialog.appendChild){
    let progress=dialog.querySelector('[data-save-progress]');
-   if(this.kind==='saving'){
+   const backgroundIssue=el('issueForm')&&PendingSaves.issues>0&&PendingSaves.issues===PendingSaves.count;
+   if(this.kind==='saving'&&!backgroundIssue){
     if(!progress){
      progress=document.createElement('div');
      progress.className='dialogSaveProgress';
@@ -126,12 +127,12 @@ async function api(path,body){
 }
 // Keep navigation independent of ordered writes. A queued payload is owned by its
 // original editor; neither navigation nor a later page read may rebase it.
-const PendingSaves={count:0,sequence:0,commands:new Map(),
- enqueue(run){
-  this.count++;this.sequence++;saving();
+const PendingSaves={count:0,issues:0,sequence:0,commands:new Map(),
+ enqueue(run,{issue=false}={}){
+  this.count++;if(issue)this.issues++;this.sequence++;saving();
   let completed=false;
   const work=saveQueue.then(run).then(result=>{completed=true;return result;});
-  const settled=work.finally(()=>{this.count--;if(completed&&!this.count)saved();});
+  const settled=work.finally(()=>{this.count--;if(issue)this.issues--;if(completed&&!this.count)saved();else if(this.count&&SaveStatus.kind==='saving')SaveStatus.paint();});
   saveQueue=settled.catch(()=>{});return settled;
  },
  releaseDialog(generation){
@@ -376,7 +377,7 @@ function mutate(action,data,{close=true,message='Gemt',autosave=false,synchroniz
   if(!autosave)toast(message);
   const note=el('formSaved');if(note&&note===savedNote&&ownsFeedback()&&(!form||FormDrafts.signature(form)===signature))note.innerHTML=ui('Gemt automatisk');
   return result.result;
- });
+ },{issue:!!issueJob});
  const tracked=work.catch(e=>{if(accepted)WriteGuard.requireRefresh(e);failed(e);const err=el('formError');if(err&&ownsFeedback())I18n.errorContent(err,e);else toast(e);throw e;}).finally(()=>{if(draft&&draft.submitted===submitted)draft.submitted=null;PendingSaves.commands.delete(commandKey);if(context){context.pending--;EditorBases.release(context);}});
  PendingSaves.commands.set(commandKey,tracked);return tracked;
 }

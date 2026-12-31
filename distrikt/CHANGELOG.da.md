@@ -1,5 +1,13 @@
 # Ændringslog
 
+## 1.16.1-beta.3 · 2026-12-31
+
+- Forsidens historikdialog har en større graf, en markering frem til næste planlagte KTM-besøg, farver til sammenligning og gennemsnitlig udlånstid pr. måned.
+- Udleveringskøen viser status uden en spinner over næste udleveringsdialog, mens køen arbejder.
+- Brugeres forløb markerer registrerede login og viser handlinger med ikoner og farver.
+- De næste to vagter vises ved siden af grafen over Næste skridt. Gem vagter og luk-knappen ligger øverst i vagtindstillingerne ved rulning.
+- Opdateringsbeskeden viser guiden til ledige kortnumre og den større historikvisning.
+
 ## 1.16.1-beta.2 · 2026-12-30
 
 - **Daglig brug og vagtplan:** Læg flere udleveringer i kø, registrér en gennemgang og behold kortet, søg afløser for din egen vagt, og se de næste to møder på forsiden.

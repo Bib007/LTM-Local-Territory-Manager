@@ -3,6 +3,15 @@
 const I18n={
  current:'en',
  english:{
+  "Loggede ind":"Signed in",
+  "Ingen data":"No data",
+  "{count} dage":"{count} days",
+  "1 dag":"1 day",
+  "Flere end samme måned sidste år":"More than the same month last year",
+  "Færre end samme måned sidste år":"Fewer than the same month last year",
+  "Samme antal som sidste år":"Same count as last year",
+  "Ingen sammenligning":"No comparison",
+  "Sammenligning med sidste år":"Comparison with last year",
   "Vagt":"Shift",
   "Søg afløser":"Request a substitute",
   "Afløs {name}":"Cover for {name}",
