@@ -8,7 +8,7 @@ import threading
 import time
 from urllib.parse import parse_qs,urlsplit
 from profile_accounts import PERMISSIONS
-from profile_policy import route,mutation,state_for
+from profile_policy import GET,route,mutation,state_for
 from profile_edits import ReviewedMutation,capture
 from edit_snapshots import EditSnapshots
 from profile_workspace import ProfileWorkspace
@@ -87,6 +87,10 @@ class ProfileRuntime:
             hidden_batches={note['_batch'] for note in self.server.store.all('notes',deleted=True) if not task_visible(note,user['id'])}
             result['recovery']=self.authors([entry for entry in result.get('recovery',[]) if entry['batch'] not in hidden_batches])
             permissions=user['permissions']
+            if GET['/api/export/backup']<=permissions:
+                result['profile']['backup_requires_private_filter']=bool(hidden_batches or any(
+                    not task_visible(note,user['id']) for note in raw['notes']
+                ))
             if 'reports.view' in permissions:
                 result['report_congregation']=raw['settings'].get('congregation','')
             if {'reports.view','cards.view','geo.view'}<=permissions:

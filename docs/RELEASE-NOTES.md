@@ -1,23 +1,19 @@
-# LTM 1.16.0
+# LTM 1.16.1
 
 ## Nyt i Stable
 
-- **Daglig brug:** Find en bestemt forkynders kort, sortér efter kortnummer eller ældste udlevering, og udlevér flere kort til samme forkynder. Kort ude åbner den filtrerede distriktsliste. Hurtige handlinger, opfølgninger, lånekø og kortfiltre er lettere at bruge på små skærme.
-- **Kort og navigation:** Aktive filtre er tydelige; søgning og placering i oversigten bevares. Se og justér opdelingsforslag med forhåndsvisning, og flyt skillelinjer uden at ødelægge gyldige grænser. Midlertidige Overture-fejl forsøges igen inden for en fast grænse.
-- **Sket siden sidst og ændringshistorik:** Åbn listen i et popupvindue med detaljer pr. hændelse og en læsestatus pr. konto. Historikken har direkte links til det, rollen må se. Fortryd handling findes under Indstillinger.
-- **Brugsstatistik og login:** Vis antal online brugere uden at tælle flere faner, og se de seneste 200 registrerede login, udlogninger, afgange og tilbagevendinger. Et kendt browsernavn kan vises på loginsiden; en frisk anonym browser viser kun LTM. Den syv dage lange huskede loginmulighed er fjernet.
-- **Forside og rapporter:** Stil selv grænser for ældste ledige kort og gennemsnitlig udlånstid. Lad månedsgrafen følge tjenesteår eller kalenderår. KTM-markeringer skelner planlagt fra gennemført; rapporten har en ny printforside med LTM-logo.
-- **Indstillinger og rettigheder:** Mere overskuelig adgang til forbindelser, eksport og backup; bedre afgrænsning af blandt andet opgaver, import, IB, print og områder. Gendannelse af historiske udlån og advarsler om ugemte ændringer beskytter eksisterende data.
-
-Denne udgave er baseret på den udgivne 1.16.0-beta.10. LTM Portal 2.0.0 er ikke en del af udgivelsen. Installationspakkerne kan komme forskudt; macOS-server kræver sin særskilte fysiske verifikation.
+- **Daglig brug og opgaver:** Sæt flere kortudleveringer i kø og fortsæt, mens de gemmes. Registrér en gennemgang uden at aflevere kortet. Opgaver tæller først som åbne på forfaldsdagen og kan indeholde genveje til den relevante handling.
+- **Forsiden:** Se menighedsnavnet, de næste to vagter og en flerårig historik med zoom, månedsdetaljer, gennemsnitlig udlånstid og planlagte KTM-besøg. Giv roller adgang til tjenesteårets status eller de udvidede statistikker.
+- **Distriktskort og IB:** Find ledige kortnumre, brug ens vejlinjer, og få hjælp til genprint af IB-bagsider. Opdel kort med en forhåndsvisning, redigér skel og husfordeling, og vælg nye numre med historikken bevaret på det valgte kort.
+- **Indstillinger og brugere:** Indstillingerne er grupperet efter opgave. Brugeres forløb viser de nyeste handlinger øverst og login nederst i hver gruppe. Roller kan få adgang til fuld databackup. I vagtplanen kan ansvarlige søge afløser for egen vagt og gemme flere vagter samlet.
+- **Google Drive og læsearkiv:** Drive-deling kan aktiveres under Forbindelser og er slået fra som standard. Læsearkivet indeholder også digitale kort som separate PNG-billeder til offline brug.
+- **Home Assistant og PDF:** Appinformationen og standardændringsloggen vises på engelsk med link til dansk. Den indbyggede PDF-læser er opdateret.
 
 ## What’s new
 
-- **Daily use:** Find a specific publisher’s territories, sort by territory number or oldest assignment, and assign multiple territories to one publisher. Assigned territories opens the filtered list. Quick actions, follow-ups, the loan queue and filters are easier to use on small screens.
-- **Territories and navigation:** Active filters are visible, and search and list position are preserved. Preview and adjust suggested splits and move shared dividers without changing valid boundaries. Temporary Overture source failures are retried within a fixed budget.
-- **Since your last visit and change history:** Open the recap as a dialog with expandable event details and per-account read status. Change history links only to records the role can access. Undo is in Settings.
-- **Usage statistics and sign-in:** Count online users without double-counting tabs and view the latest 200 recorded sign-ins, sign-outs, departures and returns. Sign-in can display the congregation name in a previously authorized browser; a fresh anonymous browser shows only LTM. The seven-day remembered sign-in option is removed.
-- **Home and reports:** Set advisory limits for the oldest available territory and average time on loan. Use the service year or calendar year for the monthly chart. CO visits distinguish planned and completed visits; the printed report has a branded cover.
-- **Settings and access:** Find connections, exports and backups more easily, with more granular permissions for tasks, imports, do-not-call records, printing and areas. Restoring old loans and warnings for unsaved changes preserve existing work.
-
-This release promotes the published 1.16.0-beta.10. LTM Portal 2.0.0 is not included. Installation packages may appear at different times; the macOS server requires its separate physical verification.
+- **Daily use and tasks:** Queue several territory assignments and continue while they save. Record a completion and keep the territory assigned. Scheduled tasks become open on their due date, and tasks can link directly to the relevant action.
+- **Home:** See the congregation name, the next two shifts and a multi-year history with zoom, monthly details, average time on loan and scheduled circuit overseer visits. Roles can grant access to the service-year overview or expanded statistics.
+- **Territory cards and do-not-call records:** Find available card numbers, use consistent street labels and get clearer help with reprinting card backs. Preview splits, adjust boundaries and house assignments, and choose new numbers while keeping history on the selected card.
+- **Settings and users:** Settings are grouped by task. The user journey shows recent actions first and the sign-in at the bottom of each group. Roles can grant access to full data backups. People on duty can request cover for their own shift, and multiple shifts can be saved together.
+- **Google Drive and readable archive:** Drive sharing is off by default and can be enabled in Connections. The readable archive also includes separate PNG files for offline use.
+- **Home Assistant and PDF:** App information and the default changelog are in English, with a link to the Danish notes. The bundled PDF reader has been updated.

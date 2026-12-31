@@ -1,5 +1,18 @@
 # Ændringslog
 
+## 1.16.2-beta.1 · 2026-12-31
+
+- Brugere med backupretten kan hente en delvis sikkerhedskopi, når private opgaver spærrer for en fuld backup. ZIP-filen udelader private opgaver uden adgang og deres billeder. Import stopper, hvis den ville fjerne private opgaver, som mangler i filen.
+
+## 1.16.1 · 2026-12-31
+
+- **Daglig brug og opgaver:** Sæt flere kortudleveringer i kø og fortsæt, mens de gemmes. Registrér en gennemgang uden at aflevere kortet. Opgaver tæller først som åbne på forfaldsdagen og kan indeholde genveje til den relevante handling.
+- **Forsiden:** Se menighedsnavnet, de næste to vagter og en flerårig historik med zoom, månedsdetaljer, gennemsnitlig udlånstid og planlagte KTM-besøg. Giv roller adgang til tjenesteårets status eller de udvidede statistikker.
+- **Distriktskort og IB:** Find ledige kortnumre, brug ens vejlinjer, og få hjælp til genprint af IB-bagsider. Opdel kort med en forhåndsvisning, redigér skel og husfordeling, og vælg nye numre med historikken bevaret på det valgte kort.
+- **Indstillinger og brugere:** Indstillingerne er grupperet efter opgave. Brugeres forløb viser de nyeste handlinger øverst og login nederst i hver gruppe. Roller kan få adgang til fuld databackup. I vagtplanen kan ansvarlige søge afløser for egen vagt og gemme flere vagter samlet.
+- **Google Drive og læsearkiv:** Drive-deling kan aktiveres under Forbindelser og er slået fra som standard. Læsearkivet indeholder også digitale kort som separate PNG-billeder til offline brug.
+- **Home Assistant og PDF:** Appinformationen og standardændringsloggen vises på engelsk med link til dansk. Den indbyggede PDF-læser er opdateret.
+
 ## 1.16.1-beta.4 · 2026-12-31
 
 - Vælg en måned i den flerårige historik for at åbne detaljer under grafen. Valget bliver stående ved rulning og zoom, indtil du vælger måneden igen eller vælger en anden.

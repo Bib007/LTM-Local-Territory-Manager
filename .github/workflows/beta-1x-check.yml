@@ -2,6 +2,7 @@ name: 1.x beta package checks
 
 on:
   pull_request:
+    branches: [develop]
     paths:
       - 'scripts/build_beta_1x.py'
       - 'scripts/test_beta_1x.py'
