@@ -18,6 +18,11 @@ from ui_errors import UIError
 MAX_ARCHIVE=512*1024*1024
 MAX_EXPANDED=1024*1024*1024
 CORE={'settings','cards','publishers','loans','completions','ib','visits','maps','geo','ignored'}
+VISIBLE_TASKS='visible-tasks'
+
+
+class PrivateTasksInBackup(PermissionError):
+    pass
 
 def archive_limit_error():
     return UIError('Sikkerhedskopien må højst fylde 512 MB.')
@@ -65,9 +70,16 @@ def snapshot(store,version):
     write_snapshot(store,version,out)
     return out.getvalue()
 
-def write_snapshot(store,version,out,*,browser=False,actor_id=None):
+def write_snapshot(store,version,out,*,browser=False,actor_id=None,visible_tasks=False):
+    if visible_tasks and not browser:raise ValueError('Partial backups require browser access.')
     with store.lock, tempfile.TemporaryDirectory() as temp:
-        if browser:require_store_archive_access(store,actor_id)
+        excluded_notes=set()
+        if browser:
+            from workflow_store import task_visible
+            excluded_notes={note['id'] for note in store.all('notes')+store.all('notes',deleted=True)
+                            if not task_visible(note,actor_id)}
+            if excluded_notes and not visible_tasks:
+                raise PrivateTasksInBackup('Fuld sikkerhedskopi er blokeret af private opgaver. Opdatér siden for at hente en kopi uden de private opgaver, du ikke har adgang til.')
         with zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED) as z:
             for module,name in MODULES.items():
                 target=Path(temp)/(name+'.sqlite3')
@@ -77,9 +89,15 @@ def write_snapshot(store,version,out,*,browser=False,actor_id=None):
                     if module=='notes':
                         db.execute('PRAGMA secure_delete=ON')
                         db.execute('DROP TABLE IF EXISTS user_journey')
+                        if excluded_notes:
+                            db.executemany('DELETE FROM records WHERE id=?',((ident,) for ident in excluded_notes))
+                            images=db.execute('SELECT id,payload FROM task_images').fetchall()
+                            db.executemany('DELETE FROM task_images WHERE id=?',
+                                           ((ident,) for ident,payload in images if json.loads(payload)['note_id'] in excluded_notes))
                         if not db.execute('SELECT 1 FROM task_images LIMIT 1').fetchone():
                             db.execute('DROP TABLE task_images')
                         db.commit()
+                        if excluded_notes:db.execute('VACUUM')
                     if module=='geo':
                         # Legacy custom connection values are not record-backup data.
                         db.execute('PRAGMA secure_delete=ON')
@@ -89,8 +107,13 @@ def write_snapshot(store,version,out,*,browser=False,actor_id=None):
                         db.commit();db.execute('VACUUM')
                 finally:db.close()
                 z.write(target,target.name)
-            z.writestr('manifest.json',json.dumps({'format':'distrikt-backup','schema':1,'version':version,'created':datetime.now(timezone.utc).isoformat(),'databases':list(MODULES.values())}))
-            z.writestr('LAES-MIG.txt','Privat sikkerhedskopi af Distrikt. Indeholder IB og personoplysninger. Upload ikke til AI, Drive eller offentlig deling. Google-login og adgangskode følger ikke med.\n')
+            manifest={'format':'distrikt-backup','schema':1,'version':version,'created':datetime.now(timezone.utc).isoformat(),'databases':list(MODULES.values())}
+            note='Privat sikkerhedskopi af Distrikt. Indeholder IB og personoplysninger. Upload ikke til AI, Drive eller offentlig deling. Google-login og adgangskode følger ikke med.\n'
+            if visible_tasks:
+                manifest.update(schema=2,scope=VISIBLE_TASKS)
+                note='Delvis sikkerhedskopi. Private opgaver uden adgang og deres bilag følger ikke med.\n'+note
+            z.writestr('manifest.json',json.dumps(manifest))
+            z.writestr('LAES-MIG.txt',note)
 
 class Restores:
     def __init__(self,store,version):self.store=store;self.version=version;self.pending={}
@@ -98,6 +121,7 @@ class Restores:
         source=io.BytesIO(payload) if isinstance(payload,bytes) else payload
         if not 0<source.seek(0,io.SEEK_END)<=MAX_ARCHIVE:raise archive_limit_error()
         source.seek(0)
+        scope=None
         try:
             with zipfile.ZipFile(source) as z:
                 files=z.infolist();names=[f.filename for f in files]
@@ -107,7 +131,10 @@ class Restores:
                 if not {MODULES[m]+'.sqlite3' for m in CORE}<=set(names):raise ValueError('Der mangler nødvendige databasefiler. Vælg en samlet Distrikt-sikkerhedskopi.')
                 if 'manifest.json' in names:
                     manifest=json.loads(z.read('manifest.json'))
-                    if not isinstance(manifest,dict) or manifest.get('format')!='distrikt-backup' or manifest.get('schema')!=1:raise ValueError('Sikkerhedskopiens format understøttes ikke.')
+                    if not isinstance(manifest,dict) or manifest.get('format')!='distrikt-backup':raise ValueError('Sikkerhedskopiens format understøttes ikke.')
+                    schema=manifest.get('schema')
+                    scope=manifest.get('scope')
+                    if (schema,scope) not in ((1,None),(2,VISIBLE_TASKS)):raise ValueError('Sikkerhedskopiens format understøttes ikke.')
                 rows={};counts={}
                 with tempfile.TemporaryDirectory() as temp:
                     for module,name in MODULES.items():
@@ -213,8 +240,16 @@ class Restores:
         visible_counts['notes']=sum(r[2] is None and json.loads(r[1]).get('entity')!='activity' for r in rows['notes'])
         token=secrets.token_urlsafe(32)
         with self.store.lock:
+            self.require_partial_restore_safe(rows,scope)
             self.pending={token:{'rows':rows,'expires':time.monotonic()+600,'digest':digest(self.store)}}
-        return {'token':token,'counts':counts,'visible_counts':visible_counts,'warning':'Import erstatter alle lokale registreringer. Der gemmes automatisk en sikkerhedskopi af de nuværende data først. Hvis denne installation allerede har delte kort, skal deres offentlige adgang fjernes under Deling og QR før import.'}
+        return {'token':token,'counts':counts,'visible_counts':visible_counts,**({'scope':scope} if scope else {}),'warning':'Import erstatter alle lokale registreringer. Der gemmes automatisk en sikkerhedskopi af de nuværende data først. Hvis denne installation allerede har delte kort, skal deres offentlige adgang fjernes under Deling og QR før import.'}
+
+    def require_partial_restore_safe(self,rows,scope):
+        if scope!=VISIBLE_TASKS:return
+        archived={ident for ident,payload,_,_ in rows['notes'] if json.loads(payload).get('private_creator_id')}
+        if any(note.get('private_creator_id') and note['id'] not in archived
+               for note in self.store.all('notes')+self.store.all('notes',deleted=True)):
+            raise UIError('Importen ville fjerne private opgaver, som ikke er med i den delvise sikkerhedskopi.')
     def _may_have_public_maps(self):
         return any(row.get('entity')=='publication' and row.get('file_id') and
                    (row.get('status')!='private' or row.get('possibly_public') or row.get('url'))

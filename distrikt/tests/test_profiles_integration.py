@@ -20,7 +20,7 @@ from server import Server,stop_running
 from store import Store
 from profile_policy import GET,POST,PERMISSIONS,require
 from profile_recovery import export_accounts,restore_accounts
-from portable import snapshot
+from portable import Restores,snapshot
 
 class ProfilesIntegrationTests(unittest.TestCase):
     def setUp(self):
@@ -321,9 +321,43 @@ class ProfilesIntegrationTests(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as denied:
             self.change(outsider,self.state(outsider),'note.resolve',{'id':ident,'resolved':True})
         self.assertEqual(denied.exception.code,403)
+        self.assertTrue(self.state(outsider)['profile']['backup_requires_private_filter'])
+        self.assertFalse(self.state(self.admin)['profile']['backup_requires_private_filter'])
+        self.assertNotIn('backup_requires_private_filter',self.state(reader)['profile'])
         with self.assertRaises(urllib.error.HTTPError) as denied:
             self.request('/api/export/backup',session=outsider)
         self.assertEqual(denied.exception.code,403)
+        self.assertIn('blokeret af private opgaver',json.load(denied.exception)['error'])
+        with self.request('/api/export/backup',session=self.admin) as response:
+            with zipfile.ZipFile(io.BytesIO(response.read())) as archive:
+                self.assertEqual(json.loads(archive.read('manifest.json'))['schema'],1)
+        partial='/api/export/backup?scope=visible-tasks'
+        with self.assertRaises(urllib.error.HTTPError) as denied:
+            self.request(partial,session=reader)
+        self.assertEqual(denied.exception.code,403)
+        with self.request(partial,session=outsider) as response:
+            self.assertIn('delvis-sikkerhedskopi',response.headers['Content-Disposition'])
+            backup=response.read()
+        with zipfile.ZipFile(io.BytesIO(backup)) as archive:
+            manifest=json.loads(archive.read('manifest.json'))
+            self.assertEqual((manifest['schema'],manifest['scope']),(2,'visible-tasks'))
+            database=archive.read('kortnoter.sqlite3')
+            self.assertNotIn(ident.encode(),database)
+            self.assertNotIn(attachment['png'].encode(),database)
+            self.assertIn(self.note.encode(),database)
+        with self.assertRaisesRegex(ValueError,'Importen ville fjerne private opgaver'):
+            self.server.restores.preview(backup)
+        with tempfile.TemporaryDirectory() as destination:
+            restored=Store(destination)
+            try:
+                restores=Restores(restored,manifest['version'])
+                preview=restores.preview(backup)
+                self.assertEqual(preview['scope'],'visible-tasks')
+                restores.apply(preview['token'])
+                self.assertIsNotNone(restored.get('cards',self.card))
+                self.assertEqual({row['id'] for row in restored.state()['notes']},{self.note})
+            finally:
+                restored.close()
         self.change(reader,self.state(reader),'note.resolve',{'id':ident,'resolved':True})
         self.assertTrue(self.store.require('notes',ident)['resolved'])
 
