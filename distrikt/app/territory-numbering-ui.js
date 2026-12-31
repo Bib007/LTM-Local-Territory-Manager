@@ -7,6 +7,22 @@ const TerritoryNumbersUI = {
  options(items, value, label) {
    return items.map(item=>`<option value="${esc(item[value])}">${esc(item[label])}</option>`).join('');
  },
+ async freeNumbers() {
+   if(!ProfilesUI.has('cards.view'))return;
+   openDialog(`<h2>${ui('Ledige kortnumre')}</h2><p class="hint">${ui('Listen dækker offentlige heltalsnumre fra 1 til det højeste. Aktive, arkiverede og gendannelige kort reserverer deres numre. Numre med bogstaver indgår ikke.')}</p><div id="freeCardNumbers" aria-live="polite">${ui('Henter ledige kortnumre…')}</div>`,I18n.language());
+   const results=el('freeCardNumbers');
+   if(!results)return;
+   try {
+     const {last,count,ranges}=await(await api('/api/cards/free-numbers')).json();
+     if(!results.isConnected||!el('dialog').open)return;
+     if(last==='0'){results.innerHTML=`<p>${ui('Der er endnu ingen kort med et positivt heltalsnummer.')}</p>`;return;}
+     const total=new Intl.NumberFormat(I18n.language()).format(BigInt(count));
+     results.innerHTML=`<p>${ui('{count} ledige numre fra 1 til {last}',{count:total,last})}</p>`
+       +(ranges.length?`<ul class="freeNumberRanges">${ranges.map(([first,end])=>`<li>${esc(first)}${first===end?'':'–'+esc(end)}</li>`).join('')}</ul>`:'');
+   } catch(error) {
+     if(results.isConnected&&el('dialog').open)I18n.errorContent(results,error);
+   }
+ },
  start() {
    if(!ProfilesUI.has('cards.view','cards.edit'))return;
    this.pending=null;
@@ -94,6 +110,7 @@ document.addEventListener('click',async e=>{
  e.preventDefault();
  try{
    if(target.dataset.numbering==='start')TerritoryNumbersUI.start();
+   else if(target.dataset.numbering==='free')await TerritoryNumbersUI.freeNumbers();
    else if(target.dataset.numbering==='scheme')TerritoryNumbersUI.scheme();
    else if(target.dataset.numbering==='undo')await TerritoryNumbersUI.undo();
    else if(target.dataset.numbering==='apply')await TerritoryNumbersUI.apply();

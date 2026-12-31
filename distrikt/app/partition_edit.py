@@ -5,8 +5,8 @@ The original boundary remains fixed; all internal edges must cancel in pairs.
 """
 from collections import Counter
 import math
-from geography import valid_polygon, point_in_polygon
-from territory_partition import area, contained, overlaps, segment_distance
+from geography import valid_polygon
+from territory_partition import area, contained, overlaps, segment_distance, split_contains
 
 MAX_EDIT_VERTICES=1200
 INVALID='De redigerede grænser skal dække det oprindelige kort uden overlap eller huller.'
@@ -70,7 +70,7 @@ def edited_partition(parent, members, raw, wanted, neighbors=()):
     groups=[[] for _ in rings];houses={};coords={}
     for a in members:
         point=(a['lng'],a['lat'])
-        owners=[i for i,ring in enumerate(rings) if point_in_polygon(point,ring)]
+        owners=[i for i,ring in enumerate(rings) if split_contains(point,ring,parent)]
         if len(owners)!=1:raise ValueError(OWNERSHIP)
         i=owners[0]
         key=(a.get('country_code',''),a.get('postcode',''),a['road'].casefold(),a['number'].upper())

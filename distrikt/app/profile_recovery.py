@@ -13,7 +13,8 @@ MAX_ACCOUNT_BACKUP=16*1024*1024
 
 def validated(data):
     if not isinstance(data,dict) or set(data)-{'reviews','permission_schema'}!={'users','roles'}:raise ValueError('Ugyldig kontobackup.')
-    if 'permission_schema' in data and (type(data['permission_schema']) is not int or data['permission_schema'] not in (2,3,4,PERMISSION_SCHEMA)):raise ValueError('Ukendt rettighedsformat.')
+    schema=data.get('permission_schema',1)
+    if 'permission_schema' in data and (type(schema) is not int or not 2<=schema<=PERMISSION_SCHEMA):raise ValueError('Ukendt rettighedsformat.')
     if 'reviews' in data:
         reviews=data['reviews']
         if not isinstance(reviews,list) or len(reviews)>5000:raise ValueError('Ugyldige kontorettelser.')
@@ -22,7 +23,7 @@ def validated(data):
             if row.get('module') not in ('users','roles') or row.get('field') not in ('name','roles','disabled','credential','permissions','language','desk_only') or type(row.get('resolved')) is not bool:raise ValueError('Ugyldig kontorettelse.')
             for key in ('base','saved','incoming'):
                 if not isinstance(row.get(key),dict) or set(row[key])!={'present','value'} or type(row[key]['present']) is not bool:raise ValueError('Ugyldig kontorettelse.')
-    if not all(isinstance(data[k],dict) and 0<len(data[k])<=(1003 if k=='roles' and data.get('permission_schema') in (3,4,PERMISSION_SCHEMA) else 1000) for k in ('users','roles')):raise ValueError('Ugyldig kontobackup.')
+    if not all(isinstance(data[k],dict) and 0<len(data[k])<=(1003 if k=='roles' and schema>=3 else 1000) for k in ('users','roles')):raise ValueError('Ugyldig kontobackup.')
     names=set()
     for ident,role in data['roles'].items():
         if not isinstance(ident,str) or not re.fullmatch(r'role-[a-f0-9]{32}',ident):raise ValueError('Ugyldig rolle.')
@@ -48,7 +49,7 @@ def validated(data):
         if not isinstance(user['salt'],str) or not re.fullmatch(r'[a-f0-9]{48}',user['salt']) or not isinstance(user['hash'],str) or not re.fullmatch(r'[a-f0-9]{64}',user['hash']):raise ValueError('Ugyldig adgangskodehash.')
         if type(user['iterations']) is not int or not 100000<=user['iterations']<=2000000:raise ValueError('Ugyldig arbejdsfaktor.')
         rights={permission for role in user['roles'] for permission in data['roles'][role]['permissions']}
-        needed={'users.manage','roles.manage'} if data.get('permission_schema')==PERMISSION_SCHEMA else {'users.manage'}
+        needed={'users.manage','roles.manage'} if schema>=5 else {'users.manage'}
         admin |= not user['disabled'] and not any(data['roles'][r].get('desk_only') for r in user['roles']) and needed<=rights
     if not admin:raise ValueError('Kontobackup mangler en aktiv administrator.')
     return data

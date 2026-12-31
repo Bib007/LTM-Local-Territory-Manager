@@ -9,7 +9,7 @@ const c={console,Date,Intl,Number,String,Math,Map,Set,JSON,Array,Object,Promise,
  window:{addEventListener(){}},document:{addEventListener(k,f){(listeners[k]??=[]).push(f);},getElementById:get,
   querySelector(){return {content:'FICTIONAL_TOKEN'};},querySelectorAll(selector){return selector==='[data-ui]'?tagged:selector==='[data-ui-aria]'?aria:selector==='[data-ui-placeholder]'?placeholders:[];}},
  fetch(){throw Error('Network forbidden');}};
-vm.createContext(c);for(const name of ['i18n.js','workspace.js','overdue-loans.js'])vm.runInContext(read(name),c);
+vm.createContext(c);for(const name of ['i18n.js','workspace.js','overdue-loans.js','publisher-search.js'])vm.runInContext(read(name),c);
 const source=read('app.js');vm.runInContext(source.slice(0,source.indexOf('(async()=>{try{await refresh();')),c);
 const run=s=>vm.runInContext(s,c);
 run(`state={today:'2026-10-16',cards:[
@@ -70,6 +70,12 @@ tagged.push({dataset:{ui:'Kort',uiParams:'broken-json'},textContent:''});assert.
  assert.equal(payloads.en[0].action,'note.save');assert.equal(payloads.en[0].data.task,true);assert.equal(payloads.en[1].data.card_id,null);
  assert.equal(payloads.en[2].action,'publisher.save');assert.equal(payloads.en[2].data.name,'Forkynder <fictional>');
  assert.equal(run('JSON.stringify(state)'),original);
+ run("state.notes[0].task_target='backup';Workspace.noteForm('n')");
+ assert.match(get('dialog').innerHTML,/value="backup" selected/);
+ assert.match(run('Workspace.tasks()'),/data-work="task-destination" data-id="n"/);
+ await run('Workspace.submit')({dataset:{workForm:'note',id:'n'},fields:[['text','Fiktiv opgave'],['task_target','address-check']]});
+ assert.equal(calls.at(-1).data.task_target,'address-check');
+ run("delete state.notes[0].task_target");
  const weekly={};for(const language of ['da','en']){
   run(`I18n.set('${language}')`);await run('Workspace.submit')({dataset:{workForm:'note',id:'n'},fields:[['card_id','folder'],['text','Fiktiv ugentlig'],['repeat_frequency','weekly'],['repeat_weekday','4']]});weekly[language]=JSON.parse(JSON.stringify(calls.at(-1)));
  }
@@ -90,9 +96,13 @@ tagged.push({dataset:{ui:'Kort',uiParams:'broken-json'},textContent:''});assert.
  run("state.notes.push({id:'weekly-next',card_id:'folder',text:'FIKTIV_FUTURE',recurrence:{frequency:'weekly',weekday:6,next_due:'2026-10-17'},resolved:false})");
  assert.equal(run('Workspace.actionableTasks().length'),3,'Tomorrow does not count as due');
  assert.match(run('Navigation.html()'),/class="navTaskCount"[^>]*>3<\/span>/);
- assert.match(run('Workspace.tasks()'),/FIKTIV_FUTURE/,'Future tasks remain available in the task list');
+ assert.doesNotMatch(run('Workspace.tasks()'),/FIKTIV_FUTURE/,'Future tasks are excluded from the open list');
+ run("Workspace.taskFilter='planned'");
+ assert.match(run('Workspace.tasks()'),/FIKTIV_FUTURE/,'Future tasks remain available under planned tasks');
+ run("Workspace.taskFilter='open'");
  run("state.today='2026-10-17'");
  assert.equal(run('Workspace.actionableTasks().length'),4,'A weekly task counts on its due date');
+ assert.match(run('Workspace.tasks()'),/FIKTIV_FUTURE/);
  run("state.today='2026-10-18'");
  assert.equal(run('Workspace.actionableTasks().length'),4,'Overdue work continues to count');
  run("state.notes.at(-1).recurrence.next_due='2026-10-24'");
@@ -104,7 +114,7 @@ tagged.push({dataset:{ui:'Kort',uiParams:'broken-json'},textContent:''});assert.
  run("Workspace.noteForm('old')");assert.doesNotMatch(get('dialog').innerHTML,/name="task"|New task \/ note/);assert.match(get('dialog').innerHTML,/Fiktiv gammel &lt;opfølgning&gt;/);
  run(`state.archived_cards=[{id:'archive',number:'FIKTIV-ARKIV',name:'Fiktiv arkiveret'}];state.notes.push({id:'archived-task',card_id:'archive',text:'Fiktiv bevaret opgave',resolved:true});Workspace.noteForm('archived-task');`);
  assert.match(get('dialog').innerHTML,/option value="archive" selected/,'Editing an archived-card task must preserve its link');
- c.PublisherSearch={field:()=>'',attach(){}};run("issue('folder')");assert.match(get('dialog').innerHTML,/issueTaskAlert/);assert.match(get('dialog').innerHTML,/Fiktiv gammel &lt;opfølgning&gt;/);assert.doesNotMatch(get('dialog').innerHTML,/FIKTIV_DONE_TASK/);assert.match(get('dialog').innerHTML,/do not.*block assignment/);
+ run("issue('folder')");assert.match(get('dialog').innerHTML,/issueTaskAlert/);assert.match(get('dialog').innerHTML,/Fiktiv gammel &lt;opfølgning&gt;/);assert.doesNotMatch(get('dialog').innerHTML,/FIKTIV_DONE_TASK/);assert.match(get('dialog').innerHTML,/do not.*block assignment/);
  const beforeChange=run('JSON.stringify(state)');await listeners.change.find(fn=>String(fn).includes('issueTaskWarning'))({target:{name:'card_id',value:'box',form:{id:'issueForm'}}});assert.equal(get('issueTaskWarning').innerHTML,'');assert.equal(run('JSON.stringify(state)'),beforeChange);
 console.log('Bilingual work lists preserve filter values, user text, calendar counts, drafts and note/publisher payloads; labels and attributes switch without rebuilding forms.');
 })().catch(error=>{console.error(error);process.exitCode=1;});

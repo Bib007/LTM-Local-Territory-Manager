@@ -3,6 +3,7 @@ import csv
 import hashlib
 import io
 import json
+import re
 import secrets
 import struct
 import tempfile
@@ -217,7 +218,8 @@ class ReadableExport:
             if editable is True and any(i.get('ib_print_blocked') or i.get('ib_source_restricted') for i in state['ib']):
                 raise ValueError(OUTPUT_ERROR)
             current={c['id']:c for c in state['cards']};state['public_maps']=[]
-            for row in self.store.all('maps'):
+            publications=self.store.all('maps') if state['settings'].get('drive_sharing_enabled') is True else []
+            for row in publications:
                 c=current.get(row.get('card_id'));url=row.get('front_url') or row.get('url')
                 if c and row.get('entity')=='publication' and row.get('status') in ('published','ready','access_retry','access_failed') and url and fingerprint(view,c)==row.get('fingerprint'):
                     state['public_maps'].append({'card_id':c['id'],'url':url})
@@ -289,7 +291,7 @@ class ReadableExport:
                 days.extend(r.get(k) for r in state.get(kind,[]) for k in keys if r.get(k))
             years=sorted({date.fromisoformat(d).year+(date.fromisoformat(d).month>=9) for d in days})
             for year in range(min(years),max(years)+1):files['S-13/S-13-%d-%d.pdf'%(year-1,year)]=s13_pdf(state,year,editable=job['editable'])
-            files['LAES-MIG.txt']=('LTM · lokalt læsearkiv\n\nStart med START-HER-Guide-til-overdragelse.pdf.\nIndeholder private navne, udlån, IB og opgaver. Opbevar pakken privat.\nPDF: aktive og arkiverede kort, hvor data findes. Forsider på original blank formular, IB pr. kort, digitale kort med gemte grænser og adressepunkter samt alle opgaver. Store tekstmængder fortsætter på næste side. Kort uden geografi findes i forsider/CSV, ikke som opdigtede digitale kort.\nKML: gemte geografiske kortgrænser og adressepunkter.\nS-13: hvert tjenesteår fra ældste gemte dato til nyeste; aktive og arkiverede kort indgår.\nCSV: UTF-8 med semikolon. Præcise adresser bevares; ældre vejlinjer er mærket som vejlinjer. Ingen intervaller opfindes. Tekst der kan opfattes som regnearksformler får en indledende apostrof. CSV bevarer Unicode; tegn udenfor PDF-fontens tegnsæt angives med U+kode i læse-PDF.\nIngen adgangskoder, API-nøgler, forbindelsesfiler, sessionsnøgler eller rå indstillinger er medtaget. Pakken erstatter ikke LTM-sikkerhedskopien og kan ikke gendannes som en backup. Eksporten godkender ikke genprint og ændrer ikke Google-adgang.\n').encode('utf-8')
+            files['LAES-MIG.txt']=('LTM · lokalt læsearkiv\n\nStart med START-HER-Guide-til-overdragelse.pdf.\nIndeholder private navne, udlån, IB og opgaver. Opbevar pakken privat.\nPDF: aktive og arkiverede kort, hvor data findes. Forsider på original blank formular, IB pr. kort, digitale kort med gemte grænser og adressepunkter samt alle opgaver. Store tekstmængder fortsætter på næste side. Kort uden geografi findes i forsider/CSV, ikke som opdigtede digitale kort.\nPNG: de digitale kort som separate billeder til offline brug.\nKML: gemte geografiske kortgrænser og adressepunkter.\nS-13: hvert tjenesteår fra ældste gemte dato til nyeste; aktive og arkiverede kort indgår.\nCSV: UTF-8 med semikolon. Præcise adresser bevares; ældre vejlinjer er mærket som vejlinjer. Ingen intervaller opfindes. Tekst der kan opfattes som regnearksformler får en indledende apostrof. CSV bevarer Unicode; tegn udenfor PDF-fontens tegnsæt angives med U+kode i læse-PDF.\nIngen adgangskoder, API-nøgler, forbindelsesfiler, sessionsnøgler eller rå indstillinger er medtaget. Pakken erstatter ikke LTM-sikkerhedskopien og kan ikke gendannes som en backup. Eksporten godkender ikke genprint og ændrer ikke Google-adgang.\n').encode('utf-8')
             if job['editable']:
                 files['LAES-MIG.txt']+=('\nS-12, IB og S-13 har redigerbare PDF-felter, også på fortsættelsessider. Ændringer i PDF ændrer ikke LTM. Forsider med lange vejlister fortsætter på nye sider. Arkivets PDF-formularer er læsekopier, ikke godkendt fysisk print; kortgrafik og formularbaggrunde er faste.\n').encode('utf-8')
             from archive_guide import handover_pdf
@@ -316,6 +318,16 @@ class ReadableExport:
                                 digest.update(chunk)
                                 entry.write(chunk)
                         checksums[name]=digest.hexdigest()
+                for index,item in enumerate(job['cards'],1):
+                    card=item['card']
+                    number=re.sub(r'[^A-Za-z0-9_-]+','_',str(card['number'])).strip('_') or 'kort'
+                    name=f'PNG/{index:04d}-{number}.png'
+                    digest=hashlib.sha256()
+                    with job['images'][card['id']].open('rb') as image, archive.open(name,'w') as entry:
+                        for chunk in iter(lambda:image.read(1024*1024),b''):
+                            digest.update(chunk)
+                            entry.write(chunk)
+                    checksums[name]=digest.hexdigest()
                 archive.writestr('SHA256SUMS.txt',''.join(value+'  '+name+'\n' for name,value in sorted(checksums.items())))
             with self.store.lock:
                 self.require(token)

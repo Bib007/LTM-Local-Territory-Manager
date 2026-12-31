@@ -4,6 +4,8 @@ Free, unofficial territory administration on your own computer or Home Assistant
 
 [Website](https://localterritorymanager.com) · [Fictional demo](https://bib007.github.io/LTM-Local-Territory-Manager/) · [English installation guide](https://github.com/Bib007/LTM-Local-Territory-Manager/blob/main/docs/INSTALL.en.md) · [Dansk](https://github.com/Bib007/LTM-Local-Territory-Manager/blob/main/docs/INSTALL.md)
 
+[English changelog](CHANGELOG.en.md) · [Dansk ændringslog](CHANGELOG.da.md)
+
 ## First start
 
 For Home Assistant, open **Documentation**, configure the private host address and an app password of at least 12 characters, then start the app on port 8787. For a computer installation, follow the Start-LTM setup instructions in the full release ZIP.

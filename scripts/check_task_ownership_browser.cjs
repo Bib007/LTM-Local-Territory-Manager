@@ -12,12 +12,17 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   async function navigate(p,item){if(p.viewportSize().width<800)await p.locator('.mobileMenu').click();await p.locator(`[data-navigation="${item}"]`).click();}
   const admin=await page(fixture.admin);
   await navigate(admin,'1:3');await admin.locator('[data-work=new-task]').click();
-  const form=admin.locator('[data-work-form=note]');await form.locator('[name=text]').fill('Fictional responsibility <safe>');await form.locator('[name=card_id]').selectOption(fixture.card);await form.locator('[name=assignee_id]').selectOption(fixture.reader_id);
+  const form=admin.locator('[data-work-form=note]');await form.locator('[name=text]').fill('Fictional responsibility <safe>');await form.locator('[name=card_id]').selectOption(fixture.card);await form.locator('[name=assignee_id]').selectOption(fixture.reader_id);await form.locator('#taskDestination').selectOption('backup');
   const imageBytes=await admin.evaluate(()=>{const canvas=document.createElement('canvas');canvas.width=16;canvas.height=16;const ctx=canvas.getContext('2d');ctx.fillStyle='#4488bb';ctx.fillRect(0,0,16,16);return canvas.toDataURL('image/png').split(',')[1];});
   await form.locator('[name=taskImages]').setInputFiles({name:'Fictional task image.png',mimeType:'image/png',buffer:Buffer.from(imageBytes,'base64')});
   await admin.locator('#navigationLanguage').selectOption('da');assert.equal(await form.locator('[name=assignee_id]').inputValue(),fixture.reader_id);assert.equal(await form.locator('[name=text]').inputValue(),'Fictional responsibility <safe>');assert.equal(await form.locator('label[for=taskAssignee]').innerText(),'Ansvarshavende (valgfri)');
   await admin.locator('#navigationLanguage').selectOption('en');assert.equal(await form.locator('label[for=taskAssignee]').innerText(),'Responsible person (optional)');await form.locator('button.primary').click();await admin.waitForFunction(()=>state.notes.some(n=>n.assigned)&&SaveStatus.kind==='saved');assert.ok((await admin.locator('.taskOwner').first().innerText()).includes('Fictional reader <test>'));assert.equal(await admin.locator('.taskOwner test').count(),0);
   const reader=await page(fixture.reader,390);await navigate(reader,'1:3');await reader.locator('[data-work-select=task-owner-filter]').selectOption('mine');assert.equal(await reader.locator('.taskRow').count(),1);assert.ok((await reader.locator('.taskOwner').innerText()).includes('Assigned to you'));assert.equal(await reader.evaluate(()=>state.task_users),undefined);
+  assert.equal(await reader.locator('[data-work=task-destination]').count(),0);
+  await admin.locator('.taskRow [data-work=task-destination]').click();
+  await admin.locator('#settings-data').waitFor();
+  assert.equal(await admin.evaluate(()=>Navigation.settingsSection),'data');
+  await navigate(admin,'1:3');
   const owner=reader.locator('[data-work-select=task-owner-filter]');
   assert.ok(await owner.evaluate(n=>document.activeElement===n));
   const all=reader.locator('[data-work=task-filter][data-value=all]');
@@ -83,6 +88,12 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   assert.doesNotMatch(await admin.locator('.taskCompletionHistory').innerText(),/fiktivt svar/);
   // Follow-up creates one linked task; revisiting opens that same record.
   await admin.reload();await admin.waitForFunction(()=>state&&SaveStatus.kind==='saved');await navigate(admin,'1:4');await admin.locator('[data-work=followup-task]').first().click();const linked=admin.locator('[data-work-form=note]');assert.ok(await linked.locator('[name=followup_key]').inputValue());await linked.locator('[name=assignee_id]').selectOption(fixture.reader_id);await linked.locator('button.primary').click();await admin.waitForFunction(()=>state.notes.some(n=>n.followup_key)&&SaveStatus.kind==='saved');const count=await admin.evaluate(()=>state.notes.length);await admin.locator('[data-work=followup-task]').first().click();assert.ok(await admin.locator('[data-work-form=note]').getAttribute('data-id'));assert.equal(await admin.evaluate(()=>state.notes.length),count);await admin.screenshot({path:path.join(out,'linked-task-en.png'),fullPage:false});assert.deepEqual(errors,[]);
+  const followupKey=await linked.locator('[name=followup_key]').inputValue();
+  await admin.keyboard.press('Escape');
+  await navigate(admin,'1:3');
+  await admin.locator('.taskRow [data-work=task-destination]').click();
+  await admin.waitForFunction(key=>page==='Opfølgninger'&&document.activeElement?.closest('[data-followup]')?.dataset.followup===key,followupKey);
+  assert.deepEqual(errors,[]);
   console.log('PASS actual HTTP/SQLite UI: EN/DA draft retention, assignment, private self label, limited editing, filters, mobile fit and one linked follow-up task.');
  }finally{if(browser)await browser.close();child.kill('SIGTERM');}
 })().catch(e=>{console.error(e);process.exitCode=1;});

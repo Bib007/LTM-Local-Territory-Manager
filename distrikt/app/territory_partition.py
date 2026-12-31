@@ -36,6 +36,14 @@ def segment_distance(p,a,b):
     return math.hypot(p[0]-a[0]-t*dx,p[1]-a[1]-t*dy)
 
 
+def split_contains(point, ring, exterior=None):
+    """Treat a rounded exterior point as covered without relaxing shared cuts."""
+    if point_in_polygon(point,ring):return True
+    def near_edge(poly):
+        return any(segment_distance(point,a,b)<=1e-7+1e-12 for a,b in zip(poly,poly[1:]+poly[:1]))
+    return (exterior is None or near_edge(exterior)) and near_edge(ring)
+
+
 def contained(inner,outer):
     if inner==outer:return True
     # Store coordinates are rounded to seven decimals (about one centimetre).
@@ -113,15 +121,16 @@ def split_polygon_line(poly,normal,cut):
     return output
 
 
-def allocate_groups(parts,groups):
+def allocate_groups(parts,groups,exterior=None):
+    contains_unit=point_in_polygon if exterior is None else lambda point,ring:split_contains(point,ring,exterior)
     allocated=[[] for _ in parts]
     for g in groups:
-        owners=[i for i,p in enumerate(parts) if point_in_polygon(g['point'],p)]
+        owners=[i for i,p in enumerate(parts) if contains_unit(g['point'],p)]
         if len(owners)!=1:return None
         allocated[owners[0]].append(g)
     if any(not rows for rows in allocated):return None
     # Check every unit, not only the shared house centre.
-    if any(not point_in_polygon([a['lng'],a['lat']],p) for p,gs in zip(parts,allocated) for g in gs for a in g['members']):return None
+    if any(not contains_unit([a['lng'],a['lat']],p) for p,gs in zip(parts,allocated) for g in gs for a in g['members']):return None
     return allocated
 
 
@@ -160,7 +169,7 @@ def road_partition(ring,groups,target,segments):
         low,high=sorted((tangent(a),tangent(b)))
         hits=[p for part in parts for p in part if abs(p[0]*normal[0]+p[1]*normal[1]-cut)<1e-7]
         if not hits or any(not low-1e-7<=tangent(p)<=high+1e-7 for p in hits):continue
-        allocated=allocate_groups(parts,groups)
+        allocated=allocate_groups(parts,groups,ring)
         if allocated is not None:return parts,allocated,name
     return None
 
@@ -215,7 +224,7 @@ def partition(poly,addresses,target,roads=(),dividers=()):
                     cut=round(left+(right-left)*fraction,7)
                     try:parts=split_polygon(ring,axis,cut)
                     except ValueError:continue
-                    allocated=allocate_groups(parts,groups)
+                    allocated=allocate_groups(parts,groups,ring)
                     if allocated is None:continue
                     note='Geometrisk deling uden egnet gennemgående vejforløb. Kontrollér og ret skel manuelt.'
                     pending.extend((p,gs,depth+1,basis+(note,)) for p,gs in reversed(list(zip(parts,allocated))))
@@ -318,8 +327,8 @@ def partition_exact(poly, members, wanted, roads=(), dividers=(), neighbors=()):
                 cost=sum(len(g[0]) for g in gs)*sum(map(len,parts))
                 work+=cost
                 if cost>MAX_OWNERSHIP_WORK or work>MAX_SEARCH_WORK:continue
-                if not point_in_polygon(left[0][0][0],parts[0]):parts.reverse()
-                if any(not point_in_polygon(p,r) or point_in_polygon(p,other)
+                if not split_contains(left[0][0][0],parts[0],ring):parts.reverse()
+                if any(not split_contains(p,r,ring) or split_contains(p,other,ring)
                        for side,r,other in ((left,parts[0],parts[1]),(right,parts[1],parts[0]))
                        for g in side for p in g[0]):continue
                 a=search(parts[0],left,left_quota)
@@ -342,14 +351,14 @@ def split_selected(poly, chosen, remaining, neighbors=(), roads=(), dividers=(),
     left,right=points(chosen),points(remaining)
     if houses(chosen)&houses(remaining) or set(left)&set(right):
         raise ValueError('Alle adresser i samme hus skal blive på samme kort.')
-    if not all(point_in_polygon(p,poly) for p in left+right):
+    if not all(split_contains(p,poly) for p in left+right):
         raise ValueError('Ret den eksisterende kortgrænse, så alle adresser ligger indenfor.')
     scale=max(.01,math.cos(math.radians(sum(p[1] for p in left+right)/(len(left)+len(right)))))
     def exact_pair(parts):
         if len(parts)!=2:return None
         for first,second in (parts,parts[::-1]):
-            if not all(point_in_polygon(q,first) and not point_in_polygon(q,second) for q in left):continue
-            if not all(point_in_polygon(q,second) and not point_in_polygon(q,first) for q in right):continue
+            if not all(split_contains(q,first,poly) and not split_contains(q,second,poly) for q in left):continue
+            if not all(split_contains(q,second,poly) and not split_contains(q,first,poly) for q in right):continue
             if overlaps(first,second) or not contained(first,poly) or not contained(second,poly):continue
             if any(overlaps(part,neighbor) for part in (first,second) for neighbor in neighbors):continue
             return first,second
@@ -451,7 +460,7 @@ def split_editor_plan(poly, members, selected, roads=(), dividers=()):
             owners=[[],[]];invalid=0
             houses={};coords={}
             for a,p in zip(members,points):
-                hits=[i for i,r in enumerate(parts) if point_in_polygon(p,r)]
+                hits=[i for i,r in enumerate(parts) if split_contains(p,r,poly)]
                 if len(hits)!=1:invalid+=1;continue
                 i=hits[0];owners[i].append(a)
                 house=(a.get('country_code',''),a.get('postcode',''),a['road'].casefold(),a['number'].upper())

@@ -42,6 +42,8 @@ class ReadableExportTests(unittest.TestCase):
         raw=self.finish(job['token']);self.assertEqual(self.store.revision,revision)
         with zipfile.ZipFile(io.BytesIO(raw)) as z:
             names=z.namelist();self.assertEqual(len([n for n in names if n.startswith('PDF/')]),4)
+            self.assertEqual(z.read('PNG/0001-001.png'),self.raw_front)
+            self.assertIn('PNG/0001-001.png',z.read('SHA256SUMS.txt').decode())
             guide_name='START-HER-Guide-til-overdragelse.pdf'
             guide=z.read(guide_name)
             self.assertIn(b'/Count 3',guide)
@@ -86,6 +88,7 @@ class ReadableExportTests(unittest.TestCase):
         for item in job['cards']:
             self.export.image({'token':job['token'],'card_id':item['card']['id'],'png':'data:image/png;base64,'+base64.b64encode(self.raw_front).decode()})
         with zipfile.ZipFile(io.BytesIO(self.finish(job['token']))) as z:
+            self.assertIn('PNG/0001-001.png',z.namelist())
             front=PdfReader(io.BytesIO(z.read('PDF/01-alle-forsider.pdf')))
             back=PdfReader(io.BytesIO(z.read('PDF/02-alle-IB-bagsider.pdf')))
             s13=PdfReader(io.BytesIO(z.read('S-13/S-13-2024-2025.pdf')))

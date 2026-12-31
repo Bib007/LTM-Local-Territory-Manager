@@ -19,23 +19,26 @@ def entries():
         files[path] = (build_beta.changed(raw, old, new), mode)
 
     config = 'distrikt/config.yaml'
-    replace(config, 'name: Distrikt Beta\n', 'name: Local Territory Manager 1.x Beta\n')
+    replace(config, 'name: Local Territory Manager Beta\n', 'name: Local Territory Manager 1.x Beta\n')
     replace(config, 'slug: distrikt_beta\n', 'slug: distrikt_beta_1x\n')
     replace(config, '8788', '8789')
+    build_beta.replace_translation_port(files, '8788', '8789')
     run = 'distrikt/run.sh'
     replace(run, '--port 8788', '--port 8789')
     replace(run, '/data/distrikt-beta', '/data/distrikt-beta-1x')
     # Cookies are scoped by host, not port; a separate name prevents beta logins
     # on the same Home Assistant host from overwriting one another.
     replace('distrikt/app/access.py', 'distrikt_beta_session', 'distrikt_beta_1x_session')
+    replace('distrikt/app/profile_routes.py', "'ltm_profiles_beta'", "'ltm_profiles_beta_1x'")
     replace('repository.yaml', 'Local Territory Manager - Beta', 'Local Territory Manager - 1.x Beta')
     replace('repository.yaml', '#beta\n', '#beta-1x\n')
     guide = ('# Local Territory Manager 1.x Beta\n\n'
              'Separate 1.x beta channel. Uses port 8789, independent data and login. '
-             'It can run beside stable and the 2.0 beta. Use fictional data for testing.\n').encode()
-    files['distrikt/README.md'] = (guide, 0o644)
-    files['distrikt/DOCS.md'] = (guide, 0o644)
-    files['README.md'] = (guide, 0o644)
+             'It can run beside stable and the 2.0 beta. Use fictional data for testing.\n')
+    changelogs = '\n[English changelog](CHANGELOG.md) · [Dansk ændringslog](CHANGELOG.da.md)\n'
+    files['distrikt/README.md'] = ((guide + changelogs).encode(), 0o644)
+    files['distrikt/DOCS.md'] = ((guide + changelogs).encode(), 0o644)
+    files['README.md'] = ((guide + changelogs.replace('](CHANGELOG', '](distrikt/CHANGELOG')).encode(), 0o644)
     files.pop('SHA256SUMS.txt', None)
     manifest = ''.join(hashlib.sha256(raw).hexdigest() + '  ' + name + '\n'
                        for name, (raw, _) in sorted(files.items()))

@@ -154,6 +154,19 @@ class ProfilesIntegrationTests(unittest.TestCase):
         self.assertEqual(events,['login','left','returned','left','returned','left','returned'])
 
 
+    def test_dashboard_statistics_requires_separate_role_permission(self):
+        reader,role,_=self.reader(['dashboard.view'])
+        summary=self.state(reader)['dashboard_summary']
+        self.assertEqual(set(summary['periods']),{'service'})
+        self.assertNotIn('territory_totals',summary)
+        self.value('/api/profiles/roles/save',{'id':role,'name':'Fiktiv rolle',
+                   'permissions':['dashboard.view','dashboard.statistics']},self.admin)
+        state=self.state(reader)
+        summary=state['dashboard_summary']
+        self.assertEqual(set(summary['periods']),{'service','calendar','rolling'})
+        self.assertIn('territory_totals',summary)
+        self.assertEqual(state['cards'],[])
+
     def test_dashboard_targets_are_optional_validated_and_not_global_loan_rules(self):
         baseline=self.state(self.admin)
         wanted={'queue':180,'loan':120}
@@ -747,6 +760,42 @@ class ProfilesIntegrationTests(unittest.TestCase):
         self.assertEqual(recovered['batch'],event['batches'][0])
         self.assertNotIn('Opdigtet privat opgave',str(event))
 
+    def test_user_journey_uses_session_identity_and_scopes_card_numbers(self):
+        url='/api/profiles/journey'
+        reader,role,actor=self.reader(['cards.view','activity.view'])
+        revision=self.store.revision
+        payload={'event':'card','target_id':self.card}
+        self.assertTrue(self.value(url,payload,reader)['ok'])
+        self.assertTrue(self.value(url,payload,reader)['ok'])
+        self.assertEqual(self.store.revision,revision)
+        for invalid,code in [({'event':'reports'},403),({**payload,'actor_id':'forged'},400),({'event':'loan.issue'},400)]:
+            with self.assertRaises(urllib.error.HTTPError) as error:self.value(url,invalid,reader)
+            self.assertEqual(error.exception.code,code)
+        with self.assertRaises(urllib.error.HTTPError) as denied:self.value(url,session=reader)
+        self.assertEqual(denied.exception.code,403)
+        data=self.value(url+'?actor='+actor,session=self.admin)
+        self.assertEqual([(i['event'],i['actor_id'],i['cards']) for i in data['items']],[('card',actor,['F101'])])
+        self.assertEqual(data['actors'],[{'actor_id':actor,'actor_name':'Fiktiv bruger'}])
+        with zipfile.ZipFile(io.BytesIO(snapshot(self.store,'fixture'))) as archive:
+            notes=archive.read('kortnoter.sqlite3')
+            self.assertNotIn(b'user_journey',notes)
+            self.assertNotIn(actor.encode(),notes)
+        base=self.state(self.admin)
+        self.change(self.admin,base,'loan.issue',
+                    {'card_id':self.card,'publisher_name':'Privat fiktiv modtager','date':base['today'],'initial':True})
+        data=self.value(url,session=self.admin)
+        self.assertIn('loan.issue',[i['event'] for i in data['items']])
+        self.assertNotIn('Privat fiktiv modtager',str(data))
+        issued=next(item for item in self.store.activity() if item['action']=='loan.issue')
+        self.value(url,{'event':'recap_detail','target_id':issued['id']},self.admin)
+        detail=next(i for i in self.value(url,session=self.admin)['items'] if i['event']=='recap_loan')
+        self.assertEqual((detail['cards'],detail['detail_at']),(['F101'],issued['at']))
+        self.value('/api/profiles/roles/save',
+                   {'id':role,'name':'Fiktiv rolle','permissions':['settings.manage','activity.view']},self.admin)
+        allowed=self.value(url+'?actor='+actor,session=reader)
+        self.assertEqual(allowed['items'][0]['event'],'card')
+        self.assertNotIn('cards',allowed['items'][0])
+
     def test_reversible_overlap_followup_is_authorized_audited_and_concurrent_safe(self):
         second_card=self.store.mutate('card.save',{'number':'F102','temporary':True})['id']
         key=json.dumps(['checks','overlap',*sorted([self.card,second_card])],separators=(',',':'))
@@ -894,6 +943,7 @@ class ProfilesIntegrationTests(unittest.TestCase):
         from test_publication_dates import plain_png
         from test_sharing import FakeDrive
         self.server.sharing.drive=FakeDrive()
+        self.server.sharing.set_enabled(True)
         with self.store.transaction():
             card=self.store.require('cards',self.card);card['geo_polygon']=[[10,55],[10.1,55],[10.1,55.1]];self.store.put('cards',card)
         reader,_,_=self.reader(['cards.view','geo.view','sharing.manage'])
@@ -913,9 +963,10 @@ class ProfilesIntegrationTests(unittest.TestCase):
         self.assertEqual(state['cards'][0]['name'],'Opdigtet kort')
         self.assertEqual(state['notes'],[]);self.assertEqual(state['ib'],[])
         for path in GET:
-            if not GET[path]:continue
-            with self.subTest(path=path),self.assertRaises(urllib.error.HTTPError) as error:self.request(path,session=reader)
-            self.assertEqual(error.exception.code,403)
+            if not GET[path] or path=='/api/cards/free-numbers':continue
+            with self.subTest(path=path):
+                with self.assertRaises(urllib.error.HTTPError) as error:self.request(path,session=reader)
+                self.assertEqual(error.exception.code,403)
         for path in POST:
             if not POST[path]:continue
             with self.subTest(path=path),self.assertRaises(urllib.error.HTTPError) as error:self.request(path,{},reader)
@@ -985,15 +1036,52 @@ class ProfilesIntegrationTests(unittest.TestCase):
         self.value('/api/profiles/roles/save',{'id':role,'name':'Fiktiv rolle','permissions':[]},self.admin)
         self.assertIsNone(self.state(reader)['backup_status'])
 
+    def test_backup_export_can_be_assigned_to_a_regular_role(self):
+        reader,role,_=self.reader(['backup.export'])
+        url='/api/export/backup'
+        with self.assertRaises(urllib.error.HTTPError) as denied:self.request(url,session=reader)
+        self.assertEqual(denied.exception.code,403)
+        rights=sorted(GET[url])
+        self.value('/api/profiles/roles/save',{'id':role,'name':'Fiktiv rolle','permissions':rights},self.admin)
+        with self.request(url,session=reader) as response:
+            with zipfile.ZipFile(io.BytesIO(response.read())) as archive:
+                self.assertIn('kort.sqlite3',archive.namelist())
+        self.value('/api/profiles/roles/save',{'id':role,'name':'Fiktiv rolle',
+                   'permissions':[right for right in rights if right!='backup.export']},self.admin)
+        with self.assertRaises(urllib.error.HTTPError) as revoked:self.request(url,session=reader)
+        self.assertEqual(revoked.exception.code,403)
+
+    def test_available_public_numbers_consider_archived_and_recoverable_cards(self):
+        viewer,_,_=self.reader(['cards.view'])
+        url='/api/cards/free-numbers'
+        self.assertEqual(self.value(url,session=viewer),{'last':'0','count':'0','ranges':[]})
+        for number in ['1','04','6','7A','90071992547409930']:
+            ident=self.store.mutate('card.save',{'number':number,'temporary':True})['id']
+            if number=='04':
+                with self.store.transaction():
+                    self.store.put('cards',{**self.store.require('cards',ident),'archived':True})
+            if number=='6':
+                self.store.mutate('delete',{'module':'cards','id':ident})
+        before=self.store.revision
+        self.assertEqual(self.value(url,session=viewer),{
+            'last':'90071992547409930','count':'90071992547409926',
+            'ranges':[['2','3'],['5','5'],['7','90071992547409929']],
+        })
+        self.assertEqual(self.store.revision,before)
+        with self.assertRaises(urllib.error.HTTPError) as denied:self.request(url)
+        self.assertEqual(denied.exception.code,401)
+
     def test_connection_and_sharing_permissions_expose_only_their_own_status(self):
         reader,role,_=self.reader(['connections.manage'])
-        with patch.object(self.server.sharing,'status',return_value={'connected':True,'account':'Fiktiv konto','cards':[{'card_id':self.card,'number':'F101'}]}):
-            self.assertEqual(self.value('/api/connections/drive',session=reader),{'connected':True,'account':'Fiktiv konto'})
+        self.value('/api/connections/drive/enable',{'enabled':True},reader)
+        with patch.object(self.server.sharing.drive,'status',return_value={'connected':True,'account':'Fiktiv konto'}), patch.object(self.server.sharing,'status',return_value={'connected':True,'account':'Fiktiv konto','cards':[{'card_id':self.card,'number':'F101'}]}):
+            self.assertEqual(self.value('/api/connections/drive',session=reader),{'connected':True,'account':'Fiktiv konto','enabled':True})
             with self.assertRaises(urllib.error.HTTPError):self.request('/api/share/status',session=reader)
             self.value('/api/profiles/roles/save',{'id':role,'name':'Fiktiv rolle','permissions':['sharing.manage','cards.view']},self.admin)
             status=self.value('/api/share/status',session=reader)
             self.assertNotIn('account',status);self.assertEqual(len(status['cards']),1)
             with self.assertRaises(urllib.error.HTTPError):self.request('/api/connections/drive',session=reader)
+            with self.assertRaises(urllib.error.HTTPError):self.value('/api/connections/drive/enable',{'enabled':False},reader)
 
     def test_desktop_updater_stops_profiles_without_a_browser_session(self):
         # run.json is an OS-owner-only local file, not a profile/data credential.
@@ -1080,6 +1168,40 @@ class ProfilesIntegrationTests(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as rejected:
             self.value('/api/desk-schedule',body,reader)
         self.assertEqual(rejected.exception.code,400)
+
+    def test_desk_assign_many_is_atomic_and_uses_one_revision(self):
+        reader,_,_=self.reader([])
+        def save(action,**fields):
+            plan=self.value('/api/desk-schedule',session=self.admin)
+            return self.value('/api/desk-schedule',{'action':action,'revision':plan['revision'],**fields},self.admin)
+
+        today=self.state(self.admin)['today']
+        assignee=self.state(self.admin)['profile']['user']['id']
+        save('toggle',enabled=True)
+        save('weekdays',days=list(range(7)))
+        plan=self.value('/api/desk-schedule',session=self.admin)
+        first,second=[row['key'] for row in plan['rows'][:2]]
+        body={'action':'assign_many','revision':plan['revision']}
+        with self.assertRaises(urllib.error.HTTPError) as invalid:
+            self.value('/api/desk-schedule',{**body,'assignments':{first:assignee,second:'invalid-user'}},self.admin)
+        self.assertEqual(invalid.exception.code,400)
+        self.assertEqual(self.value('/api/desk-schedule',session=self.admin),plan)
+
+        changes={**body,'assignments':{first:assignee,second:assignee}}
+        with self.assertRaises(urllib.error.HTTPError) as forbidden:
+            self.value('/api/desk-schedule',changes,reader)
+        self.assertEqual(forbidden.exception.code,403)
+        updated=self.value('/api/desk-schedule',changes,self.admin)
+        self.assertEqual([row['assignee'] for row in updated['rows'][:2]],[assignee,assignee])
+        with self.assertRaises(urllib.error.HTTPError) as stale:
+            self.value('/api/desk-schedule',changes,self.admin)
+        self.assertEqual(stale.exception.code,400)
+
+        save('request',key=first)
+        updated=save('assign_many',assignments={second:''})
+        self.assertEqual(updated['rows'][0]['date'],today)
+        self.assertTrue(updated['rows'][0]['requested'])
+        self.assertIsNone(updated['rows'][1]['assignee'])
 
     def test_loan_manager_can_select_existing_name_but_cannot_create_publishers(self):
         publisher=self.store.mutate('publisher.save',{'name':'Fiktiv Forkynder'})['id']
@@ -1359,6 +1481,23 @@ class ProfilesIntegrationTests(unittest.TestCase):
         self.assertEqual(personal_open_task_count(sample, now, owner), 2)
         self.assertEqual(personal_open_task_count(sample, now, admin_id), 1)
 
+    def test_task_destination_persists_and_rejects_external_values(self):
+        reader,_,_=self.reader(['notes.view','notes.edit'])
+        body={'text':'Fiktiv backupopgave','task_target':'backup'}
+        created=self.change(self.admin,self.state(self.admin),'note.save',body)['result']['id']
+        find=lambda session:next(n for n in self.state(session)['notes'] if n['id']==created)
+        self.assertEqual(find(reader)['task_target'],'backup')
+        self.change(reader,self.state(reader),'note.save',{'id':created,'text':'Fiktiv opdatering'})
+        self.assertEqual(find(reader)['task_target'],'backup')
+
+        with self.assertRaises(urllib.error.HTTPError) as rejected:
+            self.change(self.admin,self.state(self.admin),'note.save',
+                        {**body,'id':created,'task_target':'https://example.invalid/'})
+        self.assertEqual(rejected.exception.code,400)
+        self.assertEqual(find(self.admin)['task_target'],'backup')
+        self.change(self.admin,self.state(self.admin),'note.save',{**body,'id':created,'task_target':''})
+        self.assertEqual(find(self.admin)['task_target'],'')
+
     def test_task_ownership_directory_and_private_self_label(self):
         session,role,user=self.reader(['cards.view','notes.view','notes.edit'])
         self.assign_task(user)
@@ -1562,7 +1701,7 @@ class ProfileActivationTests(unittest.TestCase):
                 with self.assertRaises(urllib.error.HTTPError):request('/api/profiles/activate',data)
                 with request('/api/login',{'password':'Fiktiv-old-password'}) as response:cookie=response.headers['Set-Cookie'].split(';')[0]
                 with urllib.request.urlopen(urllib.request.Request(server.origin+'/api/connections/drive',headers={'Origin':server.origin,'Cookie':cookie,'X-Distrikt-Token':server.token}),timeout=10) as response:
-                    self.assertEqual(set(json.load(response)),{'connected','account'})
+                    self.assertEqual(set(json.load(response)),{'connected','account','enabled'})
                 with request('/api/profiles/activate',data,cookie) as response:self.assertTrue(json.load(response)['ok'])
                 self.assertEqual(store.all('cards')[0]['number'],'F201')
                 with self.assertRaises(urllib.error.HTTPError):request('/api/login',{'password':'Fiktiv-old-password'})
