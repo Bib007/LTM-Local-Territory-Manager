@@ -19,7 +19,7 @@ run(`state={today:'2026-10-23',cards:[
  assert.equal(run('Workspace.followupItems().length'),9);
  assert.equal(run("Workspace.followupItems().filter(r=>r.category==='checks').length"),6);
  assert.equal(run("Workspace.followupItems().filter(r=>r.side).length"),2);
- assert.equal(run("Workspace.followupItems().filter(r=>r.text==='Udleveret fysisk kort · IB-bagsiden skal ajourføres').length"),1,'An assigned changed back is one reprint item, not a second check');
+ assert.equal(run("Workspace.followupItems().filter(r=>r.text==='Udleveret fysisk kort · print IB-bagsiden igen').length"),1,'An assigned changed back is one reprint item, not a second check');
  assert.equal(run('new Set(Workspace.followupItems().map(r=>r.key)).size'),9);
  assert.equal(run('JSON.stringify(state)'),before,'Collecting follow-ups never writes task/card records');
  run("state.cards[1].geo_polygon=[];state.settings.onboarding={answers:{mode:'desk'}}");

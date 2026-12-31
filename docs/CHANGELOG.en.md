@@ -1,5 +1,41 @@
 # Changelog (English and original historical notes)
 
+## 1.16.1 · 2026-12-31
+
+- **Daily use and tasks:** Queue several territory assignments and continue while they save. Record a completion and keep the territory assigned. Scheduled tasks become open on their due date, and tasks can link directly to the relevant action.
+- **Home:** See the congregation name, the next two shifts and a multi-year history with zoom, monthly details, average time on loan and scheduled circuit overseer visits. Roles can grant access to the service-year overview or expanded statistics.
+- **Territory cards and do-not-call records:** Find available card numbers, use consistent street labels and get clearer help with reprinting card backs. Preview splits, adjust boundaries and house assignments, and choose new numbers while keeping history on the selected card.
+- **Settings and users:** Settings are grouped by task. The user journey shows recent actions first and the sign-in at the bottom of each group. Roles can grant access to full data backups. People on duty can request cover for their own shift, and multiple shifts can be saved together.
+- **Google Drive and readable archive:** Drive sharing is off by default and can be enabled in Connections. The readable archive also includes separate PNG files for offline use.
+- **Home Assistant and PDF:** App information and the default changelog are in English, with a link to the Danish notes. The bundled PDF reader has been updated.
+
+## 1.16.1-beta.4 · 2026-12-31
+
+- Select a month in the multi-year history chart to open its details below the graph. The selection stays open while scrolling and zooming until you select the same month again or choose another.
+- The user journey shows the most recent actions first and the sign-in at the bottom of each group.
+
+## 1.16.1-beta.3 · 2026-12-31
+
+- The home history dialog has a taller chart, a timeline through the next scheduled circuit overseer visit, comparison colors, and average time on loan by month.
+- The assignment queue reports progress without a spinner covering the next assignment dialog while the queue processes.
+- The user journey marks recorded sign-ins and uses icons and color to distinguish actions.
+- The next two shifts appear beside the chart above Next steps. Save shifts and the close button stay at the top of schedule settings when scrolling.
+- The update message shows the guide to available territory numbers and the larger history view.
+
+## 1.16.1-beta.2 · 2026-12-30
+
+- **Daily use and desk schedule:** Queue multiple assignments, record a completion and keep the card, request cover for your own duty, and see the next two meetings on the home page.
+- **Territory cards:** Find available card numbers, use consistent street labels across card views, and get clearer guidance for splitting cards and reprinting do-not-call backs.
+- **Settings and users:** Settings are grouped by task. The user activity timeline shows recent recorded actions, and role settings explain which permissions a full data backup requires.
+- **Google Drive and readable archive:** Drive is off by default and can be enabled in Connections. The local readable archive also includes separate PNG files for digital maps.
+- **Home Assistant:** Beta keeps its own app, data and sign-in. The app information and default changelog are in English, with a link to the Danish notes.
+- **Home statistics and splitting:** Roles can be granted access to expanded home statistics. The split editor lets you renumber the card that keeps its history. Addresses by rounded outer edges are included, and the editor shows which addresses need a boundary adjustment.
+
+## 1.16.1-beta.1 · 2026-12-27
+
+- **Home Assistant:** Prepare an independent 1.x beta channel with its own app, data and sign-in alongside the 2.0 beta.
+- **Security:** Update the bundled PDF reader.
+
 ## 1.16.0 · 2026-12-18
 
 - **Daily use:** Find a specific publisher’s territories, sort by territory number or oldest assignment, and assign multiple territories to one publisher. Assigned territories opens the filtered list. Quick actions, follow-ups, the loan queue and filters are easier to use on small screens.

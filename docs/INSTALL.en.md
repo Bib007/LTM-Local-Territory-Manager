@@ -51,7 +51,7 @@ Copy the complete `Home-Assistant/distrikt` release folder into the mounted `loc
 
 ### Repository installation
 
-Add `https://github.com/Bib007/LTM-Local-Territory-Manager` in HA **Settings → Apps / Add-ons → Store → ⋮ → Repositories**, then choose **Distrikt → Install**. HA fetches the program itself. Set the fixed private `access_host`, the app's own password of at least 12 characters and port 8787, then start it. Future updates are installed through HA without Samba file copying. The default branch is stable; do not use `#develop` as a normal update source.
+Add `https://github.com/Bib007/LTM-Local-Territory-Manager` in HA **Settings → Apps / Add-ons → Store → ⋮ → Repositories**, then choose **Local Territory Manager → Install**. HA fetches the program itself. Set the fixed private `access_host`, the app's own password of at least 12 characters and port 8787, then start it. Future updates are installed through HA without Samba file copying. The default branch is stable; do not use `#develop` as a normal update source.
 
  Do not switch an existing local installation blindly: HA identifies repository-installed apps differently and may give the new instance a separate data folder. Export from the old instance, stop it, install the new one, import privately, restore the separate connection backup or reconnect your providers, and verify data before retiring the old instance. Never run competing copies as the authoritative database.
 

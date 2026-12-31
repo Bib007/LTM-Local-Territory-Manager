@@ -30,4 +30,20 @@ assert.match(filtered,/value="other" selected/);
 assert.match(filtered,/2026-11/);
 const empty=vm.runInContext("UsageStatsUI.data={actions:0};UsageStatsUI.results()",context);
 assert.match(empty,/Ingen registrerede redigeringer/);
-console.log('Usage statistics UI tests passed');
+
+async function checkJourneyOrder(){
+ const events=['reports','card','login','daily','login'].map((event,index)=>({
+  event,actor_id:'own-user',at:`2026-11-21T${15-index}:00:00Z`,
+ }));
+ const elements={journeyActor:{value:''},journeyResults:{isConnected:true}};
+ context.el=id=>elements[id];
+ context.ProfilesUI={has:()=>true};
+ context.api=async()=>({json:async()=>({actors:sample.users,items:events})});
+ await vm.runInContext('UserJourney.load()',context);
+ const times=[...elements.journeyResults.innerHTML.matchAll(/datetime="([^"]+)"/g)].map(match=>match[1]);
+ assert.deepEqual(times,events.map(item=>item.at),'The sign-in ends each group, with recent actions above it');
+}
+checkJourneyOrder().then(()=>console.log('Usage statistics and user journey order passed')).catch(error=>{
+ console.error(error);
+ process.exitCode=1;
+});

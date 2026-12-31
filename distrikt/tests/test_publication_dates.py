@@ -32,7 +32,7 @@ class PublicationDateTests(unittest.TestCase):
             card=self.s.require('cards',self.c);card['geo_polygon']=[[10,55],[10.1,55],[10.1,55.1]];self.s.put('cards',card)
         self.person=self.s.mutate('publisher.save',{'name':'PRIVATE_PERSON_NOT_ON_PUBLIC_IMAGE'})['id']
         self.loan=self.s.mutate('loan.issue',{'card_id':self.c,'publisher_id':self.person,'initial':True,'date':'2026-01-01'})['id']
-        self.p=Publications(self.s);self.p.drive=FakeDrive()
+        self.p=Publications(self.s);self.p.drive=FakeDrive();self.p.set_enabled(True)
     def tearDown(self):self.s.close();self.temp.cleanup()
     def row(self):return self.s.require('maps',self.p.key(self.c))
     def approve(self):

@@ -4,6 +4,8 @@
 
 LTM works without Google. This optional connection publishes an individually reviewed PDF to your chosen Drive account and gives the paper card a QR link. People with the link can view the PDF without signing in to Google; test that with your own account before distributing cards.
 
+Google Drive is off by default. In **Settings → Connections**, select **Turn on Google Drive** to show the connection settings and **Sharing and QR**. Turning the feature off keeps the saved connection and map records and pauses uploads and automatic access changes. Existing public links can still be opened until access is removed in Google Drive.
+
 The private databases, publishers, assignments, notes and do-not-call list are not uploaded by this feature. Visible geography and allowed visit points are still part of the image: inspect the entire preview before approving it.
 
 The installed app is currently Danish. The menu and file names below are the actual Danish names, not labels that depend on a future full English translation.

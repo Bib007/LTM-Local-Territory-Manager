@@ -5,7 +5,7 @@
 ## Install the stable repository
 
 1. Add `https://github.com/Bib007/LTM-Local-Territory-Manager` under Home Assistant → Settings → Apps / Add-ons → Store → Repositories.
-2. Choose **Distrikt → Install**. Home Assistant downloads the program and builds the installation; do not copy program files with Samba.
+2. Choose **Local Territory Manager → Install**. Home Assistant downloads the program and builds the installation; do not copy program files with Samba.
 3. Set `access_host` to the Home Assistant machine's private IP address or local hostname, without a scheme, port or slash.
 4. Choose an app password of at least 12 characters. This is the app's login, separate from your Home Assistant account.
 5. Keep **8787 → 8787**, start the app and open `http://YOUR_PRIVATE_HOST:8787`.

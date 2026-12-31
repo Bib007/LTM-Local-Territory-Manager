@@ -71,6 +71,14 @@ def validate(channel,current,stable_baseline,tags,tag_shas,head,main_synced=True
     if channel=="beta" and current.beta is None:raise ValueError("Beta must use X.Y.Z-beta.N.")
     if channel=="stable" and current.beta is not None:raise ValueError("Stable must use X.Y.Z without -beta.")
     known=tagged_versions(tags)
+    if channel=="beta-1x":
+        if current.major!=1 or stable_baseline.major!=1:
+            raise ValueError("1.x beta requires a 1.x version and 1.x stable baseline.")
+        # 2.x is an independent train; it must not block a 1.x patch beta.
+        # Keep the existing beta validation for ancestry, numbering and tags.
+        one_x_tags=[tag for tag,version in known.items() if version.major==1]
+        return validate("beta",current,stable_baseline,one_x_tags,tag_shas,head,
+                        main_synced=main_synced,source_matches=source_matches)
     current_tag="v"+str(current)
     if current_tag in known and tag_shas.get(current_tag)!=head:
         raise ValueError("Version already tagged for different code: "+current_tag)
@@ -149,7 +157,7 @@ def verify(channel):
     sha=git("rev-parse","HEAD")
     shas={current_tag:tag_commit(current_tag)} if current_tag in relevant else {}
     synced=True
-    if channel=="beta":
+    if channel in ("beta","beta-1x"):
         synced=subprocess.run(["git","merge-base","--is-ancestor","refs/remotes/origin/main","HEAD"],
                               cwd=ROOT,check=False).returncode==0
     matches=[(tag,v) for tag,v in relevant.items() if v.beta is not None and v.base==version.base]
@@ -163,7 +171,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     sub=parser.add_subparsers(dest="command",required=True)
     check=sub.add_parser("verify",help="Validate against fetched Git tags and origin/main before publication")
-    check.add_argument("--channel",choices=("beta","stable"),required=True)
+    check.add_argument("--channel",choices=("beta","beta-1x","stable"),required=True)
     next_cmd=sub.add_parser("next",help="Print next Beta number from a Stable version")
     next_cmd.add_argument("--stable",required=True)
     next_cmd.add_argument("--change",choices=("fix","feature","breaking"),required=True)

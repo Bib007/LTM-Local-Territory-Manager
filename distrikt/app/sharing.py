@@ -285,8 +285,27 @@ class Publications:
     @staticmethod
     def key(card_id):return 'publication:'+card_id
     def rows(self):return [r for r in self.store.all('maps') if r.get('entity')=='publication']
+    def enabled(self):
+        with self.store.lock:
+            return (self.store.get('settings','config') or {}).get('drive_sharing_enabled') is True
+
+    def require_enabled(self):
+        if not self.enabled():
+            raise ValueError('Slå Google Drive til under Forbindelser først.')
+
+    def set_enabled(self, enabled):
+        if type(enabled) is not bool:
+            raise ValueError('Vælg, om Google Drive skal være slået til.')
+        with self.lock,self.store.transaction():
+            settings=self.store.require('settings','config')
+            if settings.get('drive_sharing_enabled') is not enabled:
+                settings['drive_sharing_enabled']=enabled
+                self.store.put('settings',settings)
+        return {'enabled':enabled}
+
     def status(self):
         with self.store.lock:
+            self.require_enabled()
             rows=[]
             for row in self.rows():
                 c=self.store.get('cards',row['card_id']);r={k:v for k,v in row.items() if k not in ('png','queued_png','approved_front_image','request_id')}
@@ -302,6 +321,7 @@ class Publications:
             return dict(self.drive.status(),cards=rows)
     def front_links(self):
         with self.store.lock:
+            if not self.enabled():return []
             links=[]
             for row in self.rows():
                 c=self.store.get('cards',row['card_id'])
@@ -462,7 +482,7 @@ class Publications:
         return {'ok':True,'status':'queued'}
     def process_one(self):
         with self.lock:
-            if not self.drive.connected():return
+            if not self.enabled() or not self.drive.connected():return
             if self.stage_date_update():return
             with self.store.lock:
                 rows=self.rows()
@@ -581,6 +601,7 @@ class Publications:
         return {'ok':True}
     def qr(self,card_id,require_current=False):
         with self.store.lock:
+            self.require_enabled()
             row=self.store.require('maps',self.key(card_id));url=row.get('front_url') or row.get('url')
             if require_current:
                 c=self.store.get('cards',card_id)

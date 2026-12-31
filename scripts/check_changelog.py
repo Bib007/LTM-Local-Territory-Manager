@@ -4,6 +4,7 @@
 Translations are reviewed and authored alongside their source notes. A release
 must not silently publish an English-only update in Home Assistant.
 """
+import argparse
 from pathlib import Path
 import re
 
@@ -26,13 +27,18 @@ def _versions(raw: bytes, name: str) -> list[str]:
     return versions
 
 
+def ha_default(en: bytes) -> bytes:
+    title, _, body = en.partition(b"\n")
+    return title + b"\n\n[Dansk / Danish changelog](CHANGELOG.da.md)\n" + body
+
+
 def validate(da: bytes, en: bytes, ha_da: bytes, ha_en: bytes, current: str) -> None:
     if da != ha_da:
-        raise ValueError("Project and HA changelogs differ. Sync distrikt/CHANGELOG.md from docs/CHANGELOG.md.")
+        raise ValueError("Project and HA changelogs differ. Sync distrikt/CHANGELOG.da.md from docs/CHANGELOG.md.")
     if en != ha_en:
         raise ValueError("Project and HA English changelogs differ.")
     if not da.startswith("# Ændringslog\n".encode("utf-8")):
-        raise ValueError("Danish changelog must remain the default.")
+        raise ValueError("The project’s Danish changelog must use its Danish heading.")
     if not en.startswith(b"# Changelog"):
         raise ValueError("English changelog must have its own language heading.")
     da_versions = _versions(da, "Danish")
@@ -43,16 +49,30 @@ def validate(da: bytes, en: bytes, ha_da: bytes, ha_en: bytes, current: str) -> 
         raise ValueError("Danish and English changelog versions differ; update both languages in the same PR.")
 
 
+def validate_ha_default(en: bytes, default: bytes) -> None:
+    if default != ha_default(en):
+        raise ValueError("Home Assistant changelog must show the English notes and link to the Danish notes.")
+
+
 def main() -> None:
     import build_release
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--sync-home-assistant", action="store_true")
+    args = parser.parse_args()
     root = Path(__file__).resolve().parents[1]
+    da = (root / "docs/CHANGELOG.md").read_bytes()
+    en = (root / "docs/CHANGELOG.en.md").read_bytes()
+    addon = root / "distrikt"
+    if args.sync_home_assistant:
+        validate(da, en, da, en, build_release.version())
+        (addon / "CHANGELOG.da.md").write_bytes(da)
+        (addon / "CHANGELOG.en.md").write_bytes(en)
+        (addon / "CHANGELOG.md").write_bytes(ha_default(en))
     validate(
-        (root / "docs/CHANGELOG.md").read_bytes(),
-        (root / "docs/CHANGELOG.en.md").read_bytes(),
-        (root / "distrikt/CHANGELOG.md").read_bytes(),
-        (root / "distrikt/CHANGELOG.en.md").read_bytes(),
+        da, en, (addon / "CHANGELOG.da.md").read_bytes(), (addon / "CHANGELOG.en.md").read_bytes(),
         build_release.version(),
     )
+    validate_ha_default(en, (addon / "CHANGELOG.md").read_bytes())
     print("Danish/English changelogs and Home Assistant copies match the current version.")
 
 

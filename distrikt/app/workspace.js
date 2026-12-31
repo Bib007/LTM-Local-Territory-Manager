@@ -80,6 +80,8 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   let preview;try{preview=await(await api('/api/mutate',{action:'card.restructure.preview',data:payload})).json();}catch(error){if(!current())return;throw error;}if(!current())return;
   if(payload.mode==='split'&&Array.isArray(preview.result.address_ids))payload.address_ids=preview.result.address_ids;
   this.restructure={...payload,number:preview.result.number||payload.number,expected:preview.result.expected};
+  const retained=preview.result.retained_number;
+  const renumber=retained&&retained!==preview.result.numbers[0]?ui('Historikkortet ændres fra {old} til {number}.',{old:preview.result.numbers[0],number:retained}):'';
   const moving=['transfer','interim','finalize'].includes(payload.mode);
   const geometry=['split','multi_split'].includes(payload.mode)?this.splitPreviewHTML(preview.result,payload):'';
   this.splitPreviewResult=['split','multi_split'].includes(payload.mode)?preview.result:null;
@@ -87,7 +89,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
    this.restructureContext=context;
    this.partitionEditForm();return;
   }
-  openDialog(`<h2>${ui(['split','multi_split'].includes(payload.mode)?'Bekræft opdeling':payload.mode==='interim'?'Bekræft midlertidigt kort':moving?'Bekræft flytning':'Bekræft sammenlægning')}</h2><p>${ui('Kort')} ${preview.result.numbers.map(esc).join(', ')} → ${ui(moving&&payload.mode!=='interim'?'Kort':'nyt kort')} <b>${esc(preview.result.number||payload.number)}</b></p><p>${ui('{moving} adresser flyttes. {remaining} bliver tilbage.',{moving:preview.result.moving,remaining:preview.result.remaining})}</p>${geometry}${moving?`<p>${ui('Besøg efter ændringen: {source} på kilden og {target} på modtageren.',{source:preview.result.source_visits,target:preview.result.target_visits})}</p><p>${preview.result.reference_date?ui('Planlægningsdato: {date}',{date:fmt(preview.result.reference_date)}):ui('Ukendt planlægningsdato')}</p><p class="notice">${ui(payload.mode==='interim'?'Kortet får sit eget nummer og kan udleveres. Modtagerkortet ændres først efter aflevering og særskilt afslutning.':'Datoen styrer kortets alder i planlægningen. Gennemgange og S-13-historik ændres ikke.')}</p><p class="notice">${ui('Gennemgangshistorikken bevares. Kontrollér grænserne og genprint begge ændrede sider.')}</p>`:`<p class="notice">${ui(preview.result.warning)}</p>`}<label for="restructureConfirm">${ui('Skriv ÆNDR KORT for at fortsætte')}</label><input id="restructureConfirm" autocomplete="off"><div class="actions">${['split','multi_split'].includes(payload.mode)?`<button type="button" data-work="edit-partition">${ui('Redigér fælles grænser og historikkort')}</button>`:''}${payload.mode==='split'?`<button type="button" data-work="manual-split">${ui('Flyt skillelinjen på kortet')}</button><button type="button" data-work="revise-split">${ui('Ret adressevalg og indstillinger')}</button>`:payload.mode==='multi_split'?`<button type="button" data-work="revise-multi-split">${ui('Ret antal og kortindstillinger')}</button>`:''}<button data-work="apply-restructure" class="danger">${ui('Bekræft ændringen')}</button><button data-action="close">${ui('Annuller')}</button></div>`,I18n.language());
+  openDialog(`<h2>${ui(['split','multi_split'].includes(payload.mode)?'Bekræft opdeling':payload.mode==='interim'?'Bekræft midlertidigt kort':moving?'Bekræft flytning':'Bekræft sammenlægning')}</h2>${['split','multi_split'].includes(payload.mode)?this.splitSteps(2):''}<p>${ui('Kort')} ${preview.result.numbers.map(esc).join(', ')} → ${ui(moving&&payload.mode!=='interim'?'Kort':'nyt kort')} <b>${esc(preview.result.number||payload.number)}</b></p>${renumber?`<p>${renumber}</p>`:''}<p>${ui('{moving} adresser flyttes. {remaining} bliver tilbage.',{moving:preview.result.moving,remaining:preview.result.remaining})}</p>${geometry}${moving?`<p>${ui('Besøg efter ændringen: {source} på kilden og {target} på modtageren.',{source:preview.result.source_visits,target:preview.result.target_visits})}</p><p>${preview.result.reference_date?ui('Planlægningsdato: {date}',{date:fmt(preview.result.reference_date)}):ui('Ukendt planlægningsdato')}</p><p class="notice">${ui(payload.mode==='interim'?'Kortet får sit eget nummer og kan udleveres. Modtagerkortet ændres først efter aflevering og særskilt afslutning.':'Datoen styrer kortets alder i planlægningen. Gennemgange og S-13-historik ændres ikke.')}</p><p class="notice">${ui('Gennemgangshistorikken bevares. Kontrollér grænserne og genprint begge ændrede sider.')}</p>`:`<p class="notice">${ui(preview.result.warning)}</p>`}<label for="restructureConfirm">${ui('Skriv ÆNDR KORT for at fortsætte')}</label><input id="restructureConfirm" autocomplete="off"><div class="actions">${['split','multi_split'].includes(payload.mode)?`<button type="button" data-work="edit-partition">${ui('Redigér fælles grænser og historikkort')}</button>`:''}${payload.mode==='split'?`<button type="button" data-work="manual-split">${ui('Flyt skillelinjen på kortet')}</button><button type="button" data-work="revise-split">${ui('Ret adressevalg og indstillinger')}</button>`:payload.mode==='multi_split'?`<button type="button" data-work="revise-multi-split">${ui('Ret antal og kortindstillinger')}</button>`:''}<button data-work="apply-restructure" class="danger">${ui('Bekræft ændringen')}</button><button data-action="close">${ui('Annuller')}</button></div>`,I18n.language());
   this.restructureContext={page,generation:openDialog.generation,revision:state.revision};
   if(['split','multi_split'].includes(payload.mode))this.wireSplitPreviewMap(preview.result);
  },
@@ -105,7 +107,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   if(!Array.isArray(polygons)||polygons.length<2||!source)return '';
   const selected=new Set(payload.address_ids||[]),members=(source.geo_addresses||[]).filter(a=>Number.isFinite(a.lng)&&Number.isFinite(a.lat));
   const groups=multi?result.parts.map(p=>{const ids=new Set(p.address_ids);return members.filter(a=>ids.has(a.id));}):[members.filter(a=>selected.has(a.id)),members.filter(a=>!selected.has(a.id))];
-  const colors=multi?this.splitPalette(polygons.length):['#d18b35','#658ca7'],names=multi?result.parts.map((p,i)=>p.number||String(i+1)):[result.number||I18n.text('Nyt kort'),source.number];
+  const colors=multi?this.splitPalette(polygons.length):['#d18b35','#658ca7'],names=multi?result.parts.map((p,i)=>p.number||String(i+1)):[result.number||I18n.text('Nyt kort'),result.retained_number||source.number];
   const all=polygons.map((_,i)=>i),combined=multi?'Alle foreslåede kort':'Begge kortgrænser';
   const label=a=>a.label||[a.road,a.number,a.floor,a.door].filter(Boolean).join(' ');
   const map=(indices)=>{
@@ -165,6 +167,10 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
  },
  splitMapControls(prefix){return `<div class="toolbar"><button type="button" id="${prefix}In" aria-label="${esc(I18n.text('Zoom ind'))}">+</button><button type="button" id="${prefix}Out" aria-label="${esc(I18n.text('Zoom ud'))}">−</button><button type="button" id="${prefix}Fit">${ui('Vis hele området')}</button></div>`;},
  wireSplitControls(prefix,viewport){el(prefix+'In')?.addEventListener('click',()=>viewport.zoom(.8));el(prefix+'Out')?.addEventListener('click',()=>viewport.zoom(1.25));el(prefix+'Fit')?.addEventListener('click',viewport.reset);},
+ splitSteps(current){
+  const steps=['Antal og kortnumre','Grænser og adresser','Gennemse og bekræft'];
+  return `<ol class="splitSteps" ${I18n.attribute('aria','Trin i opdelingen')}>${steps.map((label,i)=>`<li ${i===current?'aria-current="step"':''}>${ui(label)}</li>`).join('')}</ol>`;
+ },
  partitionEditForm(){
   const pending=this.restructure,context=this.restructureContext,result=this.splitPreviewResult;
   if(this.restructureBusy||!['split','multi_split'].includes(pending?.mode)||!result||!context||page!==context.page||openDialog.generation!==context.generation||state.revision!==context.revision||!el('dialog').open)throw Error('Kontrollen er ikke længere gyldig. Åbn og kontrollér ændringen igen.');
@@ -186,16 +192,20 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   if(rings.reduce((n,r)=>n+r.length,parent.length)>1200)throw Error('For mange hjørner til manuel opdeling, eller ugyldigt antal kort.');
   const start=copy(rings),history=[],colors=multi?this.splitPalette(rings.length):['#d18b35','#658ca7'],names=multi?result.parts.map(p=>p.number):[result.number,source.number];
   const frame=this.splitMapFrame(parent),{x,y,shape}=frame;
-  const contains=(p,r)=>{let inside=false;for(let i=0;i<r.length;i++){const a=r[i],b=r[(i+1)%r.length],cross=(p[0]-a[0])*(b[1]-a[1])-(p[1]-a[1])*(b[0]-a[0]);if(Math.abs(cross)<1e-12&&dist(p,a,b)<=1e-7)return true;if((a[1]>p[1])!==(b[1]>p[1])&&p[0]<(b[0]-a[0])*(p[1]-a[1])/(b[1]-a[1])+a[0])inside=!inside;}return inside;};
+  const contains=(p,r)=>{let inside=false;for(let i=0;i<r.length;i++){const a=r[i],b=r[(i+1)%r.length],cross=(p[0]-a[0])*(b[1]-a[1])-(p[1]-a[1])*(b[0]-a[0]);if(Math.abs(cross)<1e-12&&p[0]>=Math.min(a[0],b[0])-1e-10&&p[0]<=Math.max(a[0],b[0])+1e-10&&p[1]>=Math.min(a[1],b[1])-1e-10&&p[1]<=Math.max(a[1],b[1])+1e-10)return true;if((a[1]>p[1])!==(b[1]>p[1])&&p[0]<(b[0]-a[0])*(p[1]-a[1])/(b[1]-a[1])+a[0])inside=!inside;}const near=poly=>poly.some((a,i)=>dist(p,a,poly[(i+1)%poly.length])<=1e-7+1e-12);return inside||near(parent)&&near(r);};
   const roads=(result.map_context||[]).map(r=>r.entity==='building'?`<polygon points="${shape(r.points)}" fill="#b9c3c4" fill-opacity=".4"/>`:`<polyline points="${shape(r.points)}" fill="none" stroke="${r.entity==='divider'?'#82b5d3':'#b4bdc4'}" stroke-width="2"/>`).join('');
   const {expected,confirm,split_line,edited_polygons,plan_only,...draft}=pending;
   const settings=multi?`<section class="settingsSection">${draft.new_cards.map((r,i)=>`<label for="partitionCardNumber${i}">${ui('Nyt kortnummer')} ${i+1}</label><input id="partitionCardNumber${i}" name="new_number_${i}" maxlength="30" required value="${esc(r.number||'')}"><label for="partitionCardName${i}">${ui('Navn på det nye kort')} ${i+1}</label><input id="partitionCardName${i}" name="new_name_${i}" maxlength="100" value="${esc(r.name||'')}">`).join('')}</section>`:`<section class="settingsSection"><label>${ui('Nyt kortnummer')}</label><input name="number" maxlength="30" required value="${esc(draft.number||'')}"><label>${ui('Navn på det nye kort')}</label><input name="name" maxlength="100" value="${esc(draft.name||'')}"><details><summary>${ui('Flere kortindstillinger')}</summary><label>${ui('Internt nummer · bogstaver og tal (valgfrit)')}</label><input name="internal_number" maxlength="30" pattern="[A-Za-z0-9]*" value="${esc(draft.internal_number||'')}"><label>${ui('Internt distriktskortnavn · valgfrit')}</label><input name="internal_name" maxlength="160" value="${esc(draft.internal_name||'')}"><div class="twocol"><div><label>${ui('Område')}</label><select name="area_id">${areaOptions(draft.area_id||'')}</select></div><div><label>${ui('Distriktstype')}</label><select name="kind">${['Ukendt','By','Land'].map(v=>`<option value="${v}" ${draft.kind===v?'selected':''}>${esc(I18n.text(v))}</option>`).join('')}</select></div></div><label>${ui('Farve på kortets grænse')}</label><input type="color" name="map_color" value="${esc(draft.map_color||cardColor(source))}"><label class="check"><input name="planned" type="checkbox" ${draft.planned?'checked':''}> ${ui('Distriktskort under opbygning')}</label></details></section>`;
-  openDialog(`<h2>${ui('Opdel distriktskort')}</h2><form data-work-form="partition-edit" data-mode="${pending.mode}" data-source="${esc(source.id)}"><input type="hidden" name="geometry"><div class="partitionSummary"><div id="partitionEditCounts" role="status"></div><div class="toolbar partitionTools" role="group" aria-label="${esc(I18n.text('Kortværktøjer'))}">${[['move','Flyt punkter'],['add','Tilføj punkt'],['remove','Fjern punkt'],['pan','Flyt kort'],...(!multi?[['houses','Vælg huse']]:[])].map(([value,label])=>`<button type="button" data-part-tool="${value}" aria-pressed="${value==='move'}">${ui(label)}</button>`).join('')}<button type="button" id="partitionEditUndo">${ui('Fortryd')}</button></div><p id="partitionToolHint" class="hint"></p></div><div class="partitionColumns"><section class="partitionCanvas"><svg id="partitionEditMap" viewBox="0 0 300 300" width="100%" style="max-height:62vh;display:block;touch-action:none" role="group" aria-label="${esc(I18n.text('Redigér fælles grænser og historikkort'))}"><g id="partitionEditTiles"></g><g id="partitionEditOverlay"></g></svg>${this.splitMapControls('partitionZoom')}${this.splitBackgroundOptions('partitionBackground')}<p class="hint">© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a></p><div id="partitionHouseActions" class="toolbar" hidden><button type="button" id="partitionApplyHouses">${ui('Beregn grænse fra valgte huse')}</button><button type="button" id="partitionCancelHouses">${ui('Annuller adressevalg')}</button></div><div id="partitionPlanWarnings">${(result.plan_warnings||[]).map(message=>`<p class="notice">${ui(message)}</p>`).join('')}${(result.plan_blockers||[]).map(message=>`<p class="notice warning" role="alert">${ui(message)}</p>`).join('')}</div><p id="partitionEditError" role="alert"></p></section><section class="partitionSettings"><label for="partitionOriginal">${ui('Område der skal beholde det oprindelige kortnummer')}</label><select id="partitionOriginal" name="original">${names.map((n,i)=>`<option value="${i}" ${i===original?'selected':''}>${ui('Område {number}',{number:i+1})} · ${esc(n)}</option>`).join('')}</select>${settings}<div class="toolbar"><button type="button" id="partitionEditReset">${ui('Nulstil grænser')}</button>${multi?'':`<button type="button" data-work="partition-addresses">${ui('Adresseliste og alternative forslag')}</button><button type="button" data-work="open-multi-split" data-id="${esc(source.id)}">${ui('Opdel i 3–20 kort')}</button>`}</div><p class="hint">${ui('Serveren kontrollerer grænser og adresser igen. Ingen kort ændres før endelig godkendelse.')}</p>${formEnd('Vis ændringen først')}</section></div></form>`,I18n.language());
+  openDialog(`<h2>${ui('Opdel distriktskort')}</h2>${this.splitSteps(1)}<form data-work-form="partition-edit" data-mode="${pending.mode}" data-source="${esc(source.id)}"><input type="hidden" name="geometry"><div class="partitionSummary"><div id="partitionEditCounts" role="status"></div><div class="toolbar partitionTools" role="group" aria-label="${esc(I18n.text('Kortværktøjer'))}">${[['move','Flyt punkter'],['add','Tilføj punkt'],['remove','Fjern punkt'],['pan','Flyt kort'],...(!multi?[['houses','Vælg huse']]:[])].map(([value,label])=>`<button type="button" data-part-tool="${value}" aria-pressed="${value==='move'}">${ui(label)}</button>`).join('')}<button type="button" id="partitionEditUndo">${ui('Fortryd')}</button></div><p id="partitionToolHint" class="hint"></p></div><div class="partitionColumns"><section class="partitionCanvas"><svg id="partitionEditMap" viewBox="0 0 300 300" width="100%" style="max-height:62vh;display:block;touch-action:none" role="group" aria-label="${esc(I18n.text('Redigér fælles grænser og historikkort'))}"><g id="partitionEditTiles"></g><g id="partitionEditOverlay"></g></svg>${this.splitMapControls('partitionZoom')}${this.splitBackgroundOptions('partitionBackground')}<p class="hint">© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a></p><div id="partitionHouseActions" class="toolbar" hidden><button type="button" id="partitionApplyHouses">${ui('Beregn grænse fra valgte huse')}</button><button type="button" id="partitionCancelHouses">${ui('Annuller adressevalg')}</button></div><div id="partitionPlanWarnings">${(result.plan_warnings||[]).map(message=>`<p class="notice">${ui(message)}</p>`).join('')}${(result.plan_blockers||[]).map(message=>`<p class="notice warning" role="alert">${ui(message)}</p>`).join('')}</div><p id="partitionEditError" role="alert"></p></section><section class="partitionSettings"><label for="partitionOriginal">${ui('Område der skal beholde historikken')}</label><select id="partitionOriginal" name="original">${names.map((n,i)=>`<option value="${i}" ${i===original?'selected':''}>${ui('Område {number}',{number:i+1})} · ${esc(n)}</option>`).join('')}</select>${this.retainedSplitNumber(source,draft)}${settings}<details id="partitionAddressReview"><summary>${ui('Husnumre på hvert kort')}</summary>
+   <p class="hint">${ui(multi?'Flyt en fælles grænse for at ændre, hvilket kort et hus tilhører.':'Brug Vælg huse for at flytte en hel adresse mellem de to kort.')}</p>
+   <label for="partitionAddressRegion">${ui('Vis husnumre for kort')}</label><select id="partitionAddressRegion"></select>
+   <label for="partitionAddressQuery">${ui('Find vej eller husnummer')}</label><input id="partitionAddressQuery" type="search" autocomplete="off">
+   <div id="partitionAddressRows" class="partitionAddressRows"></div></details><div class="toolbar"><button type="button" id="partitionEditReset">${ui('Nulstil grænser')}</button>${multi?'':`<button type="button" data-work="partition-addresses">${ui('Adresseliste og alternative forslag')}</button><button type="button" data-work="open-multi-split" data-id="${esc(source.id)}">${ui('Opdel i 3–20 kort')}</button>`}</div><p class="hint">${ui('Serveren kontrollerer grænser og adresser igen. Ingen kort ændres før endelig godkendelse.')}</p>${formEnd('Vis ændringen først')}</section></div></form>`,I18n.language());
   const form=el('dialog').querySelector('[data-work-form=partition-edit]'),svg=el('partitionEditMap'),keep=el('partitionOriginal'),entry={form,draft,revision:state.revision,generation:openDialog.generation,page,valid:false,rings:null};
   this.partitionEdit=entry;this.restructure=null;this.restructureContext=null;
-  const owners=()=>{const counts=rings.map(()=>0),ids=rings.map(()=>[]),houses=new Map(),coords=new Map();let valid=true;
-   for(const a of rows){const p=[a.lng,a.lat],hits=rings.map((r,i)=>contains(p,r)?i:-1).filter(i=>i>=0);if(hits.length!==1){valid=false;continue;}const i=hits[0],house=SplitSuggestions.houseKey(a),coord=key(p);if(houses.has(house)&&houses.get(house)!==i||coords.has(coord)&&coords.get(coord)!==i)valid=false;houses.set(house,i);coords.set(coord,i);counts[i]+=a.count;ids[i].push(a.id);}
-   return {counts,ids,valid:valid&&counts.every(n=>n>0)};
+  const owners=()=>{const counts=rings.map(()=>0),ids=rings.map(()=>[]),houses=new Map(),coords=new Map(),unplaced=[];let valid=true;
+   for(const a of rows){const p=[a.lng,a.lat],hits=rings.map((r,i)=>contains(p,r)?i:-1).filter(i=>i>=0);if(hits.length!==1){valid=false;unplaced.push(a.label||[a.road,a.number,a.floor,a.door].filter(Boolean).join(' '));continue;}const i=hits[0],house=SplitSuggestions.houseKey(a),coord=key(p);if(houses.has(house)&&houses.get(house)!==i||coords.has(coord)&&coords.get(coord)!==i)valid=false;houses.set(house,i);coords.set(coord,i);counts[i]+=a.count;ids[i].push(a.id);}
+   return {counts,ids,unplaced,valid:valid&&counts.every(n=>n>0)};
   };
   const outerRedundant=(p,r)=>{if(!fixed(p))return false;const i=r.findIndex(q=>key(q)===key(p));if(i<0||r.length<=3)return false;const a=r[(i+r.length-1)%r.length],b=r[(i+1)%r.length];return fixed(a)&&fixed(b)&&dist(p,a,b)<=1e-10;};
   const topology=()=>{const vertices=new Map(),edges=new Map();
@@ -211,6 +221,33 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
    for(let j=0;j<queue.length;j++){const a=rowById.get(queue[j]);group.push(a.id);for(const [tag,map,k] of [['h',byHouse,SplitSuggestions.houseKey(a)],['c',byCoordinate,a.lng+','+a.lat]]){const visit=tag+':'+k;if(visitedKeys.has(visit))continue;visitedKeys.add(visit);for(const id of map.get(k)||[])if(unassigned.delete(id))queue.push(id);}}
    const index=houseGroups.length;houseGroups.push(group);for(const id of group)houseIndex.set(id,index);
   }
+  const review=el('partitionAddressReview'),region=el('partitionAddressRegion'),query=el('partitionAddressQuery'),reviewRows=el('partitionAddressRows');
+  let reviewState=null;
+  const paintAddressReview=()=>{
+   if(!review.open||!reviewState)return;
+   const {actual,labels}=reviewState;
+   const index=Number(region.value||0),ids=new Set(actual.ids[index]||[]);
+   const options=labels.map((label,i)=>`<option value="${i}" ${i===index?'selected':''}>${esc(label)}</option>`).join('');
+   if(region.dataset.labels!==JSON.stringify(labels)){region.innerHTML=options;region.dataset.labels=JSON.stringify(labels);}
+   const term=query.value.trim().toLocaleLowerCase();
+   const label=a=>a.label||[a.road,a.number,a.floor,a.door].filter(Boolean).join(' ');
+   const eligible=houseDraft?[...rowById.values()]:(actual.ids[index]||[]).map(id=>rowById.get(id));
+   const matched=eligible.filter(a=>label(a).toLocaleLowerCase().includes(term));
+   const unique=houseDraft?[...new Map(matched.map(a=>[houseIndex.get(a.id),a])).values()]:matched;
+   const rows=unique.slice(0,100).map(a=>houseDraft?
+    `<li><label class="check"><input type="checkbox" data-review-house="${houseIndex.get(a.id)}" ${(index===newRegion()?houseDraft.has(a.id):!houseDraft.has(a.id))?'checked':''} ${houseBusy?'disabled':''}> ${esc(label(a))}</label></li>`:
+    `<li>${esc(label(a))}</li>`).join('');
+   reviewRows.innerHTML=`<p class="hint" role="status">${ui('{count} adresser',{count:ids.size})}${unique.length>100?' · '+ui('Viser de første 100. Brug søgning til at afgrænse listen.'):''}</p>${rows?`<ul>${rows}</ul>`:`<p>${ui('Ingen adresser matcher.')}</p>`}`;
+  };
+  review.addEventListener('toggle',paintAddressReview);
+  region.addEventListener('change',paintAddressReview);
+  query.addEventListener('input',paintAddressReview);
+  reviewRows.addEventListener('change',event=>{
+   const index=event.target.dataset.reviewHouse;
+   if(index===undefined||!houseDraft)return;
+   toggleHouse(Number(index));
+   reviewRows.querySelector(`[data-review-house="${index}"]`)?.focus({preventScroll:true});
+  });
   const newRegion=()=>Number(keep.value)===0?1:0;
   const live=()=>entry.form.isConnected&&entry.generation===openDialog.generation&&entry.revision===state.revision&&entry.page===page&&el('dialog').open;
   const toolHints={move:'Træk et punkt for at flytte grænsen.',add:'Klik på et plus på den fælles grænse.',remove:'Klik på et punkt for at fjerne det, hvis grænsen kan bevares.',pan:'Træk kortet for at flytte udsnittet.',houses:'Klik på huse for at flytte dem mellem de to kort. Beregn derefter en ny grænse.'};
@@ -218,7 +255,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   let symbolScale=1;
   const scaleSymbols=()=>{for(const node of svg.querySelectorAll('[data-part-symbol]'))node.setAttribute('transform',`translate(${node.dataset.x} ${node.dataset.y}) scale(${symbolScale}) translate(${-Number(node.dataset.x)} ${-Number(node.dataset.y)})`);};
   const paint=()=>{
-   const actual=owners(),labels=names.slice(),chosen=Number(keep.value);if(multi){for(let i=1;i<labels.length;i++)labels[i]=form.elements['new_number_'+(i-1)].value.trim()||I18n.text('Nyt kort')+' '+i;}else labels[0]=form.elements.number.value.trim()||I18n.text('Nyt kort');[labels[original],labels[chosen]]=[labels[chosen],labels[original]];
+   const actual=owners(),labels=names.slice(),chosen=Number(keep.value);if(multi){for(let i=1;i<labels.length;i++)labels[i]=form.elements['new_number_'+(i-1)].value.trim()||I18n.text('Nyt kort')+' '+i;}else labels[0]=form.elements.number.value.trim()||I18n.text('Nyt kort');labels[original]=form.elements.retained_number.value.trim()||source.number;[labels[original],labels[chosen]]=[labels[chosen],labels[original]];
    const owner=houseDraft?{ids:[[],[]],counts:[0,0]}:actual;
    if(houseDraft)for(const a of rows){const i=houseDraft.has(a.id)?newRegion():chosen;owner.ids[i].push(a.id);owner.counts[i]+=a.count;}
    handles=topology();
@@ -236,10 +273,11 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
    el('partitionApplyHouses').disabled=houseBusy||!houseDraft||owner.counts.some(n=>n<=0);
    el('partitionCancelHouses').disabled=houseBusy;keep.disabled=houseBusy||tool==='houses';
    el('partitionEditReset').disabled=houseBusy;
-   el('partitionEditCounts').innerHTML=owner.counts.map((n,i)=>`<div class="partitionCount" style="border-color:${colors[i]}"><span>${ui('Kort')} ${esc(labels[i])}</span><b>${ui('{count} besøg',{count:n})}</b>${i===chosen?`<small>${ui('Beholder kortnummer og udleveringer')}</small>`:''}</div>`).join('');
+   el('partitionEditCounts').innerHTML=owner.counts.map((n,i)=>`<div class="partitionCount" style="border-color:${colors[i]}"><span>${ui('Kort')} ${esc(labels[i])}</span><b>${ui('{count} besøg',{count:n})}</b>${i===chosen?`<small>${ui('Beholder historik og udleveringer')}</small>`:''}</div>`).join('');
+   reviewState={actual:owner,labels};paintAddressReview();
    const ordered=copy(rings);[ordered[original],ordered[chosen]]=[ordered[chosen],ordered[original]];
    entry.rings=ordered;entry.address_ids=multi?[]:actual.ids[newRegion()];entry.valid=actual.valid&&!(result.plan_blockers||[]).length&&!houseDraft&&!houseBusy&&rings.reduce((n,r)=>n+r.length,parent.length)<=1200;
-   form.elements.geometry.value=JSON.stringify(ordered);el('partitionEditError').textContent=houseError||(houseDraft?I18n.text('Beregn en ny grænse for at bruge det ændrede adressevalg.'):actual.valid?'':I18n.text('Hver adresse skal ligge på præcis ét kort, og alle adresser i samme hus skal blive samlet.'));
+   form.elements.geometry.value=JSON.stringify(ordered);el('partitionEditError').textContent=houseError||(houseDraft?I18n.text('Beregn en ny grænse for at bruge det ændrede adressevalg.'):actual.valid?'':actual.unplaced.length?I18n.format('Flyt en fælles grænse, så adresserne ligger på ét kort. Kontrollér {count} adresser, bl.a. {addresses}.',{count:actual.unplaced.length,addresses:actual.unplaced.slice(0,5).join(', ')}):I18n.text('Hver adresse skal ligge på præcis ét kort, og alle adresser i samme hus skal blive samlet.'));
    form.querySelector('button.primary').disabled=!entry.valid;el('partitionEditUndo').disabled=houseBusy||!!houseDraft||!history.length;
   };
   const snapshot=()=>{history.push({rings:copy(rings),keep:keep.value});if(history.length>30)history.shift();};
@@ -382,10 +420,10 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   el('partitionCancelHouses').addEventListener('click',()=>chooseTool('move'));
   el('partitionEditUndo').addEventListener('click',()=>{if(history.length&&!houseDraft){const previous=history.pop();rings=previous.rings;keep.value=previous.keep;selectedVertex=null;paint();}});
   el('partitionEditReset').addEventListener('click',()=>{snapshot();rings=copy(start);houseDraft=null;houseError='';tool='move';selectedVertex=null;keep.value=String(original);paint();});
-  keep.addEventListener('change',paint);if(multi)for(const number of form.querySelectorAll('[name^=new_number_]'))number.addEventListener('input',paint);if(!multi)form.elements.number.addEventListener('input',paint);paint();
+  keep.addEventListener('change',paint);form.elements.retained_number.addEventListener('input',paint);if(multi)for(const number of form.querySelectorAll('[name^=new_number_]'))number.addEventListener('input',paint);if(!multi)form.elements.number.addEventListener('input',paint);paint();
  },
  partitionEditPayload(entry){
-  const payload={...entry.draft,edited_polygons:entry.rings};
+  const payload={...entry.draft,edited_polygons:entry.rings,retained_number:entry.form.elements.retained_number.value};
   if(payload.mode==='multi_split'){const fields=new FormData(entry.form);payload.new_cards=payload.new_cards.map((r,i)=>({...r,number:fields.get('new_number_'+i),name:fields.get('new_name_'+i)}));}if(payload.mode==='split'&&entry.address_ids?.length)payload.address_ids=entry.address_ids;
   if(payload.mode==='split'){const fields=new FormData(entry.form);for(const key of ['number','name','internal_number','internal_name','area_id','kind','map_color'])payload[key]=fields.get(key);payload.planned=fields.has('planned');}
   return payload;
@@ -516,7 +554,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
  },
  visitIsUpcoming(v){return v.date>state.today||v.date===state.today&&!!v.scheduled;},
  visitLabel(v){return this.visitIsUpcoming(v)?'Planlagt KTM-besøg':'Tidligere KTM-besøg';},
- visitMarkers(months,step,left=55,print=false,start,end){
+ visitMarkers(months,step,left=55,print=false,start,end,right=642,showDate=false,baseline=211){
   const visits=this.chartVisits(months,start,end),past=visits.filter(v=>!this.visitIsUpcoming(v)),last=past.at(-1),previous=past.at(-2),next=visits.find(v=>this.visitIsUpcoming(v));
   const tx=key=>esc(print?key:I18n.text(key));
   const markerX=(v,d)=>left+(months.findIndex(m=>m.key===v.date.slice(0,7))+(d.getUTCDate()-.5)/new Date(Date.UTC(d.getUTCFullYear(),d.getUTCMonth()+1,0)).getUTCDate())*step;
@@ -526,9 +564,9 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
    if(!Number.isFinite(d.getTime()))return '';
    const x=markerX(v,d),future=this.visitIsUpcoming(v),color=future?'#42a89c':v===last?'#c69a25':'#d1a534';
    const label=tx(v===last?'Sidste KTM besøg':v===next?'Næste KTM-besøg':future?'Planlagt KTM-besøg':v===previous?'Forrige KTM-besøg':'Tidligere KTM-besøg');
-   const textX=Math.min(642,Math.max(112,x)),free=labels.findIndex(previous=>previous===null||textX-previous>130),row=free===-1?labels.length-1:free;
+   const textX=Math.min(right,Math.max(showDate?88:112,x)),free=labels.findIndex(previous=>previous===null||textX-previous>(showDate?170:130)),row=free===-1?labels.length-1:free;
    if(free!==-1)labels[free]=textX;
-   return `<g data-ktm-marker="${future?'scheduled':'previous'}"><title>${label} · ${fmt(v.date)}</title><line x1="${x}" y1="51" x2="${x}" y2="211" stroke="${color}" stroke-width="2" ${future?'stroke-dasharray="5 4"':''}/><path d="M${x-4} 53L${x} 46L${x+4} 53" fill="none" stroke="${color}" stroke-width="2"/>${free!==-1||v===last||v===next?`<text x="${textX}" y="${13+row*13}" text-anchor="middle" fill="currentColor" font-size="10">${label}</text>`:''}</g>`;
+   return `<g data-ktm-marker="${future?'scheduled':'previous'}"><title>${label} · ${fmt(v.date)}</title><line x1="${x}" y1="51" x2="${x}" y2="${baseline}" stroke="${color}" stroke-width="2" ${future?'stroke-dasharray="5 4"':''}/><path d="M${x-4} 53L${x} 46L${x+4} 53" fill="none" stroke="${color}" stroke-width="2"/>${free!==-1||v===last||v===next?`<text x="${textX}" y="${13+row*13}" text-anchor="middle" fill="currentColor" font-size="10">${label}${showDate?' · '+fmt(v.date):''}</text>`:''}</g>`;
   }).join('');
  },
  visitDates(months,print=false,start,end){
@@ -585,7 +623,129 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   const label=(key,params)=>`data-ui="${esc(key)}" data-ui-params="${esc(JSON.stringify(params))}" lang="${I18n.language()}"`;
   const value=(m,previous)=>!previous&&m.future?ui('Ikke begyndt'):previous&&m.previousCount===null?ui('Ingen registreringer'):ui('{count} registreret',{count:previous?m.previousCount:m.count});
   const range=(from,to)=>`${fmt(from)}–${fmt(to)}`;
-  return `<div class="reportchart monthlyComparison"><div class="between"><div><span class="eyebrow">${ui('UDVIKLING')}</span><h3>${ui('Gennemgange pr. måned')}</h3></div><span class="trendPeriod">${esc(labelPeriod)}</span></div><p class="comparisonLegend"><span><i class="comparisonCurrent" aria-hidden="true"></i>${ui(currentLabel)}</span><span><i class="comparisonPrevious" aria-hidden="true"></i>${ui('Samme måned sidste år')}</span></p><svg viewBox="0 0 760 270" role="img" ${I18n.attribute('aria','Månedlige gennemgange sammenlignet med sidste år. Datoer og tal findes i tabellen.')}><line x1="45" y1="210" x2="720" y2="210" stroke="#405364"/>${months.map((m,i)=>{const bar=Math.min(19,step*.3),center=55+(i+.5)*step;return [m.count,m.previousCount].map((n,j)=>{const x=center+(j?2:-bar-2),h=(n||0)/max*140,missing=n===null;return `${!missing?`<rect data-comparison="${j?'previous':'current'}" data-month="${m.key}" data-count="${n}" x="${x}" y="${210-h}" width="${bar}" height="${h}" rx="3" fill="${j?'#e1ab71':'#7cb8e4'}"/>`:''}<text x="${x+bar/2}" y="${missing?201:201-h}" text-anchor="middle" font-size="10" fill="${j?'#e1ab71':'#b6cbdd'}">${missing?(!j&&m.future?'–':'?'):n}</text>`;}).join('')+`<text x="${center}" y="235" text-anchor="middle" font-size="10" fill="#9cafbf" ${label(m.label,{year:m.year})}>${esc(I18n.format(m.label,{year:m.year}))}</text>`;}).join('')}${this.visitMarkers(months,step,55,false,start,end)}</svg>${this.visitDates(months,false,start,end)}${!months.some(m=>m.count||m.previousCount)?`<p class="hint chartEmpty">${ui('Ingen gennemgange registreret i denne periode endnu.')}</p>`:''}<details class="chartData"><summary>${ui('Vis månedstallene som tabel')}</summary><p class="hint">${ui('? betyder ingen registreringer i sammenligningsperioden. Historik kan mangle; det er ikke en bekræftelse af nul gennemgange. Alle tal er gemte registreringer, også for arkiverede kort.')}</p><div class="tablewrap"><table><thead><tr><th>${ui('Måned')}</th><th>${ui(currentLabel)}</th><th>${ui('Samme måned sidste år')}</th></tr></thead><tbody>${months.map(m=>`<tr data-comparison-row="${m.key}"><td><span ${label(m.label,{year:m.year})}>${esc(I18n.format(m.label,{year:m.year}))}</span></td><td>${value(m,false)}${!m.future?`<small>${range(m.from,m.to)}</small>`:''}</td><td>${value(m,true)}<small>${range(m.previousFrom,m.previousTo)}</small></td></tr>`).join('')}</tbody></table></div></details></div>`;
+  return `<div class="reportchart monthlyComparison"><div class="between"><div><span class="eyebrow">${ui('UDVIKLING')}</span><h3>${ui('Gennemgange pr. måned')}</h3></div><div class="actions"><span class="trendPeriod">${esc(labelPeriod)}</span><button type="button" data-work="history-trend">${ui('Vis flere års historik')}</button></div></div><p class="comparisonLegend"><span><i class="comparisonCurrent" aria-hidden="true"></i>${ui(currentLabel)}</span><span><i class="comparisonPrevious" aria-hidden="true"></i>${ui('Samme måned sidste år')}</span></p><svg viewBox="0 0 760 270" role="img" ${I18n.attribute('aria','Månedlige gennemgange sammenlignet med sidste år. Datoer og tal findes i tabellen.')}><line x1="45" y1="210" x2="720" y2="210" stroke="#405364"/>${months.map((m,i)=>{const bar=Math.min(19,step*.3),center=55+(i+.5)*step;return [m.count,m.previousCount].map((n,j)=>{const x=center+(j?2:-bar-2),h=(n||0)/max*140,missing=n===null;return `${!missing?`<rect data-comparison="${j?'previous':'current'}" data-month="${m.key}" data-count="${n}" x="${x}" y="${210-h}" width="${bar}" height="${h}" rx="3" fill="${j?'#e1ab71':'#7cb8e4'}"/>`:''}<text x="${x+bar/2}" y="${missing?201:201-h}" text-anchor="middle" font-size="10" fill="${j?'#e1ab71':'#b6cbdd'}">${missing?(!j&&m.future?'–':'?'):n}</text>`;}).join('')+`<text x="${center}" y="235" text-anchor="middle" font-size="10" fill="#9cafbf" ${label(m.label,{year:m.year})}>${esc(I18n.format(m.label,{year:m.year}))}</text>`;}).join('')}${this.visitMarkers(months,step,55,false,start,end)}</svg>${this.visitDates(months,false,start,end)}${!months.some(m=>m.count||m.previousCount)?`<p class="hint chartEmpty">${ui('Ingen gennemgange registreret i denne periode endnu.')}</p>`:''}<details class="chartData"><summary>${ui('Vis månedstallene som tabel')}</summary><p class="hint">${ui('? betyder ingen registreringer i sammenligningsperioden. Historik kan mangle; det er ikke en bekræftelse af nul gennemgange. Alle tal er gemte registreringer, også for arkiverede kort.')}</p><div class="tablewrap"><table><thead><tr><th>${ui('Måned')}</th><th>${ui(currentLabel)}</th><th>${ui('Samme måned sidste år')}</th></tr></thead><tbody>${months.map(m=>`<tr data-comparison-row="${m.key}"><td><span ${label(m.label,{year:m.year})}>${esc(I18n.format(m.label,{year:m.year}))}</span></td><td>${value(m,false)}${!m.future?`<small>${range(m.from,m.to)}</small>`:''}</td><td>${value(m,true)}<small>${range(m.previousFrom,m.previousTo)}</small></td></tr>`).join('')}</tbody></table></div></details></div>`;
+ },
+ historyTrendMonths(years){
+  const current=new Date(state.today+'T12:00:00Z');
+  const first=new Date(Date.UTC(current.getUTCFullYear(),current.getUTCMonth()-years*12+1,1));
+  const next=(state.visits||[]).filter(v=>this.visitIsUpcoming(v)&&this.reportDay(v.date,'9999-12-31')).sort((a,b)=>cmp(a.date,b.date))[0];
+  const last=new Date((next?.date||state.today)+'T12:00:00Z');
+  const start=first.toISOString().slice(0,10),end=next?.date||state.today,counts=new Map(),returns=new Map();
+  for(const entry of state.completions||[]){
+   if(!this.reportDay(entry.date))continue;
+   const key=entry.date.slice(0,7);
+   counts.set(key,(counts.get(key)||0)+1);
+  }
+  for(const loan of state.loans||[]){
+   if(!this.reportDay(loan.returned)||!this.reportDay(loan.assigned)||loan.returned<loan.assigned)continue;
+   const key=loan.returned.slice(0,7),month=returns.get(key)||{days:0,count:0};
+   month.days+=dayDiff(loan.returned,loan.assigned);month.count++;returns.set(key,month);
+  }
+  const names=['jan','feb','mar','apr','maj','jun','jul','aug','sep','okt','nov','dec'];
+  const length=(last.getUTCFullYear()-first.getUTCFullYear())*12+last.getUTCMonth()-first.getUTCMonth()+1;
+  const months=Array.from({length},(_,index)=>{
+   const date=new Date(Date.UTC(first.getUTCFullYear(),first.getUTCMonth()+index,1)),key=date.toISOString().slice(0,7);
+   const future=key>state.today.slice(0,7),previousKey=(date.getUTCFullYear()-1)+key.slice(4),previous=counts.get(previousKey);
+   const count=future?null:counts.get(key)||0,loans=returns.get(key);
+   const comparison=future||key===state.today.slice(0,7)||previous===undefined?'unknown':count>previous?'above':count<previous?'below':'same';
+   return {key,label:names[date.getUTCMonth()]+' {year}',year:key.slice(2,4),count,comparison,average:loans?Math.round(loans.days/loans.count):null};
+  });
+  return {months,start,end};
+ },
+ openHistoryTrend(){
+  const comparisons={above:'Flere end samme måned sidste år',below:'Færre end samme måned sidste år',same:'Samme antal som sidste år',unknown:'Ingen sammenligning'};
+  const controls=`<div class="historyTrendControls toolbar"><label>${ui('Historikperiode')} <select id="historyTrendYears">${[3,5,10].map(years=>`<option value="${years}">${ui('{count} år',{count:years})}</option>`).join('')}</select></label>
+   <div class="actions"><button type="button" data-trend-move="older">${ui('Ældre måneder')}</button><button type="button" data-trend-move="newer">${ui('Nyere måneder')}</button></div>
+   <div class="actions"><button type="button" data-trend-zoom="out" ${I18n.attribute('aria','Zoom ud')}>−</button><button type="button" data-trend-zoom="in" ${I18n.attribute('aria','Zoom ind')}>+</button></div></div>`;
+  openDialog(`<section class="historyTrend"><h2>${ui('Gennemgange over flere år')}</h2>${controls}
+   <p class="historyTrendLegend">${Object.entries(comparisons).map(([comparison,label])=>`<span data-comparison="${comparison}"><i aria-hidden="true"></i>${ui(label)}</span>`).join('')}</p>
+   <div id="historyTrendScroll" tabindex="0" role="region" ${I18n.attribute('aria','Rul gennem historikken')}></div>
+   <div id="historyTrendDetails" role="status">${ui('Vælg en måned i grafen for at se detaljer.')}</div>
+   <p class="hint">${ui('Diagrammet viser gemte gennemgange. Ældre historik kan mangle.')}</p><div id="historyTrendData"></div></section>`,I18n.language());
+  const years=el('historyTrendYears'),scroll=el('historyTrendScroll'),data=el('historyTrendData');
+  const details=el('historyTrendDetails');
+  const dialog=scroll.closest('.historyTrend'),zoomIn=dialog.querySelector('[data-trend-zoom="in"]'),zoomOut=dialog.querySelector('[data-trend-zoom="out"]');
+  const older=dialog.querySelector('[data-trend-move="older"]'),newer=dialog.querySelector('[data-trend-move="newer"]');
+  const steps=[36,56,86];
+  const info=m=>m.average===null?I18n.text('Ingen data'):m.average===1?I18n.text('1 dag'):I18n.format('{count} dage',{count:m.average});
+  const monthLabel=m=>I18n.format(m.label,{year:m.year});
+  const countText=m=>m.count??'–';
+  let zoom=1,span,selected='',keyboardMonth='';
+  const paintDetails=()=>{
+   const month=span.months.find(m=>m.key===selected);
+   details.innerHTML=month?`<strong>${esc(monthLabel(month))}</strong><dl><div><dt>${ui('Gennemgange')}</dt><dd>${countText(month)}</dd></div><div><dt>${ui('Gennemsnitlig udlånstid')}</dt><dd>${esc(info(month))}</dd></div><div><dt>${ui('Sammenligning med sidste år')}</dt><dd>${ui(comparisons[month.comparison])}</dd></div></dl>`:ui('Vælg en måned i grafen for at se detaljer.');
+  };
+  const activateMonth=node=>{
+   const previous=scroll.querySelector('[aria-pressed="true"]');
+   previous?.setAttribute('aria-pressed','false');
+   const key=node.dataset.trendMonth;
+   selected=selected===key?'':key;
+   node.setAttribute('aria-pressed',String(!!selected));
+   paintDetails();
+  };
+  const controlsState=()=>{
+   older.disabled=scroll.scrollLeft<=1;
+   newer.disabled=scroll.scrollLeft+scroll.clientWidth>=scroll.scrollWidth-1;
+   zoomIn.disabled=zoom===steps.length-1;
+   zoomOut.disabled=zoom===0;
+  };
+  const paint=zoomOnly=>{
+   if(!zoomOnly)span=this.historyTrendMonths(Number(years.value));
+   const step=steps[zoom],{months,start,end}=span,left=18,width=months.length*step+left*2;
+   if(!months.some(m=>m.key===selected))selected='';
+   if(!zoomOnly||!months.some(m=>m.key===keyboardMonth))keyboardMonth=months.at(-1)?.key||'';
+   const max=Math.max(1,...months.map(m=>m.count||0)),baseline=328;
+   scroll.innerHTML=`<svg width="${width}" height="370" viewBox="0 0 ${width} 370" role="group" ${I18n.attribute('aria','Gennemgange pr. måned. Tallene findes også i tabellen nedenfor.')}><line x1="${left}" y1="${baseline}" x2="${width-left}" y2="${baseline}" stroke="currentColor" opacity=".4"/>
+    ${months.map((m,i)=>{
+     const center=left+(i+.5)*step,h=(m.count||0)/max*253,bar=Math.min(35,step*.55);
+     return `<g data-trend-month="${m.key}" data-comparison="${m.comparison}" role="button" aria-label="${esc(monthLabel(m))}" aria-controls="historyTrendDetails" aria-pressed="${m.key===selected}" tabindex="${m.key===keyboardMonth?'0':'-1'}">
+      <rect class="historyTrendHit" x="${center-step/2+1}" y="59" width="${step-2}" height="297" rx="3" fill="transparent"/>
+      ${m.count===null?'':`<rect class="historyTrendBar" x="${center-bar/2}" y="${baseline-h}" width="${bar}" height="${h}" rx="3"/>`}
+      <text x="${center}" y="${baseline-8-h}" class="historyTrendCount">${countText(m)}</text>
+      <text x="${center}" y="350" class="historyTrendMonth">${esc(monthLabel(m))}</text></g>`;
+    }).join('')}${this.visitMarkers(months,step,left,false,start,end,width-left-70,true,baseline+1)}</svg>`;
+   if(!zoomOnly){
+    paintDetails();
+    data.innerHTML=this.visitDates(months,false,start,end)+`<details class="chartData"><summary>${ui('Vis månedstallene som tabel')}</summary><div class="tablewrap"><table><thead><tr><th>${ui('Måned')}</th><th>${ui('Gennemgange')}</th><th>${ui('Gennemsnitlig udlånstid')}</th><th>${ui('Sammenligning med sidste år')}</th></tr></thead><tbody>${months.map(m=>`<tr><td>${esc(monthLabel(m))}</td><td>${countText(m)}</td><td>${esc(info(m))}</td><td>${ui(comparisons[m.comparison])}</td></tr>`).join('')}</tbody></table></div></details>`;
+   }
+  };
+  scroll.addEventListener('focusin',event=>{
+   const node=event.target.closest('[data-trend-month]');
+   if(!node)return;
+   scroll.querySelector('[data-trend-month][tabindex="0"]')?.setAttribute('tabindex','-1');
+   node.setAttribute('tabindex','0');keyboardMonth=node.dataset.trendMonth;
+  });
+  scroll.addEventListener('click',event=>{
+   const node=event.target.closest('[data-trend-month]');
+   if(node)activateMonth(node);
+  });
+  scroll.addEventListener('keydown',event=>{
+   const node=event.target.closest('[data-trend-month]');
+   if(!node)return;
+   if(event.key==='Enter'||event.key===' '){event.preventDefault();activateMonth(node);return;}
+   if(event.key==='ArrowLeft'||event.key==='ArrowRight'){
+    event.preventDefault();
+    const neighbor=event.key==='ArrowLeft'?node.previousElementSibling:node.nextElementSibling;
+    if(neighbor?.hasAttribute('data-trend-month'))neighbor.focus();
+   }
+  });
+  const latest=()=>{scroll.scrollLeft=scroll.scrollWidth;controlsState();};
+  const move=direction=>{scroll.scrollLeft+=direction*Math.max(steps[zoom],scroll.clientWidth-steps[zoom]);controlsState();};
+  const scale=direction=>{
+   const center=(scroll.scrollLeft+scroll.clientWidth/2-18)/steps[zoom],atEnd=newer.disabled;
+   zoom+=direction;paint(true);
+   if(atEnd)latest();else{scroll.scrollLeft=18+center*steps[zoom]-scroll.clientWidth/2;controlsState();}
+  };
+  years.addEventListener('change',()=>{paint(false);latest();});
+  zoomOut.addEventListener('click',()=>scale(-1));zoomIn.addEventListener('click',()=>scale(1));
+  older.addEventListener('click',()=>move(-1));newer.addEventListener('click',()=>move(1));
+  scroll.addEventListener('scroll',controlsState,{passive:true});
+  if(typeof ResizeObserver==='function'){
+   const observer=new ResizeObserver(()=>{if(scroll.isConnected)controlsState();else observer.disconnect();});
+   observer.observe(scroll);
+   scroll.closest('dialog').addEventListener('close',()=>observer.disconnect(),{once:true});
+  }
+  paint(false);latest();
  },
  weekdays:['Mandag','Tirsdag','Onsdag','Torsdag','Fredag','Lørdag','Søndag'],
  recurrenceField(n){
@@ -597,7 +757,8 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
    <div data-task-frequency="dates" ${frequency==='dates'?'':'hidden'}><label>${ui('Faste datoer (ÅÅÅÅ-MM-DD, én pr. linje)')}<textarea name="repeat_dates" rows="3">${esc((r.dates||[]).join('\n'))}</textarea></label></div>${this.taskSchedule(n)}`;
  },
 
- actionableTasks(){return (state?.notes||[]).filter(n=>!n.resolved&&n.entity!=='activity'&&(!n.recurrence||n.recurrence.next_due<=state.today));},
+ taskIsOpen(note){return !note.resolved&&note.entity!=='activity'&&(!note.recurrence?.next_due||note.recurrence.next_due<=state.today);},
+ actionableTasks(){return (state?.notes||[]).filter(note=>this.taskIsOpen(note));},
  myOpenTasks(){return state?.profile&&ProfilesUI.pageAllowed('Opgaver')?this.actionableTasks().filter(n=>n.assignee_self===true&&!n.ignored&&n.task!==false):[];},
  myTasksWelcome(count=this.myOpenTasks().length){
   if(!state?.profile||!ProfilesUI.pageAllowed('Opgaver')||!Number.isInteger(count)||count<=0)return '';
@@ -646,6 +807,46 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   const label={weekly:'Ugentligt',monthly:'Månedligt',first:'Første dag i måneden',last:'Sidste dag i måneden',dates:'Faste datoer'}[r.frequency];
   return `<p class="hint">${r.frequency==='weekly'?ui('Ugentligt · {day}',{day:I18n.text(this.weekdays[r.weekday])}):ui(label)} · ${ui('Næste gang: {date}',{date:fmt(r.next_due)})}${r.next_due<=state.today?' · '+ui('Forfalden'):''}</p>`;
  },
+ taskDestinations(){
+  if(state.profile&&typeof ProfilesUI==='undefined')return [];
+  const allowed=[];
+  if(!state.profile||ProfilesUI.settingsAllowed?.('data'))allowed.push(['backup','Åbn indstillinger for sikkerhedskopi']);
+  if(state.address_task?.available&&(!state.profile||ProfilesUI.canAction('address.task.configure')))
+   allowed.push(['address-check','Indstil automatisk adressekontrol']);
+  return allowed;
+ },
+ taskDestinationField(note){
+  if(note.followup_key)return '';
+  const choices=this.taskDestinations();
+  if(!choices.length||(note.task_target&&!choices.some(([key])=>key===note.task_target)))return '';
+  const options=choices.map(([key,label])=>`<option value="${key}" ${key===note.task_target?'selected':''} data-ui="${esc(label)}">${esc(I18n.text(label))}</option>`).join('');
+  return `<label for="taskDestination">${ui('Genvej fra opgaven')}</label><select name="task_target" id="taskDestination">
+   <option value="" data-ui="Ingen genvej">${esc(I18n.text('Ingen genvej'))}</option>${options}</select>`;
+ },
+ taskDestinationButton(note){
+  const destination=note.task_target&&this.taskDestinations().find(([key])=>key===note.task_target);
+  if(destination)return `<button type="button" data-work="task-destination" data-id="${esc(note.id)}">${ui(destination[1])}</button>`;
+  if(note.followup_key&&(!state.profile||typeof ProfilesUI!=='undefined'&&ProfilesUI.pageAllowed?.('Opfølgninger')))
+   return `<button type="button" data-work="task-destination" data-id="${esc(note.id)}">${ui('Åbn tilknyttet opfølgning')}</button>`;
+  return '';
+ },
+ async openTaskDestination(id){
+  const note=state.notes.find(row=>row.id===id);
+  if(!note||state.profile&&!ProfilesUI.pageAllowed('Opgaver'))return;
+  const destination=note.task_target&&this.taskDestinations().find(([key])=>key===note.task_target);
+  if(destination?.[0]==='backup'){await this.handle('backup-settings',{});return;}
+  if(destination?.[0]==='address-check'){
+   if(!SettingsViewDrafts.canLeave()||page==='Kortopsætning'&&!GeoUI.canLeave())return;
+   await closeRequested();
+   if(!el('dialog').open)this.addressTaskForm();
+   return;
+  }
+  if(!note.followup_key||state.profile&&!ProfilesUI.pageAllowed('Opfølgninger'))return;
+  let category;
+  try{[category]=JSON.parse(note.followup_key);}catch{return;}
+  if(!['checks','reprint','loans','addresses'].includes(category))return;
+  await this.openFollowups(category,note.followup_key);
+ },
  taskButton(n){
   const future=n.recurrence&&n.recurrence.next_due>state.today;
   const label=future?'Ikke forfalden':n.resolved?'Genåbn':'Marker udført eller svar';
@@ -654,9 +855,9 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   return '<button type="button" class="taskCheck'+(n.resolved?' taskCheckDone':' primary')+'" data-work="resolve" data-id="'+esc(n.id)+'"'+due+(future?' disabled':'')+' '+I18n.attribute('aria',label)+' '+I18n.attribute('title',label)+' aria-pressed="'+!!n.resolved+'"><span class="taskCheckIcon" aria-hidden="true">'+icon+'</span><span class="taskCheckLabel">'+ui(label)+'</span></button>';
  },
  recurringTasks(){
-  const due=state.notes.filter(n=>!n.resolved&&n.recurrence?.next_due&&n.recurrence.next_due<=state.today).sort((a,b)=>cmp(a.recurrence.next_due,b.recurrence.next_due));
+  const due=(state.notes||[]).filter(n=>!n.resolved&&n.recurrence?.next_due&&n.recurrence.next_due<=state.today).sort((a,b)=>cmp(a.recurrence.next_due,b.recurrence.next_due));
   if(!due.length)return '';
-  return `<section id="recurringTasks" class="panel"><h3>${ui('Planlagte opgaver klar til handling')}</h3><p class="hint">${ui('Markér kun udført, når arbejdet er gjort. Opgavetekst og historik bevares.')}</p>${due.slice(0,50).map(n=>`<article class="taskRow"><div><p>${esc(n.text)}</p>${typeof TerritoryHelperUI==='undefined'?'':TerritoryHelperUI.taskDiagnostics(n)}${this.taskOwner(n)}${this.taskSchedule(n)}</div><div class="actions">${this.taskButton(n)}<button data-work="edit-note" data-id="${esc(n.id)}">${ui('Rediger')}</button></div></article>`).join('')}<button data-work="tasks">${ui('Se opgaver →')}</button>${due.length>50?`<p>${ui('De første 50 vises; se alle under Opgaver.')}</p>`:''}</section>`;
+  return `<section id="recurringTasks" class="panel"><h3>${ui('Planlagte opgaver klar til handling')}</h3><p class="hint">${ui('Markér kun udført, når arbejdet er gjort. Opgavetekst og historik bevares.')}</p>${due.slice(0,50).map(n=>`<article class="taskRow"><div><p>${esc(n.text)}</p>${typeof TerritoryHelperUI==='undefined'?'':TerritoryHelperUI.taskDiagnostics(n)}${this.taskOwner(n)}${this.taskSchedule(n)}</div><div class="actions">${this.taskDestinationButton(n)}${this.taskButton(n)}<button data-work="edit-note" data-id="${esc(n.id)}">${ui('Rediger')}</button></div></article>`).join('')}<button data-work="tasks">${ui('Se opgaver →')}</button>${due.length>50?`<p>${ui('De første 50 vises; se alle under Opgaver.')}</p>`:''}</section>`;
  },
  backupReminder(){
   if(typeof ProfilesUI!=='undefined'&&!ProfilesUI.has('backup.notify'))return '';
@@ -664,7 +865,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   const lastDay=state.backup_status?.last_day||state.backup_last_day||(Number.isFinite(last)?new Date(last).toISOString().slice(0,10):null);
   const age=lastDay?Math.floor((today-Date.parse(lastDay+'T00:00:00Z'))/86400000):null;
   if((state.backup_status?.snoozed_until||config.backup_snoozed_until)>state.today||(age!==null&&age<14))return '';
-  return `<section id="backupReminder" class="panel notice"><h3>${ui('Tid til en privat sikkerhedskopi')}</h3><p>${age===null?ui('Ingen backupoverførsel er registreret endnu.'):ui('Der er gået mindst 14 dage siden sidste registrerede backupoverførsel.')}</p><p class="hint">${ui('Browserdownload bekræfter ikke, at filen ligger på disken. Kontrollér filen. Ingen automatisk backup eller upload.')}</p>${typeof ProfilesUI==='undefined'||ProfilesUI.has('backup.export','cards.view','publishers.view','loans.view','ib.view','notes.view','history.view','geo.view','activity.view','settings.manage')?`<div class="actions"><button class="primary" data-action="backup">${ui('Hent sikkerhedskopi nu')}</button><button data-action="backup-snooze">${ui('Udsæt til i morgen')}</button></div>`:`<p class="hint">Bed en administrator med backupadgang om at hente og kontrollere sikkerhedskopien.</p>`}</section>`;
+  return `<section id="backupReminder" class="panel notice"><h3>${ui('Tid til en privat sikkerhedskopi')}</h3><p>${age===null?ui('Ingen backupoverførsel er registreret endnu.'):ui('Der er gået mindst 14 dage siden sidste registrerede backupoverførsel.')}</p><p class="hint">${ui('Browserdownload bekræfter ikke, at filen ligger på disken. Kontrollér filen. Ingen automatisk backup eller upload.')}</p>${!state.profile||ProfilesUI.canRoute('get','/api/export/backup')?`<div class="actions"><button class="primary" data-action="backup">${ui('Hent sikkerhedskopi nu')}</button><button data-action="backup-snooze">${ui('Udsæt til i morgen')}</button><button data-work="backup-settings">${ui('Åbn indstillinger for sikkerhedskopi')}</button></div>`:`<p class="hint">Bed en administrator med backupadgang om at hente og kontrollere sikkerhedskopien.</p>`}</section>`;
  },
  backupHistory(){
   const labels={created:'ZIP oprettet · overførsel ikke bekræftet',download_started:'Browserdownload startet · kontrollér filen',file_saved:'Filskrivning bekræftet af filvælgeren'};
@@ -738,13 +939,17 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
    `<div class="dashboardFact">${content}</div>`;
  },
  dashboardStatsActions(){
+  if(!this.canSeeDashboardStatistics())return '';
   return `<div class="dashboardQuickActions">
    <button type="button" class="primary dashboardStatsButton" data-work="dashboard-stats" aria-haspopup="dialog">${ui('Flere statistikker')}</button>
    ${this.canSeePopularity()?'<button type="button" class="dashboardStatsButton" data-work="dashboard-popularity" aria-haspopup="dialog">'+ui('Popularitet')+'</button>':''}
   </div>`;
  },
+ canSeeDashboardStatistics(){
+  return !state.profile||ProfilesUI.has('dashboard.view','dashboard.statistics');
+ },
  canSeePopularity(){
-  return !state.profile||ProfilesUI.has('dashboard.view','cards.view','loans.view','history.view');
+  return this.canSeeDashboardStatistics()&&(!state.profile||ProfilesUI.has('cards.view','loans.view','history.view'));
  },
  popularityRows(start,end){
   const rows=new Map(state.cards.map(card=>[card.id,{card,issues:0,completions:0}]));
@@ -801,7 +1006,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
  },
  moreStats(){
   const summary=state.dashboard_summary;
-  if(!summary?.periods?.service||(state.profile&&!ProfilesUI.has('dashboard.view')))return;
+  if(!summary?.periods?.service||!this.canSeeDashboardStatistics())return;
   const {periods,territory_totals:totals={}}=summary,s=periods.service;
   const nf=new Intl.NumberFormat(I18n.language()==='da'?'da-DK':'en',{maximumFractionDigits:2});
   const number=value=>Number.isFinite(value)?nf.format(value):'–';
@@ -874,7 +1079,9 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
       ${this.dashboardFact('Aktuelle distrikter',s.territories)}
     </div>
     ${this.dashboardStatsActions()}
+    ${typeof DeskScheduleUI!=='undefined'?DeskScheduleUI.upcomingPanel():''}
     ${this.backupReminder()}
+    ${this.recurringTasks()}
    </div>`;
  },
  dashboardLoanStats(){
@@ -931,7 +1138,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   openDialog(`<h2>${ui('Redigér forside')}</h2><form data-work-form="dashboard-goals">${input('queue','Grænse for ældste ledige kort · dage')}${input('loan','Grænse for gennemsnitlig udleveringstid · dage')}<p class="hint">${ui('Grænserne er vejledende og ændrer ikke gennemgangsstatistik eller regler for udlån. Et tomt felt slår grænsen fra.')}</p><label for="dashboardChartPeriod">${ui('Gennemgange pr. måned')}</label><select id="dashboardChartPeriod" name="chart_period"><option value="service" ${period==='service'?'selected':''}>${esc(I18n.text('Tjenesteår (sep.–aug.)'))}</option><option value="calendar" ${period==='calendar'?'selected':''}>${esc(I18n.text('Kalenderår (jan.–dec.)'))}</option></select>${formEnd()}</form>`,I18n.language());
  },
  dashboard(){
-  if(state.dashboard_summary&&!ProfilesUI.has('cards.view','history.view','loans.view','publishers.view','notes.view','geo.view'))return this.dashboardSummary(state.dashboard_summary);
+  if(state.dashboard_summary&&(!this.canSeeDashboardStatistics()||!ProfilesUI.has('cards.view','history.view','loans.view','publishers.view','notes.view','geo.view')))return this.dashboardSummary(state.dashboard_summary);
   const y=serviceYear(state.today),start=`${y-1}-09-01`,s=this.stats(start,state.today),ids=new Set(state.cards.map(c=>c.id));
   const chart=this.dashboardChartPeriod();
   const out=new Set(state.loans.filter(l=>!l.returned&&ids.has(l.card_id)).map(l=>l.card_id)).size,total=state.cards.length,home=total-out,covered=s.done.size;
@@ -959,7 +1166,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
       ${this.dashboardFact('Åbne opgaver',open,{work:'tasks'})}
     </div>
     ${!total?`<section class="dashboardStart panel"><div><h3>${ui('Begynd med dit første kort')}</h3><p class="hint">${ui('Et kortnummer er nok til at komme i gang. Adresser og grænser kan tilføjes senere.')}</p></div><button class="primary" data-action="new-card">${ui('Tilføj første kortnummer')}</button></section>`:''}
-    <div class="dashboardLower"><section class="panel dashboardTrend">${this.dashboardChart(chart.start,chart.end,chart.mode)}</section>${this.followupsSummary()}</div>
+    <div class="dashboardLower"><section class="panel dashboardTrend">${this.dashboardChart(chart.start,chart.end,chart.mode)}</section><div class="dashboardNext">${typeof DeskScheduleUI!=='undefined'?DeskScheduleUI.upcomingPanel():''}${this.followupsSummary()}</div></div>
     ${this.dashboardStatsActions()}
     <div class="dashboardBelow">${typeof Onboarding!=='undefined'?Onboarding.panel():''}${this.backupReminder()}${this.recurringTasks()}${this.addressTaskPanel(true)}</div>
     ${!state.profile||ProfilesUI.canAction('settings.save')?`<div class="actions"><button type="button" data-work="dashboard-goals"><span aria-hidden="true">✎</span> ${ui('Redigér forside')}</button></div>`:''}
@@ -982,12 +1189,11 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
  tasks(){
   const q=this.taskQuery.trim().toLocaleLowerCase('da-DK');
   const items=state.notes.filter(n=>this.taskFilter==='replies'&&n.task_history?.some(entry=>entry.reply&&entry.recipient_self)
-   ||this.taskFilter==='all'||this.taskFilter==='planned'&&n.recurrence?.next_due&&!n.resolved
-   ||this.taskFilter==='done'&&n.resolved||this.taskFilter==='open'&&!n.resolved)
+   ||this.taskFilter==='all'||this.taskFilter==='planned'&&n.recurrence?.next_due>state.today&&!n.resolved
+   ||this.taskFilter==='done'&&n.resolved||this.taskFilter==='open'&&this.taskIsOpen(n))
    .filter(n=>this.taskOwnerFilter==='all'||this.taskOwnerFilter==='mine'&&n.assignee_self
     ||this.taskOwnerFilter==='unassigned'&&!n.assigned&&!n.assignee_id)
-   .filter(n=>this.taskOwnerFilter!=='mine'||this.taskFilter!=='open'||n.task!==false&&!n.ignored
-    &&n.entity!=='activity'&&(!n.recurrence||n.recurrence.next_due<=state.today))
+   .filter(n=>this.taskOwnerFilter!=='mine'||this.taskFilter!=='open'||n.task!==false&&!n.ignored)
    .filter(n=>{
     if(!q)return true;
     const c=taskCard(n.card_id),owner=(state.task_users||[]).find(u=>u.id===n.assignee_id);
@@ -997,7 +1203,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
    .sort((a,b)=>(this.taskFilter==='planned'?cmp(a.recurrence.next_due,b.recurrence.next_due):0)||cmp(b.created,a.created));
   const statusTabs=[['open','Åbne opgaver'],['planned','Planlagte opgaver'],['done','Udførte'],['all','Alle'],...((this.taskFilter==='replies'||state.notes.some(n=>n.task_history?.some(h=>h.recipient_self)))?[['replies','Svar til mig']]:[])].map(([k,t])=>`<button data-work="task-filter" data-value="${k}" aria-pressed="${this.taskFilter===k}" class="${this.taskFilter===k?'active':''}">${ui(t)}</button>`).join('');
   const ownerPicker=state.profile?`<label class="taskOwnerPicker"><span>${ui('Ansvarshavende')}</span><select data-work-select="task-owner-filter">${[['all','Alle ansvarshavende'],['mine','Mine opgaver'],['unassigned','Uden ansvarshavende']].map(([k,t])=>`<option value="${k}" ${this.taskOwnerFilter===k?'selected':''} data-ui="${esc(t)}">${esc(I18n.text(t))}</option>`).join('')}</select></label>`:'';
-  return `<div class="taskControls"><div class="taskSearchRow"><input data-work-input="tasks" value="${esc(this.taskQuery)}" ${I18n.attribute('placeholder','Søg opgave eller kortnummer')} ${I18n.attribute('aria','Søg opgaver')}><button class="primary" data-work="new-task">${ui('Ny opgave')}</button></div><div class="taskFilterRow"><div class="taskStatusFilters" role="group" ${I18n.attribute('aria','Status')}>${statusTabs}</div>${ownerPicker}${this.taskFilter!=='open'||this.taskOwnerFilter!=='all'||this.taskQuery?`<button type="button" data-work="reset-task-filters">${ui('Nulstil filtre')}</button>`:''}</div></div><section class="panel taskList"><p class="hint">${ui('Vælg Marker udført eller svar for at afslutte og eventuelt skrive et svar. Planlagte opgaver flyttes til næste dato. Andre opgaver findes under Udførte og kan genåbnes med Genåbn.')}</p>${items.slice(0,200).map(n=>`<article class="taskRow"><div><p>${esc(n.text)}</p>${this.taskOwner(n)}${this.taskSchedule(n)}${this.taskImages(n)}${this.taskHistory(n)}<small>${n.card_id?`${ui('Kort')} ${esc(taskCard(n.card_id)?.number||I18n.text('arkiveret'))}`:ui('Generel')} · ${fmt(n.date)} · ${ui('Opgave')}</small></div><div class="actions">${this.taskButton(n)}${n.territory_helper_diagnostics&&typeof TerritoryHelperUI!=='undefined'?TerritoryHelperUI.reviewButton(n.id):''}${card(n.card_id)?`<button data-action="detail" data-id="${n.card_id}">${ui('Åbn kort')}</button>`:''}<button data-work="edit-note" data-id="${n.id}">${ui('Rediger')}</button><button data-action="delete" data-module="notes" data-id="${n.id}" ${I18n.attribute('aria','Slet opgave')}>${ui('Slet')}</button></div></article>`).join('')||empty(ui('Ingen opgaver i denne visning.'))}<p class="hint">${ui('{count} i alt',{count:items.length})}${items.length>200?` · ${ui('De første 200 vises; afgræns søgningen.')}`:''}. ${ui('Alt gemmes privat på hovedsystemet.')}</p></section>${this.addressTaskPanel()}`;
+  return `<div class="taskControls"><div class="taskSearchRow"><input data-work-input="tasks" value="${esc(this.taskQuery)}" ${I18n.attribute('placeholder','Søg opgave eller kortnummer')} ${I18n.attribute('aria','Søg opgaver')}><button class="primary" data-work="new-task">${ui('Ny opgave')}</button></div><div class="taskFilterRow"><div class="taskStatusFilters" role="group" ${I18n.attribute('aria','Status')}>${statusTabs}</div>${ownerPicker}${this.taskFilter!=='open'||this.taskOwnerFilter!=='all'||this.taskQuery?`<button type="button" data-work="reset-task-filters">${ui('Nulstil filtre')}</button>`:''}</div></div><section class="panel taskList"><p class="hint">${ui('Vælg Marker udført eller svar for at afslutte og eventuelt skrive et svar. Planlagte opgaver flyttes til næste dato. Andre opgaver findes under Udførte og kan genåbnes med Genåbn.')}</p>${items.slice(0,200).map(n=>`<article class="taskRow"><div><p>${esc(n.text)}</p>${this.taskOwner(n)}${this.taskSchedule(n)}${this.taskImages(n)}${this.taskHistory(n)}<small>${n.card_id?`${ui('Kort')} ${esc(taskCard(n.card_id)?.number||I18n.text('arkiveret'))}`:ui('Generel')} · ${fmt(n.date)} · ${ui('Opgave')}</small></div><div class="actions">${this.taskDestinationButton(n)}${this.taskButton(n)}${n.territory_helper_diagnostics&&typeof TerritoryHelperUI!=='undefined'?TerritoryHelperUI.reviewButton(n.id):''}${card(n.card_id)?`<button data-action="detail" data-id="${n.card_id}">${ui('Åbn kort')}</button>`:''}<button data-work="edit-note" data-id="${n.id}">${ui('Rediger')}</button><button data-action="delete" data-module="notes" data-id="${n.id}" ${I18n.attribute('aria','Slet opgave')}>${ui('Slet')}</button></div></article>`).join('')||empty(ui('Ingen opgaver i denne visning.'))}<p class="hint">${ui('{count} i alt',{count:items.length})}${items.length>200?` · ${ui('De første 200 vises; afgræns søgningen.')}`:''}. ${ui('Alt gemmes privat på hovedsystemet.')}</p></section>${this.addressTaskPanel()}`;
  },
  taskOwner(n){if(!n.assigned&&!n.assignee_id)return '';const name=(state.task_users||[]).find(u=>u.id===n.assignee_id)?.name;return `<p class="hint taskOwner">${name?ui('Ansvarshavende: {name}',{name}):ui(n.assignee_self?'Du er ansvarshavende':n.assignee_id?'Ansvarshavende: inaktiv eller fjernet bruger':'En ansvarshavende er valgt')}</p>`;},
  taskOwnerField(n){if(n.private_task||!state.profile||!Array.isArray(state.task_users)||!ProfilesUI.has('notes.edit','notes.assign'))return '';const users=state.task_users,missing=n.assignee_id&&!users.some(u=>u.id===n.assignee_id);return `<label for="taskAssignee">${ui('Ansvarshavende (valgfri)')}</label><select id="taskAssignee" name="assignee_id"><option value="" data-ui="Ingen ansvarshavende">${esc(I18n.text('Ingen ansvarshavende'))}</option>${missing?`<option value="${esc(n.assignee_id)}" selected data-ui="Inaktiv eller fjernet bruger">${esc(I18n.text('Inaktiv eller fjernet bruger'))}</option>`:''}${users.map(u=>`<option value="${esc(u.id)}" ${n.assignee_id===u.id?'selected':''}>${esc(u.name)}</option>`).join('')}</select><input type="hidden" name="assignee_before" value="${esc(n.assignee_id||'')}"><p class="hint">${ui('Tildeling giver ingen nye rettigheder. Du skal have ret til opgavetildeling for at ændre den ansvarshavende.')}</p>`;},
@@ -1028,7 +1234,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   }
   return images;
  },
- noteForm(id='',cardId='',followup=null,seed=''){const n=state.notes.find(n=>n.id===id)||{text:followup?I18n.format(followup.text,followup.params):seed,card_id:cardId,task:true,...(followup?{followup_key:followup.key}:{})};openDialog(`<h2>${ui(id?'Rediger opgave':'Ny opgave')}</h2><form data-work-form="note" data-id="${id}"><label>${ui('Tilknytning')}</label><select name="card_id"><option value="" data-ui="Generel · uden distriktskort">${esc(I18n.text('Generel · uden distriktskort'))}</option>${[...state.cards,...(state.archived_cards||[]).filter(c=>c.id===n.card_id)].map(c=>`<option value="${c.id}" ${n.card_id===c.id?'selected':''}>${esc(I18n.text('Kort'))} ${esc(c.number)} · ${esc(c.name)}</option>`).join('')}</select><label>${ui('Tekst')}</label><textarea name="text" maxlength="1000" required>${esc(n.text)}</textarea>${this.taskOwnerField(n)}${!n.id&&!n.followup_key&&state.profile&&ProfilesUI.has('notes.edit','notes.assign')?`<label class="check"><input type="checkbox" name="private_task"> ${ui('Privat opgave · kun dig og den ansvarshavende')}</label>`:''}${n.followup_key?`<input type="hidden" name="followup_key" value="${esc(n.followup_key)}"><p class="hint">${ui('Tilknyttet en opfølgning. Opgaven markeres udført særskilt; kort og genprint ændres ikke.')}</p>`:''}${this.recurrenceField(n)}${this.taskHistory(n,false)}${this.taskImages(n,true)}
+ noteForm(id='',cardId='',followup=null,seed=''){const n=state.notes.find(n=>n.id===id)||{text:followup?I18n.format(followup.text,followup.params):seed,card_id:cardId,task:true,...(followup?{followup_key:followup.key}:{})};openDialog(`<h2>${ui(id?'Rediger opgave':'Ny opgave')}</h2><form data-work-form="note" data-id="${id}"><label>${ui('Tilknytning')}</label><select name="card_id"><option value="" data-ui="Generel · uden distriktskort">${esc(I18n.text('Generel · uden distriktskort'))}</option>${[...state.cards,...(state.archived_cards||[]).filter(c=>c.id===n.card_id)].map(c=>`<option value="${c.id}" ${n.card_id===c.id?'selected':''}>${esc(I18n.text('Kort'))} ${esc(c.number)} · ${esc(c.name)}</option>`).join('')}</select><label>${ui('Tekst')}</label><textarea name="text" maxlength="1000" required>${esc(n.text)}</textarea>${this.taskDestinationField(n)}${this.taskOwnerField(n)}${!n.id&&!n.followup_key&&state.profile&&ProfilesUI.has('notes.edit','notes.assign')?`<label class="check"><input type="checkbox" name="private_task"> ${ui('Privat opgave · kun dig og den ansvarshavende')}</label>`:''}${n.followup_key?`<input type="hidden" name="followup_key" value="${esc(n.followup_key)}"><p class="hint">${ui('Tilknyttet en opfølgning. Opgaven markeres udført særskilt; kort og genprint ændres ikke.')}</p>`:''}${this.recurrenceField(n)}${this.taskHistory(n,false)}${this.taskImages(n,true)}
  <label for="taskImages">${ui('Vedhæft billeder')}</label>
  <input id="taskImages" name="taskImages" type="file" accept="image/png,image/jpeg,.png,.jpg,.jpeg" multiple>
  <p class="hint">${ui('Op til 5 billeder pr. opgave. Vælg PNG eller JPEG. Billederne gemmes sammen med opgaven.')}</p>
@@ -1111,7 +1317,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
     if(a)add('checks',[c.id,'coordinate',review.id],'{address} · {reason}',{...extra,params:{address:[a.road,a.number,a.floor,a.door,a.postcode].filter(Boolean).join(' '),reason:I18n.text(review.reason)}});
    }
    if(c.front_revision)add('reprint',[c.id,'front'],'Kortets forside skal genprintes',{...extra,side:'front'});
-   if(c.back_revision)add('reprint',[c.id,'back'],loanFor(c.id)?'Udleveret fysisk kort · IB-bagsiden skal ajourføres':'IB-bagsiden skal genprintes',{...extra,side:'back'});
+   if(c.back_revision)add('reprint',[c.id,'back'],loanFor(c.id)?'Udleveret fysisk kort · print IB-bagsiden igen':'IB-bagsiden skal genprintes',{...extra,side:'back'});
   }
   for(const [first,second] of BoundaryOverlap.collect([...cards.values()])){
    const a=cards.get(first),b=cards.get(second);
@@ -1127,7 +1333,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   if(item.ibReview)return ibReviewLabel('Åbn IB-bagsiden og kontrollér det fysiske kort. Afslut opfølgningen, når IB er revideret. Indleveringen ændrer ikke IB.','Open the DNC back side and check the physical card. Complete the follow-up once DNC is reviewed. Returning the card does not change DNC.');
   if(item.change)return 'Kontrollér adressen og det viste besøgstal. Vælg Godkend eller Afvis. En godkendt ændring skal bagefter indarbejdes på de berørte kort.';
   if(item.loan)return 'Følg op med kortholderen. Registrér Gennemgået, hvis distriktet er gennemgået, eller Aflever, hvis kortet skal tilbage i kassen.';
-  if(item.side)return item.side==='back'&&item.card&&loanFor(item.card.id)?'Aftal ajourføring med kortholderen. Bekræft først print af den rettede IB-bagside, når det fysiske kort er opdateret.':'Åbn kortet, kontrollér oplysningerne, og print den viste side. Bekræft først print, når det fysiske kort er klar.';
+  if(item.side)return item.side==='back'&&item.card&&loanFor(item.card.id)?'Kortet er udleveret. Print den rettede IB-bagside, og giv kortholderen besked, hvis oplysningerne kom fra en anden. Bekræft først print, når den nye bagside er på kortet.':'Åbn kortet, kontrollér oplysningerne, og print den viste side. Bekræft først print, når det fysiske kort er klar.';
   if(item.relatedCard)return 'Åbn begge kort, og sammenlign deres grænser. Ret et utilsigtet overlap i korteditoren; der ændres intet automatisk.';
   const kind=JSON.parse(item.key)[2];
   return ({coordinate:'Kontrollér den importerede adresse, hent eventuelt flere lokale adresser, og kør koordinatforslaget igen.',area:'Redigér kortet, vælg en områdegruppe, og gem.',addresses:'Åbn kortet, og tilføj den korrekte vejliste, når den er kendt. Kortnummer og udlån kan bruges imens.',boundary:'Åbn kortets geografiske visning, og tegn den korrekte grænse i korteditoren.',duplicate:'Undersøg begge kort. Vælg hvilket kort adressen hører til på, og ret adressevalget i korteditoren.',ignored:'Kontrollér om adressen skal bruges eller fortsat springes over. Ret adressevalget eller markeringen Se bort fra.',retired:'Kontrollér den nedlagte adresse. Fjern den ikke fra kortet, før ændringen og eventuel IB er gennemgået.'})[kind]||'Åbn kortet, kontrollér forholdet, og gem den relevante rettelse.';
@@ -1198,7 +1404,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   const activeExtra=tabs.find(([key])=>key!=='all'&&key===this.followupFilter);
   return `<div class="followupFilterLayout"><div class="tabs followupTabs">${tabButton(tabs[0])}<button type="button" id="followupMoreButton" data-work="toggle-followup-filters" aria-expanded="${this.followupFiltersExpanded}" aria-controls="followupExtraFilters"><span>${ui('… Mere')}${activeExtra?' · '+ui(activeExtra[1]):''}</span><span aria-hidden="true" class="followupMoreChevron">⌄</span></button><div id="followupExtraFilters" class="followupExtraFilters${this.followupFiltersExpanded?' is-open':''}">${tabs.slice(1).map(tabButton).join('')}</div></div></div><div class="toolbar"><input data-work-input="followups" value="${esc(this.followupQuery||'')}" ${I18n.attribute('placeholder','Søg kort, adresse eller opfølgning')} ${I18n.attribute('aria','Søg opfølgninger')}>${this.followupFilter!=='all'||this.followupQuery?`<button type="button" data-work="reset-followup-filters">${ui('Nulstil filtre')}</button>`:''}</div><section class="panel"><p class="hint">${ui('Hvert punkt tæller for sig. Forside og bagside vises hver for sig; bekræft først print af en side, når den er kontrolleret og printet.')}</p>${['all','checks'].includes(this.followupFilter)&&items.some(r=>r.canIgnore)&&(typeof ProfilesUI==='undefined'||ProfilesUI.canAction('followup.ignore'))?`<div class="actions"><button data-work="followup-ignore-all" ${this.followupBusy?'disabled':''}>${ui('Se bort fra alle overlappende adresser')}</button><span class="hint">${ui('Kun kortoverlap ignoreres; dobbeltregistrerede adresser skal stadig kontrolleres.')}</span></div>`:''}${this.followupFilter==='reprint'?`<div class="actions"><button data-action="print-revisions" data-side="front" ${!items.some(r=>r.side==='front')?'disabled':''}>${ui('Print ændrede forsider')}</button><button data-action="print-revisions" data-side="back" ${!items.some(r=>r.side==='back')?'disabled':''}>${ui('Print ændrede bagsider')}</button></div>`:''}${this.followupFilter==='addresses'?'<div class="actions"><button data-work="reject-outside-preview" '+(!GeoUI.data.main_boundary||!items.some(r=>r.category==='addresses')||(typeof ProfilesUI!=='undefined'&&!ProfilesUI.canAction('address.change.outside.preview'))?'disabled':'')+'>'+ui('Afvis alle adresser uden for distriktsgrænsen')+'</button></div>'+(!GeoUI.data.main_boundary?'<p class="hint">'+ui('Gem den samlede distriktsgrænse før du afviser adresseændringer.')+'</p>':''):''}<p data-followup-count>${ui('Til opfølgning: {count}',{count:visible.length})}</p>${visible.slice(0,this.followupLimit).map(r=>this.followupRow(r)).join('')||empty(ui('Ingen punkter i denne visning.'))}${visible.length>this.followupLimit?`<button data-work="more-followups">${ui('Vis flere')}</button>`:''}</section>${!state.profile||typeof ProfilesUI==='undefined'||ProfilesUI.has('geo.view')?`<p class="hint">${ui('Kortkontrol ændrer ikke dine kort. Adresseændringer kræver særskilt godkendelse og skal derefter indarbejdes på relevante kort.')}</p><button data-work="missing">${ui('Vis adresser uden kort')}</button>`:''}`;
  },
- async openFollowups(filter='all'){
+ async openFollowups(filter='all',key=''){
   const allowed=()=>typeof ProfilesUI==='undefined'||ProfilesUI.pageAllowed('Opfølgninger');
   const geoAllowed=()=>!state.profile||typeof ProfilesUI==='undefined'||ProfilesUI.has('geo.view');
   if(!allowed()||!SettingsViewDrafts.canLeave())return;
@@ -1226,22 +1432,51 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
    if(!stillMounted||!geoAllowed())return;
   }
   if(!current())return;
-  this.remember();this.followupFilter=filter;this.followupQuery='';this.followupLimit=100;GeoUI.dirty=false;page='Opfølgninger';this.menu(false);render();
+  this.remember();this.followupFilter=filter;this.followupQuery='';this.followupLimit=100;GeoUI.dirty=false;page='Opfølgninger';this.menu(false);
+  if(key){
+   const index=this.followupItems().filter(item=>item.category===filter).findIndex(item=>item.key===key);
+   if(index>=0)this.followupLimit=Math.max(100,index+1);
+  }
+  render();
+  if(key){
+   const row=[...(el('app')?.querySelectorAll('[data-followup]')||[])].find(el=>el.dataset.followup===key);
+   if(!row){toast('Den tilknyttede opfølgning er ikke længere åben.');return;}
+   window.requestAnimationFrame(()=>{
+    if(!row.isConnected)return;
+    row.querySelector('button:not(:disabled)')?.focus({preventScroll:true});
+    row.scrollIntoView({block:'center'});
+   });
+  }
  },
  followupsSummary(){const loaded=(typeof GeoUI!=='undefined'&&GeoUI.loaded)||!!state?.ib_reviews?.length||!!(state?.profile&&typeof ProfilesUI!=='undefined'&&!ProfilesUI.has('geo.view')),items=loaded?this.followupItems():[];return `<section class="panel dashboardAttention"><span class="eyebrow">${ui('NÆSTE SKRIDT')}</span><h3>${ui('Opfølgninger')}</h3><p class="hint">${ui('Kortkontrol, genprint og adresseændringer samlet ét sted. For gamle udleveringer findes under Forkyndere.')}</p>${loaded?`<p><b>${ui('Til opfølgning: {count}',{count:items.length})}</b></p>${items.slice(0,3).map(r=>`<button class="attentionCard" data-work="followups" data-value="${r.category}"><span>${r.card?`${ui('Kort')} ${esc(r.card.number)}`:esc(r.change.after.label||'')}<small>${ui(r.text,r.params)}</small></span><span aria-hidden="true">→</span></button>`).join('')}`:''}<button class="attentionLink" data-work="followups">${ui('Åbn opfølgninger →')}</button></section>`;},
- settingsTabs(){
+ settingsGroups(){
   const allowed=k=>typeof ProfilesUI==='undefined'||ProfilesUI.settingsAllowed(k);
-  return [['general','Menighedstilpasning'],['areas','Områder'],['printing','Print'],...(typeof UsageStatsUI!=='undefined'?[['usage','Brugsstatistik']]:[]),['connections','Forbindelser'],['import','Import'],['data','Backup og eksport'],['sharing','Deling og QR'],...(typeof ProfilesUI!=='undefined'?[['users','Brugere og roller']]:[])].filter(([k])=>allowed(k));
+  return [
+   ['work','Dagligt arbejde',[
+    ['general','Menighedstilpasning'],['areas','Områder'],['printing','Printprofiler'],
+    ...(typeof DeskScheduleUI!=='undefined'&&state.desk_schedule?.can_configure?[['schedule','Vagtplan']]:[]),
+   ]],
+   ['system','Data og forbindelser',[['connections','Forbindelser'],['import','Import'],['data','Backup, eksport og historik']]],
+   ['administration','Adgang og aktivitet',[
+    ...(typeof ProfilesUI!=='undefined'?[['users','Brugere og roller']]:[]),
+    ...(typeof UsageStatsUI!=='undefined'?[['usage','Brugsstatistik']]:[]),
+   ]],
+  ].map(([key,title,tabs])=>[key,title,tabs.filter(([tab])=>allowed(tab))]).filter(([, ,tabs])=>tabs.length);
  },
+ settingsTabs(){return this.settingsGroups().flatMap(([, ,tabs])=>tabs);},
  normalizeSettingsSection(){
+  if(Navigation.settingsSection==='sharing')Navigation.settingsSection='connections';
   const tabs=this.settingsTabs();
   if(!tabs.some(([k])=>k===Navigation.settingsSection))Navigation.settingsSection=tabs[0]?.[0]||'general';
  },
  settingsNav(){
-  this.normalizeSettingsSection();
-  const tabs=this.settingsTabs();
   const button=([k,t])=>`<button type="button" data-work="settings-tab" data-value="${k}" class="${Navigation.settingsSection===k?'active':''}" ${Navigation.settingsSection===k?'aria-current="page"':''}>${ui(t)}</button>`;
-  return `<nav class="settingsSectionNav" ${I18n.attribute('aria','Indstillinger')}><div class="settingsSectionTabs">${tabs.map(button).join('')}</div></nav>`;
+  const groups=this.settingsGroups().map(([key,title,tabs])=>`
+   <div class="settingsNavGroup" role="group" aria-labelledby="settings-group-${key}">
+    <span class="settingsNavLabel" id="settings-group-${key}">${ui(title)}</span>
+    <div class="settingsSectionTabs">${tabs.map(button).join('')}</div>
+   </div>`).join('');
+  return `<nav class="settingsSectionNav" ${I18n.attribute('aria','Indstillinger')}>${groups}</nav>`;
  },
  async inspect(kind){if(!['checks','addressChanges'].includes(kind))return;const generation=openDialog.generation,origin=page;if(kind==='addressChanges'||!GeoUI.loaded)await GeoUI.load();if(openDialog.generation!==generation||page!==origin)return;openDialog(this[kind](),I18n.language());},
  tools(){return `<div class="toolbar compactTools"><button data-work="editor">${ui("Rediger distriktskort")}</button><button data-work="boundary">${ui("Samlet distriktsgrænse")}</button></div>`;},
@@ -1252,20 +1487,23 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
  },
  addressChanges(){const changes=GeoUI.data.changes||[];return `<section class="panel"><h2>${ui("Adresseændringer til kontrol")}</h2><p class="hint">${ui("Nye, ændrede og udgåede adresser fra adresseopdateringer. Eksisterende distriktskort ændres ikke automatisk; godkendte adresseændringer skal efterfølgende indarbejdes i relevante kort.")}</p>${changes.slice(0,150).map(c=>`<div class="line"><div><b>${esc(c.after.label||c.after.road+' '+c.after.number)}</b><small>${ui(({new:'Ny adresse',changed:'Ændret adresse',retired:'Udgået adresse'})[c.kind]||'Adresseændring')} · ${fmt(c.at.slice(0,10))}</small>${c.before?`<p class="hint">${ui('Før:')} ${esc(c.before.label)} · ${ui('{count} besøg',{count:c.before.count})}<br>${ui('Efter:')} ${esc(c.after.label)} · ${ui('{count} besøg',{count:c.after.count})}${c.after.retired?' · '+ui('udgået'):''}</p>`:''}</div><div>${this.addressReviewButtons(c)}</div></div>`).join('')||empty(ui('Ingen adresseændringer afventer kontrol.'))}<p class="hint">${ui('{count} ændringer',{count:changes.length})}${changes.length>150?' · '+ui('de første 150 vises'):''}</p></section>`;},
  activity(){const lang=I18n.language(),t=(da,en)=>lang==='en'?en:da;return `<section class="panel"><div class="between"><h2>${ui('Ændringshistorik')}</h2><button data-work="activity">${ui('Opdater')}</button></div><p class="hint">${t('Seneste 200 handlinger. Historiske værdier vises kun, når de er registreret. Følsomt indhold kopieres ikke til historikken.','Latest 200 actions. Historical values are shown only when recorded. Sensitive content is not copied into the activity history.')}</p><label for="activitySearch">${t('Søg i ændringshistorik','Search activity history')}</label><input id="activitySearch" type="search" autocomplete="off"><div id="activityResults">${ActivityView.render(this.activityData,{lang,current:state,compact:true,has:(...rights)=>ProfilesUI.has(...rights)})||empty(ui('Ingen handlinger endnu.'))}</div></section>`;},
- multiSplitForm(id,draft=null){
+ retainedSplitNumber(source,draft){
+  return `<label for="retainedSplitNumber">${ui('Kortnummer på historikkortet')}</label><input id="retainedSplitNumber" name="retained_number" maxlength="30" autocomplete="off" placeholder="${esc(source.number)}" value="${esc(draft?.retained_number||'')}"><p class="hint">${ui('Lad feltet stå tomt for at beholde nummeret. Udleveringer og noter følger historikkortet.')}</p>`;
+ },
+ multiSplitForm(id,draft=null,suggestedCount=3){
   const c=card(id);if(!c||loanFor(id)||c.in_folder)throw Error('Aflever kortene før opdeling eller sammenlægning.');
   this.restructure=null;this.restructureContext=null;
-  const count=draft?.new_cards?.length+1||3;
+  const count=draft?.new_cards?.length+1||Math.max(3,Math.min(MULTI_SPLIT_MAX,suggestedCount));
   const fields=Array.from({length:MULTI_SPLIT_MAX-1},(_,i)=>{const r=draft?.new_cards?.[i]||{},area=r.area_id??c.area_id??'',kind=r.kind||c.kind||'Ukendt',color=r.map_color||cardColor(c);return `<fieldset data-multi-card="${i}" ${i>=count-1?'hidden disabled':''}><legend>${ui('Nyt kort')} ${i+1}</legend><label>${ui('Nyt kortnummer')}</label><input name="number" maxlength="30" value="${esc(r.number||'')}"><label>${ui('Navn på det nye kort')}</label><input name="name" maxlength="100" value="${esc(r.name||'')}"><label>${ui('Internt nummer · bogstaver og tal (valgfrit)')}</label><input name="internal_number" maxlength="30" pattern="[A-Za-z0-9]*" value="${esc(r.internal_number||'')}"><label>${ui('Internt distriktskortnavn · valgfrit')}</label><input name="internal_name" maxlength="160" value="${esc(r.internal_name||'')}"><label>${ui('Område')}</label><select name="area_id">${areaOptions(area)}</select><label>${ui('Distriktstype')}</label><select name="kind">${['Ukendt','By','Land'].map(v=>`<option value="${v}" ${kind===v?'selected':''}>${esc(I18n.text(v))}</option>`).join('')}</select><label>${ui('Farve på kortets grænse')}</label><input type="color" name="map_color" value="${esc(color)}"><label class="check"><input name="planned" type="checkbox" ${r.planned?'checked':''}> ${ui('Distriktskort under opbygning')}</label></fieldset>`;}).join('');
-  openDialog(`<h2>${ui('Opdel i 3–20 kort')}</h2><p>${ui('Det største af de foreslåede kort beholder som udgangspunkt det oprindelige kortnummer. Gennemgangsdatoer kopieres til alle nye kort. Angiv numre og indstillinger for de øvrige kort.')}</p><p class="hint">${I18n.language()==='en'?'You can preview without card numbers. Add them before final confirmation.':'Se opdelingen uden kortnumre. Angiv dem inden den endelige bekræftelse.'}</p><form data-work-form="multi-split" data-mode="multi_split" data-source="${esc(id)}"><label for="multiSplitCount">${ui('Samlet antal kort')}</label><select id="multiSplitCount" name="count">${Array.from({length:MULTI_SPLIT_MAX-2},(_,i)=>`<option value="${i+3}" ${count===i+3?'selected':''}>${i+3}</option>`).join('')}</select><details><summary>${ui('Flere kortindstillinger')}</summary>${fields}</details>${formEnd('Vis ændringen først')}</form>`,I18n.language());
+  openDialog(`<h2>${ui('Opdel i 3–20 kort')}</h2>${this.splitSteps(0)}<p>${ui('Det største af de foreslåede kort beholder som udgangspunkt det oprindelige kortnummer. Gennemgangsdatoer kopieres til alle nye kort. Angiv numre og indstillinger for de øvrige kort.')}</p><p class="hint">${I18n.language()==='en'?'You can preview without card numbers. Add them before final confirmation.':'Se opdelingen uden kortnumre. Angiv dem inden den endelige bekræftelse.'}</p><form data-work-form="multi-split" data-mode="multi_split" data-source="${esc(id)}">${this.retainedSplitNumber(c,draft)}<label for="multiSplitCount">${ui('Samlet antal kort')}</label><select id="multiSplitCount" name="count">${Array.from({length:MULTI_SPLIT_MAX-2},(_,i)=>`<option value="${i+3}" ${count===i+3?'selected':''}>${i+3}</option>`).join('')}</select><details><summary>${ui('Flere kortindstillinger')}</summary>${fields}</details>${formEnd('Vis ændringen først')}</form>`,I18n.language());
  },
  reviseMultiSplit(){
   const p=this.restructure,c=this.restructureContext;
   if(this.restructureBusy||p?.mode!=='multi_split'||!c||c.page!==page||c.generation!==openDialog.generation||c.revision!==state.revision||!el('dialog').open)throw Error('Kontrollen er ikke længere gyldig. Åbn og kontrollér ændringen igen.');
   this.multiSplitForm(p.ids[0],p);
  },
- restructureForm(mode,id,draft=null){const c=card(id);this.restructure=null;this.restructureContext=null;openDialog(`<h2>${ui(mode==='split'?'Opdel distriktskort':'Sammenlæg distriktskort')}</h2><p class="notice">${ui('Ingen ændring foretages, før du har set en forhåndsvisning og skrevet en ekstra bekræftelse. Udleverede kort skal afleveres først.')}</p><form data-work-form="restructure" data-mode="${mode}" data-source="${id||''}">${mode==='merge'?`<label>${ui('Vælg 2–20 færdige kort')}</label><select name="ids" multiple size="7">${state.cards.filter(c=>!c.temporary&&!loanFor(c.id)).map(c=>`<option value="${c.id}" ${c.id===id?'selected':''}>${esc(c.number)} · ${esc(c.name)}</option>`).join('')}</select>`:`<p>${ui('Kort {number} · vælg adresser til det nye kort',{number:c?.number})}</p><button type="button" data-work="open-multi-split" data-id="${esc(id)}">${ui('Opdel i 3–20 kort')}</button><input data-work-input="split-search" ${I18n.attribute('placeholder','Find vej eller husnummer')} ${I18n.attribute('aria','Find adresse til opdeling')}><div class="settingsSection"><label for="splitDesiredVisits">${ui('Ønsket antal besøg på det nye kort')}</label><input id="splitDesiredVisits" type="number" min="1" max="1000" step="1" value="${Math.max(1,Math.min(1000,Math.round((c?.geo_addresses||[]).reduce((sum,a)=>sum+(a.count||0),0)/2)))}"><button type="button" data-work="split-alternatives">${ui('Find alternative opdelinger')}</button><div id="splitAlternatives"></div><p id="splitLiveCounts" role="status"></p></div><div id="splitHousePicker"></div><div class="splitAddresses">${(c?.geo_addresses||[]).map(a=>`<label class="check" data-split-label><input type="checkbox" name="address_ids" value="${esc(a.id)}"> ${esc(a.label||a.road+' '+a.number)}</label>`).join('')}</div>`}<label>${ui('Nyt kortnummer')}</label><input name="number" required maxlength="30"><label>${ui('Navn på det nye kort')}</label><input name="name" maxlength="100"><label>${ui('Internt nummer · bogstaver og tal (valgfrit)')}</label><input name="internal_number" maxlength="30" pattern="[A-Za-z0-9]*"><label>${ui('Internt distriktskortnavn · valgfrit')}</label><input name="internal_name" maxlength="160"><div class="twocol"><div><label>${ui('Område')}</label><select name="area_id">${areaOptions(c?.area_id||'')}</select></div><div><label>${ui('Distriktstype')}</label><select name="kind">${['Ukendt','By','Land'].map(v=>`<option value="${v}" ${c?.kind===v?'selected':''}>${esc(I18n.text(v))}</option>`).join('')}</select></div></div><label>${ui('Farve på kortets grænse')}</label><input type="color" name="map_color" value="${cardColor(c||{})}"><label class="check"><input name="planned" type="checkbox"> ${ui('Distriktskort under opbygning')}</label>${formEnd('Vis ændringen først')}</form>`,I18n.language());
-  if(draft){const form=el('dialog').querySelector('[data-work-form=restructure]'),selected=new Set(draft.address_ids);for(const field of ['number','name','internal_number','internal_name','area_id','kind','map_color'])if(draft[field]!==undefined&&form.elements[field])form.elements[field].value=draft[field];form.elements.planned.checked=!!draft.planned;for(const input of form.querySelectorAll('input[name=address_ids]'))input.checked=selected.has(input.value);if(typeof FormDrafts!=='undefined')FormDrafts.capture(form);}
+ restructureForm(mode,id,draft=null){const c=card(id);this.restructure=null;this.restructureContext=null;openDialog(`<h2>${ui(mode==='split'?'Opdel distriktskort':'Sammenlæg distriktskort')}</h2><p class="notice">${ui('Ingen ændring foretages, før du har set en forhåndsvisning og skrevet en ekstra bekræftelse. Udleverede kort skal afleveres først.')}</p><form data-work-form="restructure" data-mode="${mode}" data-source="${id||''}">${mode==='split'?this.retainedSplitNumber(c,draft):''}${mode==='merge'?`<label>${ui('Vælg 2–20 færdige kort')}</label><select name="ids" multiple size="7">${state.cards.filter(c=>!c.temporary&&!loanFor(c.id)).map(c=>`<option value="${c.id}" ${c.id===id?'selected':''}>${esc(c.number)} · ${esc(c.name)}</option>`).join('')}</select>`:`<p>${ui('Kort {number} · vælg adresser til det nye kort',{number:c?.number})}</p><button type="button" data-work="open-multi-split" data-id="${esc(id)}">${ui('Opdel i 3–20 kort')}</button><input data-work-input="split-search" ${I18n.attribute('placeholder','Find vej eller husnummer')} ${I18n.attribute('aria','Find adresse til opdeling')}><div class="settingsSection"><label for="splitDesiredVisits">${ui('Ønsket antal besøg på det nye kort')}</label><input id="splitDesiredVisits" type="number" min="1" max="1000" step="1" value="${Math.max(1,Math.min(1000,Math.round((c?.geo_addresses||[]).reduce((sum,a)=>sum+(a.count||0),0)/2)))}"><button type="button" data-work="split-alternatives">${ui('Find alternative opdelinger')}</button><div id="splitAlternatives"></div><p id="splitLiveCounts" role="status"></p></div><div id="splitHousePicker"></div><div class="splitAddresses">${(c?.geo_addresses||[]).map(a=>`<label class="check" data-split-label><input type="checkbox" name="address_ids" value="${esc(a.id)}"> ${esc(a.label||a.road+' '+a.number)}</label>`).join('')}</div>`}<label>${ui('Nyt kortnummer')}</label><input name="number" required maxlength="30"><label>${ui('Navn på det nye kort')}</label><input name="name" maxlength="100"><label>${ui('Internt nummer · bogstaver og tal (valgfrit)')}</label><input name="internal_number" maxlength="30" pattern="[A-Za-z0-9]*"><label>${ui('Internt distriktskortnavn · valgfrit')}</label><input name="internal_name" maxlength="160"><div class="twocol"><div><label>${ui('Område')}</label><select name="area_id">${areaOptions(c?.area_id||'')}</select></div><div><label>${ui('Distriktstype')}</label><select name="kind">${['Ukendt','By','Land'].map(v=>`<option value="${v}" ${c?.kind===v?'selected':''}>${esc(I18n.text(v))}</option>`).join('')}</select></div></div><label>${ui('Farve på kortets grænse')}</label><input type="color" name="map_color" value="${cardColor(c||{})}"><label class="check"><input name="planned" type="checkbox"> ${ui('Distriktskort under opbygning')}</label>${formEnd('Vis ændringen først')}</form>`,I18n.language());
+  if(draft){const form=el('dialog').querySelector('[data-work-form=restructure]'),selected=new Set(draft.address_ids);if(mode==='split'&&form.elements.retained_number)form.elements.retained_number.value=draft.retained_number||'';for(const field of ['number','name','internal_number','internal_name','area_id','kind','map_color'])if(draft[field]!==undefined&&form.elements[field])form.elements[field].value=draft[field];form.elements.planned.checked=!!draft.planned;for(const input of form.querySelectorAll('input[name=address_ids]'))input.checked=selected.has(input.value);if(typeof FormDrafts!=='undefined')FormDrafts.capture(form);}
   if(mode==='split'){const form=el('dialog').querySelector('[data-work-form=restructure]');this.wireSplitHousePicker(form);this.splitCounts(form);}
  },
  wireSplitHousePicker(form){
@@ -1307,11 +1545,50 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   const label=state.undo_action==='card.restructure.apply'?'Fortryd hele opdelingen':state.undo_action==='loan.issue'?'Fortryd udlevering':state.undo_action==='loan.finish'?'Fortryd aflevering eller gennemgang':'Fortryd sidste handling';
   return `<section class="panel undoSettings"><h2>${ui('Fortryd sidste handling')}</h2><p class="hint">${ui('Seneste handling kan fortrydes i op til 2 minutter.')}</p><button type="button" data-work="undo" data-revision="${esc(available?state.revision:'')}" ${available?'':'disabled'}>${ui(available?label:'Fortryd sidste handling')}</button></section>`;
  },
+ connectionControls(){
+  const panel=el('settings-connections')?.closest('.panel');
+  if(!panel)return;
+  const canConnect=!state.profile||ProfilesUI.has('connections.manage');
+  const canShare=!state.profile||ProfilesUI.settingsAllowed('sharing');
+  if(canConnect)AddressSourceUI.load();
+  if(canConnect&&typeof ShareUI.connectionHTML==='function'){
+   panel.insertAdjacentHTML('beforeend',ShareUI.connectionHTML());
+   if(ShareUI.enabled())ShareUI.loadConnection();
+  }
+  if(canShare&&ShareUI.enabled()){
+   panel.insertAdjacentHTML('beforeend',ShareUI.html());
+   ShareUI.load();
+  }
+  if(canConnect&&typeof ConnectionBackupUI!=='undefined')panel.insertAdjacentHTML('beforeend',ConnectionBackupUI.html());
+ },
+ mountSettings(app){
+  const heading=app.querySelector('.top');
+  if(heading)heading.insertAdjacentHTML('afterend',this.settingsNav());
+  else app.insertAdjacentHTML('afterbegin',this.settingsNav());
+  const selected=Navigation.settingsSection;
+  if(selected==='import'&&typeof SetupUI!=='undefined'){
+   app.querySelector('.foot')?.insertAdjacentHTML('beforebegin',SetupUI.imports());
+  }
+  for(const key of ['general','areas','printing','schedule','connections','import','data','users']){
+   const panel=el('settings-'+key)?.closest('.panel');
+   if(!panel)continue;
+   if(typeof ProfilesUI!=='undefined'&&!ProfilesUI.settingsAllowed(key))panel.remove();
+   else panel.hidden=key!==selected;
+  }
+  if(selected==='connections')this.connectionControls();
+  if(selected!=='data')return;
+  const dataHeading=el('settings-data'),panel=dataHeading?.closest('.panel');
+  if(!panel)return;
+  if(typeof ProfilesUI==='undefined'||ProfilesUI.has('settings.manage')){
+   dataHeading.insertAdjacentHTML('afterend',`<div class="notice"><b>${ui('Installeret version {version}',{version:state.version})}</b><p>${ui('Hent en frisk privat backup før en Home Assistant-opdatering. Afinstaller ikke appen.')}</p>${this.backupHistory()}</div>`);
+  }
+  if(typeof ProfileBackupUI!=='undefined')panel.insertAdjacentHTML('beforeend',ProfileBackupUI.html());
+  panel.insertAdjacentHTML('beforeend',this.runtimePanel());
+ },
  afterRender(){if(typeof window.requestAnimationFrame!=='function')return;const same=this.lastPage===page,y=same?(window.scrollY||0):this.scroll;this.lastPage=page;this.scroll=0;
   const app=el('app');if(!app)return;
-  if(page==='Indstillinger'){app.insertAdjacentHTML('afterbegin',this.settingsNav());if(Navigation.settingsSection==='import'&&typeof SetupUI!=='undefined')app.querySelector('.foot')?.insertAdjacentHTML('beforebegin',SetupUI.imports());for(const key of ['general','areas','printing','connections','import','data','sharing','advanced','users']){const n=el('settings-'+key);if(n){const panel=n.closest('.panel');if(typeof ProfilesUI!=='undefined'&&!ProfilesUI.settingsAllowed(key))panel.remove();else panel.hidden=key!==Navigation.settingsSection;}}if(Navigation.settingsSection==='connections'){AddressSourceUI.load();if(typeof ShareUI.connectionHTML==='function'){el('settings-connections')?.closest('.panel').insertAdjacentHTML('beforeend',ShareUI.connectionHTML());ShareUI.loadConnection();}if(typeof ConnectionBackupUI!=='undefined')el('settings-connections')?.closest('.panel').insertAdjacentHTML('beforeend',ConnectionBackupUI.html());}if(Navigation.settingsSection==='data'&&(typeof ProfilesUI==='undefined'||ProfilesUI.has('settings.manage')))el('settings-data')?.insertAdjacentHTML('afterend',`<div class="notice"><b>${ui('Installeret version {version}',{version:state.version})}</b><p>${ui('Hent en frisk privat backup før en Home Assistant-opdatering. Afinstaller ikke appen.')}</p>${this.backupHistory()}</div>`);}
-  if(page==='Indstillinger'&&Navigation.settingsSection==='data'&&typeof ProfileBackupUI!=='undefined')el('settings-data')?.closest('.panel').insertAdjacentHTML('beforeend',ProfileBackupUI.html());
-  if(page==='Indstillinger'&&Navigation.settingsSection==='data')el('settings-data')?.closest('.panel').insertAdjacentHTML('beforeend',this.runtimePanel());
+  if(typeof UserJourney!=='undefined')UserJourney.view(page,reportTab);
+  if(page==='Indstillinger')this.mountSettings(app);
   if(page==='Kortoversigt')app.insertAdjacentHTML('beforeend',this.filters());
   if(page==='Adresser')app.insertAdjacentHTML('afterbegin',this.tools());
   if(page==='Kortopsætning'&&typeof SetupUI!=='undefined'&&SetupUI.returning)app.insertAdjacentHTML('afterbegin','<button data-setup="return"><span data-ui="← Tilbage til opsætning">← Tilbage til opsætning</span></button>');
@@ -1371,22 +1648,39 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   }
   case 'undo':if(page!=='Indstillinger'||state.profile?.desk_only||!state.undo_available||!d.revision||d.revision!==state.revision||PendingSaves.count||WriteGuard.uncertain||WriteGuard.needsReview||WriteGuard.loginExpired)break;await mutate('workflow.undo',{expected_revision:d.revision});break;
   case 'search':this.searchDialog();break;
+  case 'history-trend':if(page==='Forside')this.openHistoryTrend();break;
   case 'dashboard-stats':if(page==='Forside')this.moreStats();break;
   case 'dashboard-popularity':this.openPopularity();break;
   case 'connection-check':await this.checkConnection(true);break;
   case 'connection-dismiss':if(this.connectionState==='connected'&&this.connectionIssue){this.connectionIssue=false;this.paintConnection();document.querySelector('[data-work="refresh"]')?.focus?.({preventScroll:true});}break;
   case 'reload-app':if(PendingSaves.count||PendingSaves.protectedDraft()){toast('Kladden er bevaret. Vent på igangværende gemninger, og afslut redigeringen, eller notér kladden et sikkert, privat sted, før du lukker den. Opdater data før et nyt gemmeforsøg. Genindlæs ikke browseren med åbne kladder.');break;}window.location.reload();break;
-   case 'refresh':{const waitPage=page,waitGeneration=openDialog.generation,waitStamp=GeoUI.draftStamp?.(false),formStamp=PendingSaves.pageStamp(),sequence=PendingSaves.sequence;await saveQueue;if(page!==waitPage||openDialog.generation!==waitGeneration||GeoUI.draftStamp?.(false)!==waitStamp||PendingSaves.pageStamp()!==formStamp||PendingSaves.count||PendingSaves.sequence!==sequence)break;if(PendingSaves.protectedDraft()){toast('Kladden er bevaret. Vent på igangværende gemninger, og afslut redigeringen, eller notér kladden et sikkert, privat sted, før du lukker den. Opdater data før et nyt gemmeforsøg. Genindlæs ikke browseren med åbne kladder.');break;}const review=SaveStatus.kind==='error'||SaveStatus.kind==='review'||WriteGuard.uncertain||WriteGuard.needsReview,origin=page,generation=openDialog.generation,stamp=GeoUI.draftStamp?.();const current=()=>page===origin&&openDialog.generation===generation&&!PendingSaves.protectedDraft()&&GeoUI.draftStamp?.()===stamp&&!PendingSaves.count&&PendingSaves.sequence===sequence&&PendingSaves.pageStamp()===formStamp;if(GeoUI.loaded)await GeoUI.load();const updated=await refresh({guard:current,preserveDrafts:true});if(updated===false){toast('En nyere redigering er åbnet. Opdater igen, når du er færdig.');break;}WriteGuard.reviewed();this.connectionIssue=false;this.connectionState='connected';this.paintConnection();if(review)SaveStatus.set('review','Data opdateret · kontrollér tidligere ændring');else saved();toast('Data opdateret fra hovedsystemet');break;}
+   case 'refresh':{const waitPage=page,waitGeneration=openDialog.generation,waitStamp=GeoUI.draftStamp?.(false),formStamp=PendingSaves.pageStamp(),sequence=PendingSaves.sequence;await saveQueue;if(page!==waitPage||openDialog.generation!==waitGeneration||GeoUI.draftStamp?.(false)!==waitStamp||PendingSaves.pageStamp()!==formStamp||PendingSaves.count||PendingSaves.sequence!==sequence)break;if(PendingSaves.protectedDraft()){toast('Kladden er bevaret. Vent på igangværende gemninger, og afslut redigeringen, eller notér kladden et sikkert, privat sted, før du lukker den. Opdater data før et nyt gemmeforsøg. Genindlæs ikke browseren med åbne kladder.');break;}const review=SaveStatus.kind==='error'||SaveStatus.kind==='review'||WriteGuard.uncertain||WriteGuard.needsReview,origin=page,generation=openDialog.generation,stamp=GeoUI.draftStamp?.();const current=()=>page===origin&&openDialog.generation===generation&&!PendingSaves.protectedDraft()&&GeoUI.draftStamp?.()===stamp&&!PendingSaves.count&&PendingSaves.sequence===sequence&&PendingSaves.pageStamp()===formStamp;if(GeoUI.loaded)await GeoUI.load();const updated=await refresh({guard:current,preserveDrafts:true});if(updated===false){toast('En nyere redigering er åbnet. Opdater igen, når du er færdig.');break;}WriteGuard.reviewed();if(typeof IssueQueue!=='undefined')IssueQueue.reconcile();this.connectionIssue=false;this.connectionState='connected';this.paintConnection();if(review)SaveStatus.set('review','Data opdateret · kontrollér tidligere ændring');else saved();toast('Data opdateret fra hovedsystemet');break;}
   case 'connections':if(!SettingsViewDrafts.canLeave())break;if(page==='Kortopsætning'&&!GeoUI.canLeave())break;await closeRequested();if(el('dialog').open)break;this.remember();GeoUI.dirty=false;page='Indstillinger';Navigation.settingsSection='connections';render();break;
+  case 'task-destination':await this.openTaskDestination(d.id);break;
+  case 'backup-settings':
+   if(!this.settingsTabs().some(([key])=>key==='data')||!SettingsViewDrafts.canLeave())break;
+   await closeRequested();
+   if(el('dialog').open)break;
+   this.remember();
+   page='Indstillinger';
+   Navigation.settingsSection='data';
+   render();
+   const heading=el('settings-data');
+   heading?.setAttribute?.('tabindex','-1');
+   heading?.focus?.({preventScroll:true});
+   heading?.scrollIntoView?.({block:'start'});
+   break;
   case 'settings-tab':{
    const target=d.value==='advanced'?'import':d.value;
    if(!this.settingsTabs().some(([k])=>k===target))break;
    if(target===Navigation.settingsSection&&target!=='users')break;
    if(typeof SettingsViewDrafts!=='undefined'&&SettingsViewDrafts.dirty(document)){toast(I18n.text('Gem ændringerne, før du skifter fane.'));break;}
-   if(target==='users'&&state.profile){await ProfilesUI.openAdmin();break;}
-   Navigation.settingsSection=target;render();break;
+   if(target==='users'&&state.profile)await ProfilesUI.openAdmin();
+   else{Navigation.settingsSection=target;render();}
+   document.querySelector('.settingsSectionNav [aria-current="page"]')?.focus({preventScroll:true});
+   break;
   }
-  case 'report-view':this.reportPreview=true;this.reportWithoutMap=false;render();break;
+  case 'report-view':this.reportPreview=true;this.reportWithoutMap=false;render();if(typeof UserJourney!=='undefined')UserJourney.record('report_preview');break;
   case 'report-tab':reportTab=d.value;render();break;
   case 'more-history':this.historyLimit+=100;render();break;case 'more-checks':this.checkLimit+=100;render();break;
   case 'editor':if(!GeoUI.loaded)await GeoUI.load();GeoUI.openCard('');break;
@@ -1474,14 +1768,14 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
    const imageChanges=Workspace.taskImageChanges(form);
    const images=imageChanges instanceof Promise?await imageChanges:imageChanges;
    if(openDialog.generation!==generation||form.isConnected===false)break;
-   await mutate('note.save',{id:form.dataset.id||undefined,card_id:data.card_id||null,text:data.text,task:true,...(data.private_task==='on'?{private_task:true}:{}),...(data.assignee_id===undefined||data.assignee_id===data.assignee_before?{}:{assignee_id:data.assignee_id||null,assignee_before:data.assignee_before||null}),...(data.followup_key===undefined?{}:{followup_key:data.followup_key}),...(data.repeat_frequency===undefined?{}:{recurrence:data.repeat_frequency?{frequency:data.repeat_frequency,...(data.repeat_frequency==='weekly'?{weekday:Number(data.repeat_weekday)}:data.repeat_frequency==='monthly'?{day:Number(data.repeat_day)}:data.repeat_frequency==='dates'?{dates:data.repeat_dates.split(/\s+/).filter(Boolean)}:{})}:null}),...images});break;
+   await mutate('note.save',{id:form.dataset.id||undefined,card_id:data.card_id||null,text:data.text,task:true,...(data.private_task==='on'?{private_task:true}:{}),...(data.assignee_id===undefined||data.assignee_id===data.assignee_before?{}:{assignee_id:data.assignee_id||null,assignee_before:data.assignee_before||null}),...(data.followup_key===undefined?{}:{followup_key:data.followup_key}),...(data.task_target===undefined?{}:{task_target:data.task_target}),...(data.repeat_frequency===undefined?{}:{recurrence:data.repeat_frequency?{frequency:data.repeat_frequency,...(data.repeat_frequency==='weekly'?{weekday:Number(data.repeat_weekday)}:data.repeat_frequency==='monthly'?{day:Number(data.repeat_day)}:data.repeat_frequency==='dates'?{dates:data.repeat_dates.split(/\s+/).filter(Boolean)}:{})}:null}),...images});break;
   }
   case 'save-view':await mutate('filter.save',{name:data.name,view:{page,query,area,status,addressTab,addressPostcode,...(page==='Kortoversigt'?{filters:OverviewMap.filters}:{})}});break;
   case 'redistribute':{if(!['latest','interim','finalize'].includes(data.policy))throw Error('Vælg et forløb');const payload={mode:data.policy==='latest'?'transfer':data.policy,ids:fd.getAll('ids'),address_ids:fd.getAll('address_ids'),number:data.policy==='interim'?data.interim_number:data.target_number,name:data.policy==='interim'?data.interim_name:''};await this.previewRestructure(form,payload);break;}
   case 'partition-edit':{const entry=this.partitionEdit;if(!entry||entry.form!==form||entry.generation!==openDialog.generation||entry.revision!==state.revision||entry.page!==page||!el('dialog').open||!entry.valid)throw Error('Kontrollen er ikke længere gyldig. Åbn og kontrollér ændringen igen.');await this.previewRestructure(form,this.partitionEditPayload(entry));break;}
-  case 'multi-split':{const fields=[...form.querySelectorAll('[data-multi-card]:not([disabled])')];const new_cards=fields.map(f=>Object.fromEntries([...f.querySelectorAll('input,select')].map(n=>[n.name,n.type==='checkbox'?n.checked:n.value])));await this.previewRestructure(form,{mode:'multi_split',ids:[form.dataset.source],new_cards,plan_only:true},true);break;}
+  case 'multi-split':{const fields=[...form.querySelectorAll('[data-multi-card]:not([disabled])')];const new_cards=fields.map(f=>Object.fromEntries([...f.querySelectorAll('input,select')].map(n=>[n.name,n.type==='checkbox'?n.checked:n.value])));await this.previewRestructure(form,{mode:'multi_split',ids:[form.dataset.source],new_cards,retained_number:data.retained_number,plan_only:true},true);break;}
   case 'manual-split':{const entry=this.manualSplitEntry(form);if(!entry.valid)throw Error('Flyt linjen, så begge kort får adresser, og ingen huse deles.');await this.previewRestructure(form,{...entry.draft,address_ids:entry.ids,split_line:entry.line});break;}
-  case 'restructure':{const payload={mode:form.dataset.mode,ids:form.dataset.mode==='split'?[form.dataset.source]:fd.getAll('ids'),number:data.number,name:data.name,internal_number:data.internal_number,internal_name:data.internal_name,area_id:data.area_id,kind:data.kind,map_color:data.map_color,planned:fd.has('planned'),address_ids:fd.getAll('address_ids')};await this.previewRestructure(form,payload,payload.mode==='split');break;}
+  case 'restructure':{const payload={mode:form.dataset.mode,ids:form.dataset.mode==='split'?[form.dataset.source]:fd.getAll('ids'),number:data.number,name:data.name,retained_number:data.retained_number,internal_number:data.internal_number,internal_name:data.internal_name,area_id:data.area_id,kind:data.kind,map_color:data.map_color,planned:fd.has('planned'),address_ids:fd.getAll('address_ids')};await this.previewRestructure(form,payload,payload.mode==='split');break;}
  }},
  applyView(id){const item=(state.settings.saved_views||[]).find(v=>v.id===id);if(!item)return;this.remember();const v=item.view;page=['Distrikter','Kortoversigt','Adresser'].includes(v.page)?v.page:'Distrikter';query=v.query||'';area=v.area||'';status=v.status||'Alle';addressTab=v.addressTab||'Mangler på kort';addressPostcode=v.addressPostcode||'';if(page==='Kortoversigt'&&v.filters)OverviewMap.filters={...OverviewMap.filters,...v.filters};render();toast('Visning: '+item.name);},
  boot(){if(typeof window.addEventListener!=='function')return;window.addEventListener('offline',()=>this.connectionChanged('offline'));window.addEventListener('online',()=>{this.checkConnection(true);});this.connectionBooted=true;this.scheduleConnection(this.connectionState==='connected'?30000:2000);

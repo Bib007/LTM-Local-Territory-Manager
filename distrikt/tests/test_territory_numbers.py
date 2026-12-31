@@ -202,6 +202,8 @@ class TerritoryNumberTests(unittest.TestCase):
     def test_s12_s13_and_qr_retain_identity_and_follow_public_number(self):
         from pdf_export import allocation_rows, s13_pdf
         from sharing import Publications, fingerprint
+        publications = Publications(self.store)
+        publications.set_enabled(True)
         year = date.today().year + 1
         ident = self.card("25", "T0025")
         before = self.store.state()
@@ -214,7 +216,7 @@ class TerritoryNumberTests(unittest.TestCase):
                 "url": "https://drive.google.com/file/d/TEST_FICTIONAL/view",
                 "fingerprint": fingerprint(self.store, saved)
             })
-        original_qr = Publications(self.store).qr(ident)
+        original_qr = publications.qr(ident)
         self.assertIn(b"<svg", original_qr)
         plan = self.preview(scope="card", mode="swap", card_id=ident)
         self.apply(plan, scope="card", mode="swap", card_id=ident)
@@ -226,9 +228,9 @@ class TerritoryNumberTests(unittest.TestCase):
         self.assertNotEqual(updated["back_print_token"], saved["back_print_token"])
         self.assertNotEqual(fingerprint(self.store, updated), fingerprint(self.store, saved))
         # Pre-existing public URLs and QR artifacts are not destroyed by a rename.
-        self.assertEqual(Publications(self.store).qr(ident), original_qr)
+        self.assertEqual(publications.qr(ident), original_qr)
         with self.assertRaisesRegex(ValueError, "Publicér igen"):
-            Publications(self.store).qr(ident, require_current=True)
+            publications.qr(ident, require_current=True)
         self.assertTrue(s13_pdf(after, year).startswith(b"%PDF"))
 
     def test_roles_require_numbering_or_area_permissions(self):

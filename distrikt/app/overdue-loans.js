@@ -55,7 +55,7 @@ const OverdueLoans={
  },
  cardDetails(card){
   const area=card.area_id?areaName(card.area_id):'';
-  const lines=(card.front_addresses||card.addresses||[]).map(a=>[a.road,a.numbers].filter(Boolean).join(' ')).filter(Boolean);
+  const lines=frontRows(card,(card.form_language||I18n.language())==='en').map(row=>row.label);
   return {name:card.name||'',area,lines};
  },
  cardDetailsMarkup(card){
@@ -68,7 +68,7 @@ const OverdueLoans={
  },
  filteredRows(){
   const search=query.toLocaleLowerCase('da-DK').trim();
-  return this.items().filter(r=>{const details=this.cardDetails(r.card);return [r.name,r.card.number,r.card.internal_number,details.name,details.area,...details.lines].join(' ').toLocaleLowerCase('da-DK').includes(search);});
+  return this.items().filter(r=>{const details=this.cardDetails(r.card);return [r.name,r.card.number,r.card.internal_number,details.name,details.area,...details.lines,...(r.card.addresses||[]).flatMap(a=>[a.road,a.numbers]),...(r.card.geo_addresses||[]).map(a=>a.label||[a.road,a.number].join(' '))].join(' ').toLocaleLowerCase('da-DK').includes(search);});
  },
  printRows(sort){
   const byDate=(a,b)=>cmp(a.loan.assigned||a.loan.cycle_start,b.loan.assigned||b.loan.cycle_start)||cmp(a.card.number,b.card.number)||cmp(a.loan.id,b.loan.id);

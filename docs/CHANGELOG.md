@@ -1,5 +1,41 @@
 # Ændringslog
 
+## 1.16.1 · 2026-12-31
+
+- **Daglig brug og opgaver:** Sæt flere kortudleveringer i kø og fortsæt, mens de gemmes. Registrér en gennemgang uden at aflevere kortet. Opgaver tæller først som åbne på forfaldsdagen og kan indeholde genveje til den relevante handling.
+- **Forsiden:** Se menighedsnavnet, de næste to vagter og en flerårig historik med zoom, månedsdetaljer, gennemsnitlig udlånstid og planlagte KTM-besøg. Giv roller adgang til tjenesteårets status eller de udvidede statistikker.
+- **Distriktskort og IB:** Find ledige kortnumre, brug ens vejlinjer, og få hjælp til genprint af IB-bagsider. Opdel kort med en forhåndsvisning, redigér skel og husfordeling, og vælg nye numre med historikken bevaret på det valgte kort.
+- **Indstillinger og brugere:** Indstillingerne er grupperet efter opgave. Brugeres forløb viser de nyeste handlinger øverst og login nederst i hver gruppe. Roller kan få adgang til fuld databackup. I vagtplanen kan ansvarlige søge afløser for egen vagt og gemme flere vagter samlet.
+- **Google Drive og læsearkiv:** Drive-deling kan aktiveres under Forbindelser og er slået fra som standard. Læsearkivet indeholder også digitale kort som separate PNG-billeder til offline brug.
+- **Home Assistant og PDF:** Appinformationen og standardændringsloggen vises på engelsk med link til dansk. Den indbyggede PDF-læser er opdateret.
+
+## 1.16.1-beta.4 · 2026-12-31
+
+- Vælg en måned i den flerårige historik for at åbne detaljer under grafen. Valget bliver stående ved rulning og zoom, indtil du vælger måneden igen eller vælger en anden.
+- Brugeres forløb viser de nyeste handlinger øverst og login nederst i hver gruppe.
+
+## 1.16.1-beta.3 · 2026-12-31
+
+- Forsidens historikdialog har en større graf, en markering frem til næste planlagte KTM-besøg, farver til sammenligning og gennemsnitlig udlånstid pr. måned.
+- Udleveringskøen viser status uden en spinner over næste udleveringsdialog, mens køen arbejder.
+- Brugeres forløb markerer registrerede login og viser handlinger med ikoner og farver.
+- De næste to vagter vises ved siden af grafen over Næste skridt. Gem vagter og luk-knappen ligger øverst i vagtindstillingerne ved rulning.
+- Opdateringsbeskeden viser guiden til ledige kortnumre og den større historikvisning.
+
+## 1.16.1-beta.2 · 2026-12-30
+
+- **Daglig brug og vagtplan:** Læg flere udleveringer i kø, registrér en gennemgang og behold kortet, søg afløser for din egen vagt, og se de næste to møder på forsiden.
+- **Distriktskort:** Find ledige kortnumre, brug stednavne på tværs af kortvisninger, og få tydeligere hjælp til opdeling og genprint af IB-bagsider.
+- **Indstillinger og brugere:** Indstillingerne er grupperet efter opgave. Brugeres forløb viser de seneste registrerede handlinger, og rolleindstillingerne forklarer, hvilke rettigheder en fuld databackup kræver.
+- **Google Drive og læsearkiv:** Drive er slået fra som standard og kan aktiveres under Forbindelser. Det lokale læsearkiv indeholder også digitale kort som separate PNG-billeder.
+- **Home Assistant:** Beta har sin egen app, egne data og eget login. Appinformationen og den primære ændringslog vises på engelsk med link til de danske noter.
+- **Forsidestatistik og opdeling:** Roller kan få adgang til de udvidede forsidestatistikker. I opdelingseditoren kan kortet, der beholder historikken, få et nyt nummer. Adresser ved afrundede yderkanter kan indgå, og editoren viser de adresser, der kræver en rettelse af skellet.
+
+## 1.16.1-beta.1 · 2026-12-27
+
+- **Home Assistant:** Forbered et selvstændigt 1.x-betaspor med egen app, egne data og eget login ved siden af 2.0-betaen.
+- **Sikkerhed:** Opdatér den indbyggede PDF-læser.
+
 ## 1.16.0 · 2026-12-18
 
 - **Daglig brug:** Find en bestemt forkynders kort, sortér efter kortnummer eller ældste udlevering, og udlevér flere kort til samme forkynder. Kort ude åbner den filtrerede distriktsliste. Hurtige handlinger, opfølgninger, lånekø og kortfiltre er lettere at bruge på små skærme.

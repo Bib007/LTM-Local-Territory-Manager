@@ -44,7 +44,7 @@ from update_notice import UpdateChecker
 from connection_backup import export as export_connections,restore as restore_connections
 
 APP=app_dir()
-VERSION='1.16.0'
+VERSION='1.16.1'
 # Preview installers can share a version number. Do not reuse an older
 # server after any shipped application-code or UI change.
 IMPORT_BUILD=desktop_build_id(APP) if '-beta.' in VERSION else None
@@ -346,6 +346,8 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
             if path=='/api/state':
                 self.server.store.purge_expired()
                 return self.send(self.server.app_state(self.profile_token()))
+            if path=='/api/cards/free-numbers':
+                return self.send(self.server.store.free_public_numbers(),headers={'Cache-Control':'no-store'})
             if path=='/api/storage':return self.send(self.server.store.storage_info())
             if path=='/api/runtime/status':return self.send(self.server.runtime_status.status())
             if path=='/api/update-check':
@@ -362,6 +364,13 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                 result=summarize(self.server.store.activity(limit=None))
                 result['users']=self.server.profiles.authors(result['users'])
                 return self.send(result)
+            if path=='/api/profiles/journey':
+                from user_journey import entries
+                with self.server.accounts.lock:
+                    logins=[(actor,at) for _,_,actor,kind,at in self.server.accounts.presence_events if kind=='login']
+                result=entries(self.server.store,self.profile_user,q.get('actor',[''])[0],login_events=logins)
+                result['actors']=self.server.profiles.authors(result['actors'])
+                return self.send(result,headers={'Cache-Control':'no-store'})
             if path=='/api/map':
                 with self.server.store.lock:
                     m=self.server.store.get('maps','background')
@@ -374,8 +383,11 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
             if path=='/api/address-source/status':return self.send(self.server.address_source.status())
             if path=='/api/connections/backup':return self.send(export_connections(self.server),headers={'Cache-Control':'no-store'})
             if path=='/api/connections/drive':
-                status=self.server.sharing.status()
-                return self.send({key:status.get(key) for key in ('connected','account')})
+                sharing=self.server.sharing
+                with self.server.store.lock:
+                    enabled=sharing.enabled()
+                    status=sharing.drive.status() if enabled else {'connected':False,'account':''}
+                return self.send({**status,'enabled':enabled})
             if path=='/api/share/status':
                 status=self.server.sharing.status()
                 if self.server.profiles.enabled and 'connections.manage' not in self.profile_user['permissions']:status.pop('account',None)
@@ -426,6 +438,33 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
             self.send_pending_archive()
         finally:
             if upload:upload.close()
+    def share_post(self,data):
+        if self.path=='/api/share/check':return self.send(self.server.sharing.drive.check())
+        if self.path=='/api/share/connect':
+            before=self.server.sharing.drive.status();old_auth=json.loads(self.server.sharing.drive.path.read_text()) if self.server.sharing.drive.connected() else None
+            result=self.server.sharing.drive.connect(data)
+            if before.get('account') and before['account']!=result.get('account'):
+                with self.server.store.lock:has_shared=any(r.get('file_id') and r.get('status')!='private' for r in self.server.sharing.rows())
+                if has_shared:
+                    write_private(self.server.sharing.drive.path,old_auth);self.server.sharing.drive.access='';self.server.sharing.drive.expires=0
+                    raise ValueError('Fjern først offentlig adgang til kortene på den gamle Google-konto. Forbind derefter den nye konto.')
+                with self.server.store.transaction():
+                    for row in self.server.sharing.rows():
+                        for key in ('file_id','url','queued_png'):row.pop(key,None)
+                        row.update(status='review',error='Ny Google-konto: publicér igen. QR-links fra den tidligere konto ændres.');self.server.store.put('maps',row)
+            return self.send(result)
+        if self.path=='/api/share/disconnect':
+            self.server.sharing.drive.disconnect()
+            return self.send({'ok':True})
+        if self.path=='/api/share/prepare':return self.send(self.server.sharing.prepare(data.get('card_id')))
+        if self.path=='/api/share/date-preview':
+            try:return self.send(self.server.sharing.date_preview(data))
+            except OSError:return self.send({'error':'Kortets lokale datoressourcer kunne ikke læses. Installer den nyeste version af LTM. Der er ikke uploadet noget.'},status=500)
+        if self.path=='/api/share/publish':return self.send(self.server.sharing.enqueue(data))
+        if self.path=='/api/share/withdraw':return self.send(self.server.sharing.withdraw(data.get('card_id')))
+        if self.path=='/api/share/retry':return self.send(self.server.sharing.retry(data.get('card_id')))
+        return self.send({'error':'Siden findes ikke.'},status=404)
+
     def _post(self,restore_upload=None):
         if self.path=='/api/login':
             if not self.allowed(public=True):return
@@ -463,6 +502,10 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                 owner=hmac.new(self.server.token.encode(),identity.encode(),hashlib.sha256).hexdigest()
                 data['data']={**payload,'_owner':owner}
             if self.profile_post(self.path,data):return
+            if self.path=='/api/profiles/journey':
+                from user_journey import record
+                record(self.server.store,self.profile_user,data)
+                return self.send({'ok':True})
             if self.path=='/api/desk-schedule':
                 from desk_schedule import write
                 return self.send(write(self.server.store,self.server.accounts,self.profile_user,data))
@@ -519,31 +562,11 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                 from dar_diagnostic import diagnose
                 return self.send(diagnose(self.server.address_source))
             if self.path=='/api/address-source/disconnect':return self.send(self.server.address_source.disconnect())
-            if self.path=='/api/share/check':return self.send(self.server.sharing.drive.check())
-            if self.path=='/api/share/connect':
+            if self.path=='/api/connections/drive/enable':return self.send(self.server.sharing.set_enabled(data.get('enabled')))
+            if self.path.startswith('/api/share/'):
                 with self.server.sharing.lock:
-                    before=self.server.sharing.drive.status();old_auth=json.loads(self.server.sharing.drive.path.read_text()) if self.server.sharing.drive.connected() else None
-                    result=self.server.sharing.drive.connect(data)
-                    if before.get('account') and before['account']!=result.get('account'):
-                        with self.server.store.lock:has_shared=any(r.get('file_id') and r.get('status')!='private' for r in self.server.sharing.rows())
-                        if has_shared:
-                            write_private(self.server.sharing.drive.path,old_auth);self.server.sharing.drive.access='';self.server.sharing.drive.expires=0
-                            raise ValueError('Fjern først offentlig adgang til kortene på den gamle Google-konto. Forbind derefter den nye konto.')
-                        with self.server.store.transaction():
-                            for row in self.server.sharing.rows():
-                                for key in ('file_id','url','queued_png'):row.pop(key,None)
-                                row.update(status='review',error='Ny Google-konto: publicér igen. QR-links fra den tidligere konto ændres.');self.server.store.put('maps',row)
-                    return self.send(result)
-            if self.path=='/api/share/disconnect':
-                with self.server.sharing.lock:self.server.sharing.drive.disconnect()
-                return self.send({'ok':True})
-            if self.path=='/api/share/prepare':return self.send(self.server.sharing.prepare(data.get('card_id')))
-            if self.path=='/api/share/date-preview':
-                try:return self.send(self.server.sharing.date_preview(data))
-                except OSError:return self.send({'error':'Kortets lokale datoressourcer kunne ikke læses. Installer den nyeste version af LTM. Der er ikke uploadet noget.'},status=500)
-            if self.path=='/api/share/publish':return self.send(self.server.sharing.enqueue(data))
-            if self.path=='/api/share/withdraw':return self.send(self.server.sharing.withdraw(data.get('card_id')))
-            if self.path=='/api/share/retry':return self.send(self.server.sharing.retry(data.get('card_id')))
+                    self.server.sharing.require_enabled()
+                    return self.share_post(data)
             if self.path=='/api/geo/download':
                 with self.server.address_schedule.lock:
                     if self.server.address_schedule.busy():raise ValueError('Den automatiske adressekontrol kører eller venter på genprøve. Vent før en manuel hentning.')

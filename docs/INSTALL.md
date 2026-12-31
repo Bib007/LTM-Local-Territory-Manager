@@ -18,7 +18,7 @@ Dette er standardvejen uden manuel kopiering af programfiler:
 
 1. Åbn **Indstillinger → Apps / Tilføjelser → butik** i HA.
 2. Åbn **⋮ → Repositories**, og tilføj `https://github.com/Bib007/LTM-Local-Territory-Manager`. [Direkte HA-link](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2FBib007%2FLTM-Local-Territory-Manager).
-3. Vælg **Distrikt → Installer**. HA henter selv programfiler og bygger installationen.
+3. Vælg **Local Territory Manager → Installer**. HA henter selv programfiler og bygger installationen.
 4. Under konfiguration sættes `access_host` til HA-maskinens faste private IP, uden `http://`, port eller skråstreg.
 5. Vælg en adgangskode på mindst 12 tegn under `password`. Det er appens egen kode.
 6. Behold port **8787 → 8787**, start appen, og åbn dens private webadresse.

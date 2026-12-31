@@ -79,6 +79,7 @@ def check(executable):
             assert saved.get("result", {}).get("id"), saved
             # Render a public date preview in the actual frozen executable,
             # without OAuth credentials, network calls or any real district data.
+            request(info["url"],"/api/connections/drive/enable",info["token"],{"enabled":True})
             manual=request(info["url"],"/api/mutate",info["token"],{
                 "action":"card.save","data":{"number":"991","addresses":[{"road":"Fiktivvej","numbers":"1","count":1,"type":"Hus"}]}
             })["result"]["id"]

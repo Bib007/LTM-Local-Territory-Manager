@@ -48,6 +48,12 @@ class UpdateSelectionTests(unittest.TestCase):
         self.assertIsNone(select_release(versions, '1.12.20', 'windows-app'))
         self.assertIsNone(select_release(versions, '1.12.19-beta.30', 'home-assistant'))
 
+    def test_parallel_beta_trains_do_not_offer_other_major_versions(self):
+        releases = [published('1.16.1-beta.2', True), published('2.0.0-beta.8', True)]
+        self.assertEqual(select_release(releases, '1.16.1-beta.1', 'home-assistant')['version'], '1.16.1-beta.2')
+        self.assertIsNone(select_release([releases[1]], '1.16.1-beta.1', 'home-assistant'))
+        self.assertEqual(select_release(releases, '2.0.0-beta.7', 'home-assistant')['version'], '2.0.0-beta.8')
+
     def test_platform_file_and_fallback(self):
         version = '1.12.21-beta.2'
         files = (

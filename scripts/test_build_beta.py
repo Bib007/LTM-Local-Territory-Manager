@@ -14,13 +14,14 @@ class BetaBuildTests(unittest.TestCase):
         self.fixture=fixtures.ReleaseArchiveTests();self.fixture.setUp()
         self.add=self.fixture.add;self.root=self.fixture.root
         self.add('distrikt/app/server.py',"VERSION='9.9.0-beta.1'\n")
-        self.add('distrikt/config.yaml','name: Distrikt\nversion: "9.9.0-beta.1"\nslug: distrikt\nboot: auto\nports:\n  8787/tcp: 8787\nwebui: "http://[HOST]:[PORT:8787]/"\n')
+        self.add('distrikt/config.yaml','name: Local Territory Manager\nversion: "9.9.0-beta.1"\nslug: distrikt\nboot: auto\nports:\n  8787/tcp: 8787\nwebui: "http://[HOST]:[PORT:8787]/"\n')
         self.add('distrikt/run.sh','#!/bin/sh\nset -euo pipefail\npython app/server.py --port 8787 --data-dir /data/distrikt\n')
         self.add('distrikt/app/index.html','<title>Local Territory Manager – JW</title><body><b>LTM</b>')
         self.changelog=self.fixture.changelog.replace('9.9.0','9.9.0-beta.1')
         self.english_changelog=self.fixture.english_changelog.replace('9.9.0','9.9.0-beta.1')
         self.add('docs/CHANGELOG.md',self.changelog)
-        self.add('distrikt/CHANGELOG.md',self.changelog)
+        self.add('distrikt/CHANGELOG.da.md',self.changelog)
+        self.add('distrikt/CHANGELOG.md',beta.release.check_changelog.ha_default(self.english_changelog.encode()).decode())
         self.add('docs/CHANGELOG.en.md',self.english_changelog)
         self.add('distrikt/CHANGELOG.en.md',self.english_changelog)
         self.add('docs/BETA.md','# Fiktiv betavejledning\n')
@@ -30,7 +31,7 @@ class BetaBuildTests(unittest.TestCase):
     def test_separate_identity_port_data_cookie_and_source_unchanged(self):
         before=(self.root/'distrikt/config.yaml').read_bytes();files=beta.entries()
         cfg=files['distrikt/config.yaml'][0].decode();run=files['distrikt/run.sh'][0].decode()
-        self.assertIn('name: Distrikt Beta',cfg);self.assertIn('slug: distrikt_beta',cfg);self.assertIn('boot: manual',cfg)
+        self.assertIn('name: Local Territory Manager Beta',cfg);self.assertIn('slug: distrikt_beta',cfg);self.assertIn('boot: manual',cfg)
         self.assertIn('8788/tcp: 8788',cfg);self.assertIn('[PORT:8788]',cfg);self.assertIn('--port 8788',run)
         self.assertIn('/data/distrikt-beta',run);self.assertIn('export LTM_CHANNEL=beta',run)
         self.assertIn('#beta',files['repository.yaml'][0].decode());self.assertIn(b'LTM Beta',files['distrikt/app/index.html'][0])
@@ -55,7 +56,8 @@ class BetaBuildTests(unittest.TestCase):
     def test_beta_changelog_history_and_checksum_match_source(self):
         with zipfile.ZipFile(self.build('changelog')) as archive:
             raw=archive.read('distrikt/CHANGELOG.md')
-            self.assertEqual(raw,self.changelog.encode())
+            self.assertEqual(raw,beta.release.check_changelog.ha_default(self.english_changelog.encode()))
+            self.assertEqual(archive.read('distrikt/CHANGELOG.da.md'),self.changelog.encode())
             self.assertIn(b'## 9.8.0',raw)
             self.assertEqual(archive.read('distrikt/CHANGELOG.en.md'),self.english_changelog.encode())
             manifest=archive.read('SHA256SUMS.txt').decode()
@@ -68,7 +70,7 @@ class BetaBuildTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'Danish and English changelog versions differ'):self.build('untranslated')
 
     def test_beta_rejects_stale_changelog(self):
-        self.add('distrikt/CHANGELOG.md','# Fictional old beta changes\n')
+        self.add('distrikt/CHANGELOG.da.md','# Fictional old beta changes\n')
         with self.assertRaisesRegex(ValueError,'changelogs differ'):self.build('stale')
 
 if __name__=='__main__':unittest.main()

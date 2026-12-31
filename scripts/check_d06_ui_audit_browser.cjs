@@ -19,7 +19,7 @@ const pages=[
    server.once('exit',code=>{clearTimeout(timer);reject(Error('D06 fixture exited '+code));});
   });
   const engine=process.env.LTM_BROWSER_ENGINE==='webkit'?webkit:chromium;
-  browser=await engine.launch(engine===chromium?{args:['--no-sandbox']}:{});
+  browser=await engine.launch(engine===chromium?{args:['--no-sandbox'],...(process.env.LTM_CHROME?{executablePath:process.env.LTM_CHROME}:{})}:{});
   const failures=[];
   for(const [width,language,theme] of [[320,'da','light'],[390,'en','dark'],[768,'da','dark'],[1440,'en','light']]){
    const ctx=await browser.newContext({viewport:{width,height:900},hasTouch:width<800});

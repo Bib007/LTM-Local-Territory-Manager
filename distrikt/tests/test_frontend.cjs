@@ -20,7 +20,7 @@ run("I18n.set('da')");run(`state={cards:[],areas:[],publishers:[],loans:[],compl
  assert.match(html,/&lt;Fiktiv&gt;/);
  assert.doesNotMatch(html,/<Fiktiv>/);
  assert.match(html,/Afventer genprint/);
- assert.match(run('OverviewMap.page()'),/class="overviewNav"[\s\S]*data-overview="reset"[\s\S]*id="overviewActiveFilters"/);
+ assert.match(run('OverviewMap.page()'),/class="overviewNav\b[^"]*"[\s\S]*data-overview="reset"[\s\S]*id="overviewActiveFilters"/);
  run("I18n.set('en')");
  assert.match(run('addressFilterTabs()'),/More/);
  run("I18n.set('da');{const saved=JSON.parse(filterCleanupSnapshot);addressTab=saved.addressTab;OverviewMap.filters=saved.filters;state=saved.state;}");
@@ -457,7 +457,7 @@ assert(run("GeoUI.postcodeList().includes('mindst 30 dage gamle')"));assert(run(
  // Public renderer takes only the server-provided recipe, never private local notes or extra units.
  run("publicRecipe={publicCard:{id:'c3',number:'PUBLIC120',name:'Offentligt navn & <test>',geo_polygon:[[10,55],[10.02,55],[10.02,55.02]],map_color:'#123abc'},publicMembers:[{id:'public-one',road:'Offentlig testvej',number:'42',lng:10.005,lat:55.005,count:1}]}");
  const publicSvg=run("MapExport.svg('c3',{...publicRecipe,publicTemplate:'data:image/png;base64,AAAA'})");assert(publicSvg.includes('PUBLIC120'));assert(publicSvg.includes('Offentligt navn &amp; &lt;test&gt;'));assert(publicSvg.includes('Husk at tjekke efter IB på det fysiske distriktskort'));assert(publicSvg.includes('fill="#b3261e"')); assert(publicSvg.includes('Offentlig testvej'));assert(publicSvg.includes('42'));assert(!publicSvg.includes('PRIVATE_'));assert(!publicSvg.includes('Eksempelvej'));assert.equal((publicSvg.match(/<circle /g)||[]).length,1);
- assert(run("TransferUI.html().includes('backupImport')"));assert(run("ShareUI.html().includes('Deling og QR')"));assert(run("Navigation.groups[2][1].some(item=>item[1]==='Indstillinger')"));
+ assert(run("TransferUI.html().includes('backupImport')"));assert.equal(run('ShareUI.html()'),'');assert(run("Navigation.groups[2][1].some(item=>item[1]==='Indstillinger')"));
  run("ShareUI.data={connected:true,account:'fake@example.invalid',cards:[{card_id:'c3',number:'120',error:'<script>',status:'queued'}]}");
  assert(run("ShareUI.content().includes('Venter på upload')"));assert(run("ShareUI.content().includes('&lt;script&gt;')"));assert(!run("ShareUI.content().includes('<script>')"));
  assert(!run("reportPrintDocument().includes('Områder og resterende kort')"));assert(!run("reportPrintDocument().includes('Endnu ikke registreret gennemgået · næste gennemgang først')"));assert(!run("reportPrintDocument().includes('Planlagte besøg')"));assert(run("reportDetails().includes('Aktuelle distrikter og udlevering')"));assert(!run("reportDetails().includes('IB-registreringer')"));

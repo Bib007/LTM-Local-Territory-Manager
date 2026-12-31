@@ -9,7 +9,7 @@ import threading
 import unittest
 import zlib
 from pathlib import Path
-sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'app/vendor_py/pypdf-6.21.4.zip'))
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'app/vendor_py/pypdf-7.4.2.zip'))
 from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'app'))
 from store import Store
@@ -43,7 +43,7 @@ class SharingTests(unittest.TestCase):
         a=[{'id':'a1','road':'Fiktiv vej','number':'1','lng':10,'lat':55,'count':1},{'id':'a2','road':'Fiktiv vej','number':'3','lng':10.01,'lat':55.01,'count':1}]
         with self.s.transaction():
             c=self.s.get('cards',self.c);c.update(geo_addresses=a,geo_polygon=[[10,55],[10.02,55],[10.02,55.02]]);self.s.put('cards',c)
-        self.p=Publications(self.s);self.p.drive=FakeDrive()
+        self.p=Publications(self.s);self.p.drive=FakeDrive();self.p.set_enabled(True)
         self.publisher=self.s.mutate('publisher.save',{'name':'Fiktiv kortholder'})['id']
         self.loan=self.s.mutate('loan.issue',{'card_id':self.c,'publisher_id':self.publisher,'date':'2026-01-01','initial':True})['id']
     def tearDown(self):self.s.close();self.temp.cleanup()
@@ -56,6 +56,27 @@ class SharingTests(unittest.TestCase):
         return self.s.mutate('loan.finish',{'id':self.loan,'date':'2026-01-02','complete':retain,'retain':retain})
     def issue_again(self):
         self.loan=self.s.mutate('loan.issue',{'card_id':self.c,'publisher_id':self.publisher,'date':'2026-01-03','initial':True})['id']
+    def test_disabled_sharing_pauses_a_saved_publication_and_keeps_credentials(self):
+        self.enqueue()
+        self.p.process_one()
+        self.assertEqual(self.row()['status'],'published')
+        self.p.set_enabled(False)
+        previous=self.row()
+        self.finish()
+        with patch.object(self.p.drive,'unshare') as unshare:
+            reopened=Publications(self.s)
+            reopened.drive=self.p.drive
+            reopened.process_one()
+            unshare.assert_not_called()
+        self.assertFalse(reopened.enabled())
+        self.assertEqual(reopened.front_links(),[])
+        self.assertEqual(self.row(),previous)
+        with self.assertRaises(ValueError):reopened.qr(self.c)
+        reopened.set_enabled(True)
+        reopened.process_one()
+        self.assertEqual(self.row()['status'],'ready')
+        self.assertEqual(self.row()['file_id'],previous['file_id'])
+
     def test_png_upgrades_to_a_two_page_pdf_on_the_same_drive_file(self):
         from pypdf import PdfReader
         self.enqueue()

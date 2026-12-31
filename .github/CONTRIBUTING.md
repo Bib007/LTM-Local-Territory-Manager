@@ -12,6 +12,6 @@ Test i en midlertidig mappe. Brug fiktive kort, adresser og konti. Bevar eksiste
 - JavaScript: kør `distrikt/tests/test_*.cjs` med `TZ=Europe/Copenhagen`.
 - Brugerflade: gennemgå den ændrede arbejdsgang på smal og bred skærm. De relevante browserprøver står i [GitHub Actions](https://github.com/Bib007/LTM-Local-Territory-Manager/actions/workflows/check.yml).
 - Pakker: `python scripts/test_build_release.py` og `python scripts/check_release_smoke.py`.
-- Versioner: opdatér [dansk ændringslog](../docs/CHANGELOG.md) og [engelsk changelog](../docs/CHANGELOG.en.md), kopiér begge til `distrikt/` og kør `python scripts/check_changelog.py`.
+- Versioner: opdatér [dansk ændringslog](../docs/CHANGELOG.md) og [engelsk changelog](../docs/CHANGELOG.en.md), kør `python scripts/check_changelog.py --sync-home-assistant`.
 
 Se [Beta](../docs/BETA.md) og [udgivelsesspor](../docs/RELEASE-TRACKS.md) for publicering.

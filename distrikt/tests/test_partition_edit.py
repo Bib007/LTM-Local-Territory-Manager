@@ -48,3 +48,13 @@ class PartitionEditTests(unittest.TestCase):
     def test_removing_redundant_exterior_point_preserves_original_shape(self):
         parent=[[10,55],[10.005,55],[10.03,55],[10.03,55.03],[10,55.03]]
         self.assertEqual([p['visits'] for p in edited_partition(parent,ROWS,[A,B],2)],[1,2])
+
+    def test_rounding_at_outer_edge_can_be_split_again(self):
+        from territory_partition import split_selected
+        edge=dict(ROWS[0],lat=54.9999999)
+        parts=edited_partition(P,[edge,*ROWS[1:]],[A,B],2)
+        self.assertEqual(parts[0]['members'],[edge])
+        companion=dict(ROWS[1],lng=10.011,lat=55.026)
+        self.assertEqual(len(split_selected(A,[edge],[companion])),2)
+        with self.assertRaises(ValueError):
+            edited_partition(P,[dict(edge,lat=54.9999997),*ROWS[1:]],[A,B],2)

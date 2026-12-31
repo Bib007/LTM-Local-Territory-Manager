@@ -43,8 +43,8 @@ LEGACY_PERMISSIONS=frozenset(('cards.view','cards.edit','loans.manage','publishe
     'notes.view','notes.edit','publishers.view','loans.view','history.edit',
     'geo.view','geo.edit','backup.export','backup.restore','backup.notify','connections.manage','sharing.manage','dashboard.view','reports.view'))
 DESK_SCHEDULE_EDIT='desk_schedule.edit'
-PERMISSIONS=LEGACY_PERMISSIONS.union(*SPLIT_PERMISSIONS.values(),*GRANULAR_PERMISSIONS.values(),{DESK_SCHEDULE_EDIT})
-PERMISSION_SCHEMA=5
+PERMISSIONS=LEGACY_PERMISSIONS.union(*SPLIT_PERMISSIONS.values(),*GRANULAR_PERMISSIONS.values(),{DESK_SCHEDULE_EDIT,'dashboard.statistics'})
+PERMISSION_SCHEMA=6
 DESK_PERMISSIONS=frozenset(('cards.view','loans.view','loans.manage','loans.issue','loans.return','publishers.view','dashboard.view'))
 
 def can_see_recap(rights):
@@ -118,7 +118,7 @@ class ProfileAccounts(GuideAccounts):
                     compatibility[extra]=ident
                 user['roles'].append(compatibility[extra])
             data['permission_schema']=3
-        for schema, additions in ((3,SPLIT_PERMISSIONS),(4,GRANULAR_PERMISSIONS)):
+        for schema, additions in ((3,SPLIT_PERMISSIONS),(4,GRANULAR_PERMISSIONS),(5,{'dashboard.view':{'dashboard.statistics'}})):
             if data.get('permission_schema')!=schema:continue
             def upgrade(permissions):
                 rights=set(permissions)
@@ -130,6 +130,9 @@ class ProfileAccounts(GuideAccounts):
                 role['permissions']=upgrade(role['permissions'])
                 if schema==4 and role.get('desk_only') and 'activity.recap' not in role['permissions']:
                     role['permissions'].append('activity.recap')
+                    role['permissions'].sort()
+                if schema==5 and role.get('desk_only') and 'dashboard.statistics' not in role['permissions']:
+                    role['permissions'].append('dashboard.statistics')
                     role['permissions'].sort()
             for review in data.get('reviews', []):
                 if review.get('field')=='permissions':
@@ -153,6 +156,8 @@ class ProfileAccounts(GuideAccounts):
             allowed=set(DESK_PERMISSIONS)
             if any(role.get('desk_only') and 'activity.recap' in role['permissions'] for role in roles):
                 allowed.add('activity.recap')
+            if any(role.get('desk_only') and 'dashboard.statistics' in role['permissions'] for role in roles):
+                allowed.add('dashboard.statistics')
             for role in roles:
                 rights=set(role.get('permissions',[]))
                 if DESK_SCHEDULE_EDIT in rights and (role.get('desk_only') or rights<=DESK_PERMISSIONS|{DESK_SCHEDULE_EDIT,'activity.recap'}):

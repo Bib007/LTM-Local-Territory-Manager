@@ -48,6 +48,7 @@ class HTTPTests(unittest.TestCase):
 
     def test_edit_issue_and_return_survive_status_changes_and_menu_reads(self):
         from datetime import date
+        self.server.sharing.set_enabled(True)
         day=date.today().isoformat()
         card=self.store.mutate('card.save',{'number':'101','temporary':True})['id']
         self.store.mutate('folder.set',{'ids':[card],'in_folder':True})
@@ -86,6 +87,7 @@ class HTTPTests(unittest.TestCase):
         self.assertTrue(change('restore',{'batch':deleted['result']['batch']})['geo_changed'])
 
     def test_http_prepare_returns_safe_manual_front_without_geography(self):
+        self.server.sharing.set_enabled(True)
         card=self.store.mutate('card.save',{'number':'F125','name':'Fiktivt HTTP-kort','temporary':False,'addresses':[
             {'road':'Sikker prøvevej','numbers':'2–8','count':0,'count_unknown':True},
             {'road':'Anden sikker vej','numbers':'hele vejen','count':3}]})['id']
@@ -326,6 +328,7 @@ class HTTPTests(unittest.TestCase):
 
     def test_front_qr_asset_and_public_metadata(self):
         from sharing import fingerprint
+        self.server.sharing.set_enabled(True)
         ident=self.store.mutate('card.save',{'number':'120','temporary':True})['id']
         with self.store.transaction():
             c=self.store.get('cards',ident)

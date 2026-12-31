@@ -15,7 +15,7 @@ module.exports=async(chromium,out)=>{
     await context.addInitScript(()=>localStorage.setItem('ltm-language','da'));
     const tab=await context.newPage(),errors=[];tab.on('pageerror',e=>errors.push(e.message));
     await tab.goto(fixture.origin);await tab.waitForFunction(()=>typeof state!=='undefined'&&state&&SaveStatus.kind==='saved');
-    const keys=['general','areas','printing','usage','connections','import','data','sharing','users'];
+    const keys=['general','areas','printing','schedule','connections','import','data','users','usage'];
     await tab.evaluate(()=>{page='Indstillinger';Navigation.settingsSection='general';render();});
     assert.deepEqual(await tab.locator('.settingsSectionTabs button').evaluateAll(nodes=>nodes.map(n=>n.dataset.value)),keys);
     for(const width of [390,768,1024,1440])for(const theme of ['light','dark']){

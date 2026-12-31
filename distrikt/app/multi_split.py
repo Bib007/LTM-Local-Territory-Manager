@@ -7,8 +7,9 @@ infeasible requests are rejected rather than approximated with independent hulls
 import re
 import uuid
 from admin_store import signature
-from geography import valid_polygon, point_in_polygon, street_rows
-from territory_partition import MAX_EXACT_PARTS, partition_exact, area, contained, overlaps, split_map_context
+from geography import valid_polygon, street_rows
+from territory_partition import MAX_EXACT_PARTS, partition_exact, area, contained, overlaps, split_map_context, split_contains
+from territory_numbers import split_retained_number
 
 
 def restructure_many(store, action, data):
@@ -41,6 +42,8 @@ def restructure_many(store, action, data):
     if ib_unresolved:raise ValueError(SPLIT_IB_UNRESOLVED)
     reserved=cards+store.all('cards',deleted=True)
     numbers={c['number'].casefold() for c in reserved}
+    retained_number=split_retained_number(source,reserved,data.get('retained_number'))
+    numbers.add(retained_number.casefold())
     internal_numbers={c.get('internal_number','').casefold() for c in reserved if c.get('internal_number')}
     options=[]
     for r in raw:
@@ -62,7 +65,7 @@ def restructure_many(store, action, data):
     wanted=len(options)+1
     total=sum(a['count'] for a in members)
     if total<wanted:raise ValueError('Der er for få besøg til det valgte antal kort.')
-    if any(not point_in_polygon([a['lng'],a['lat']],poly) for a in members):
+    if any(not split_contains([a['lng'],a['lat']],poly) for a in members):
         raise ValueError('Ret den eksisterende kortgrænse, så alle adresser ligger indenfor.')
     context=split_map_context(poly,store.all('geo'))
     if 'edited_polygons' in data:
@@ -82,15 +85,15 @@ def restructure_many(store, action, data):
             raise ValueError('Det valgte antal sammenhængende kort kunne ikke dannes. Prøv et andet antal.')
         for a in rows:
             point=(a['lng'],a['lat']);key=(a.get('country_code',''),a.get('postcode',''),a['road'].casefold(),a['number'].upper())
-            if a['id'] in seen or sum(point_in_polygon(point,r) for r in rings)!=1 or not point_in_polygon(point,ring) or houses.get(key,i)!=i or coords.get(point,i)!=i:
+            if a['id'] in seen or sum(split_contains(point,r,poly) for r in rings)!=1 or not split_contains(point,ring,poly) or houses.get(key,i)!=i or coords.get(point,i)!=i:
                 raise ValueError('Alle adresser i samme hus skal blive på samme kort.')
             seen.add(a['id']);houses[key]=i;coords[point]=i
     if seen!=member_ids:raise ValueError('Adressevalget er ikke på kortet.')
     ib_destinations=split_ib_owners(ib_matches,{a['id']:i for i,part in enumerate(parts) for a in part['members']})
-    preview_parts=[{'number':opt['number'],'name':opt.get('name',''),'polygon':part['polygon'],'address_ids':sorted(a['id'] for a in part['members']),'visits':part['visits']} for opt,part in zip([source]+options,parts)]
+    preview_parts=[{'number':opt['number'],'name':opt.get('name',''),'polygon':part['polygon'],'address_ids':sorted(a['id'] for a in part['members']),'visits':part['visits']} for opt,part in zip([{**source,'number':retained_number}]+options,parts)]
     completions=sorted((e for e in store.all('completions') if e['card_id']==source['id']),key=lambda e:(e['date'],e['id']))
     expected=signature([source,ib,notes,completions,[(c['id'],c.get('geo_polygon'),c.get('address_ids')) for c in neighbors],options,preview_parts])
-    result={'expected':expected,'mode':'multi_split','numbers':[source['number']],'number':options[0]['number'],'moving':len(members)-len(parts[0]['members']),'remaining':len(parts[0]['members']),'parts':preview_parts,'map_context':context,
+    result={'expected':expected,'mode':'multi_split','retained_number':retained_number,'numbers':[source['number']],'number':options[0]['number'],'moving':len(members)-len(parts[0]['members']),'remaining':len(parts[0]['members']),'parts':preview_parts,'map_context':context,
             'warning':'Gennemgangsdatoer kopieres til de nye kort. Udleveringer og noter bevares på det oprindelige kort. Kontrollér grænserne og genprint for- og bagsider.'}
     if action.endswith('preview'):return result
     if data.get('expected')!=expected or data.get('confirm')!='ÆNDR KORT':
@@ -103,7 +106,7 @@ def restructure_many(store, action, data):
             ident=store._mutate('card.save',dict(temporary=True,**options[i-1]))['id']
             card=store.require('cards',ident);created.append(ident)
         else:
-            card=source
+            card={**source,'number':retained_number}
         rows=part['members']
         card.update(address_ids=[a['id'] for a in rows],geo_addresses=rows,addresses=street_rows(rows),geo_polygon=part['polygon'],geo_outline_source='suggestion',temporary=False,front_revision=True,back_revision=True)
         store.put('cards',card)
