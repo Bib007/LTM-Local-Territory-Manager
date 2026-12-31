@@ -15,6 +15,7 @@ class IndependentBetaTests(unittest.TestCase):
             'distrikt/config.yaml': (b'name: Local Territory Manager Beta\nslug: distrikt_beta\n8788/tcp: 8788\n', 0o644),
             'distrikt/run.sh': (b'--port 8788 --data-dir /data/distrikt-beta\n', 0o755),
             'distrikt/app/access.py': (b"cookie='distrikt_beta_session'\n", 0o644),
+            'distrikt/app/profile_routes.py': (b"cookie='ltm_profiles_beta' if beta else 'ltm_profiles'\n", 0o644),
             'repository.yaml': (b'name: Local Territory Manager - Beta\nurl: repo#beta\n', 0o644),
         }
         with patch.object(build_beta.release, 'version', return_value='1.16.1-beta.1'), \
@@ -27,7 +28,13 @@ class IndependentBetaTests(unittest.TestCase):
         self.assertIn(b'slug: distrikt_beta_1x', config)
         self.assertIn(b'8789/tcp: 8789', config)
         self.assertIn(b'--port 8789 --data-dir /data/distrikt-beta-1x', result['distrikt/run.sh'][0])
-        self.assertIn(b'distrikt_beta_1x_session', result['distrikt/app/access.py'][0])
+        for path, shared, separate in (
+            ('distrikt/app/access.py', b"'distrikt_beta_session'", b"'distrikt_beta_1x_session'"),
+            ('distrikt/app/profile_routes.py', b"'ltm_profiles_beta'", b"'ltm_profiles_beta_1x'"),
+        ):
+            self.assertIn(shared, fixtures[path][0])
+            self.assertNotIn(shared, result[path][0])
+            self.assertIn(separate, result[path][0])
         self.assertIn(b'#beta-1x', result['repository.yaml'][0])
         self.assertIn(hashlib.sha256(config).hexdigest().encode(), result['SHA256SUMS.txt'][0])
 
