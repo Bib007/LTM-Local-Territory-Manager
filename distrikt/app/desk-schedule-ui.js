@@ -4,14 +4,15 @@ const DeskScheduleUI={
  settings(){
   const plan=state.desk_schedule;
   if(!plan?.can_configure)return '';
-  return `<form id="deskScheduleToggle" data-desk-form="toggle" class="settingsSection">
+  return `<section class="panel"><h2 id="settings-schedule">${ui('Vagtplan')}</h2>
+   <form id="deskScheduleToggle" data-desk-form="toggle" class="settingsSection">
    <label class="check"><input type="checkbox" name="enabled" ${plan.enabled?'checked':''}> ${ui('Vis vagtplan for distriktsbordet')}</label>
-   <button>${ui('Gem')}</button></form>`;
+   <button class="primary">${ui('Gem')}</button></form></section>`;
  },
  page(){
   const plan=state.desk_schedule;
   if(!plan?.enabled)return '';
-  return `<section class="panel">
+  return `<section class="panel deskSchedulePage">
    <div class="between"><p class="hint">${ui('Foreslåede datoer vises for de næste 12 uger.')}</p>
    <div class="actions">${plan.can_edit?`<button data-desk-action="settings">${ui('Indstillinger')}</button>`:''}<button data-desk-action="refresh">${ui('Opdater')}</button></div></div>
    ${this.table(plan)}
@@ -28,12 +29,12 @@ const DeskScheduleUI={
    </tr>`).join('')}</tbody></table></div>`;
  },
  assignment(row,plan){
-  if(!plan.people.length)return '';
+  if(!plan.people.length&&!row.assignee)return '';
   const choices=plan.people.map(person=>`<option value="${esc(person.id)}" ${person.id===row.assignee?'selected':''}>${esc(person.name)}</option>`);
-  if(row.assignee&&row.name&&!plan.people.some(person=>person.id===row.assignee)){
-   choices.unshift(`<option value="${esc(row.assignee)}" selected>${esc(row.name)}</option>`);
+  if(row.assignee&&!plan.people.some(person=>person.id===row.assignee)){
+   choices.unshift(`<option value="${esc(row.assignee)}" selected>${esc(row.name||I18n.text('Inaktiv eller fjernet bruger'))}</option>`);
   }
-  return `<form class="deskScheduleAssignment" data-desk-form="assign" data-key="${esc(row.key)}"><select name="assignee" ${I18n.attribute('aria','Ansvarshavende')}><option value="" data-ui="Ingen ansvarlig valgt">${esc(I18n.text('Ingen ansvarlig valgt'))}</option>${choices.join('')}</select><button>${ui('Gem')}</button></form>`;
+  return `<select name="${esc(row.key)}" data-assigned-to="${esc(row.assignee||'')}" ${I18n.attribute('aria','Ansvarshavende den {date}',{date:fmt(row.date)})}><option value="" data-ui="Ingen ansvarlig valgt">${esc(I18n.text('Ingen ansvarlig valgt'))}</option>${choices.join('')}</select>`;
  },
  requestButton(row){
   return `<button data-desk-action="request" data-key="${esc(row.key)}">${ui('Søg afløser')}</button>`;
@@ -41,6 +42,15 @@ const DeskScheduleUI={
  acceptButton(row){
   const label=row.name?ui('Afløs {name}',{name:row.name}):ui('Jeg tager vagten');
   return `<button class="primary" data-desk-action="accept" data-key="${esc(row.key)}" data-date="${esc(row.date)}">${label}</button>`;
+ },
+ upcomingPanel(){
+  const plan=state.desk_schedule;
+  if(!plan?.enabled||!plan.rows.length)return '';
+  const relative=new Intl.RelativeTimeFormat(I18n.language(),{numeric:'auto'});
+  return `<section class="panel deskUpcoming"><h3>${ui('Hvem har vagten til næste møde?')}</h3>
+   <ul>${plan.rows.slice(0,2).map(row=>`<li><strong>${row.name?esc(row.name):ui('Ingen ansvarlig valgt')}</strong>
+    <time datetime="${esc(row.date)}">${fmt(row.date)}</time> <span>${esc(relative.format(dayDiff(row.date,state.today),'day'))}</span>
+    ${row.requested?`<span class="deskCoverFlag">${ui('Afløser søges')}</span>`:row.can_request?this.requestButton(row):''}</li>`).join('')}</ul></section>`;
  },
  coverPanel(){
   const rows=state.desk_cover?.rows||[];
@@ -78,18 +88,29 @@ const DeskScheduleUI={
    <label>${ui('Oprindelig mødedato')}<input type="date" name="original"></label><label>${ui('Ny mødedato')}<input type="date" name="moved"></label></div>
    <button>${ui('Gem undtagelse')}</button></form>
    ${[...Object.entries(plan.moves),...plan.extras.map(day=>['',day])].map(([original,moved])=>`<div class="line"><span>${original?fmt(original):ui('Ekstra møde')} · ${moved?fmt(moved):ui('Aflyst')}</span><button data-desk-action="remove_exception" data-original="${esc(original)}" data-moved="${esc(moved||'')}">${ui('Fjern undtagelse')}</button></div>`).join('')}</details>`:'';
-  return `<div id="deskScheduleSetup"><h2>${ui('Indstillinger for vagtplanen')}</h2>
+  const assignments=state.profile&&plan.rows.length&&(plan.people.length||plan.rows.some(row=>row.assignee));
+  return `<div id="deskScheduleSetup"><div class="deskScheduleHeading"><h2 tabindex="-1">${ui('Indstillinger for vagtplanen')}</h2>
+   ${assignments?`<button type="submit" class="primary" form="deskScheduleAssignments" disabled>${ui('Gem vagter')}</button>`:''}</div>
    ${regular}${exceptions}
    <h3>${ui('Tildel vagter')}</h3>
-   ${!state.profile?`<p>${ui('Aktivér brugerprofiler for at tildele og bytte vagter.')}</p>`:this.table(plan,true)}
-   <button data-action="close">${ui('Luk')}</button></div>`;
+   ${!state.profile?`<p>${ui('Aktivér brugerprofiler for at tildele og bytte vagter.')}</p>`:
+    assignments?`<form id="deskScheduleAssignments" data-desk-form="assign_many" data-revision="${esc(plan.revision||'')}">${this.table(plan,true)}</form>`:this.table(plan)}
+   </div>`;
+ },
+ assignmentChanges(form=el('deskScheduleAssignments')){
+  if(!form)return {};
+  return Object.fromEntries([...form.querySelectorAll('select[data-assigned-to]')]
+   .filter(field=>field.value!==field.dataset.assignedTo).map(field=>[field.name,field.value]));
  },
  async refresh(){
   state.desk_schedule=await(await api('/api/desk-schedule')).json();
  },
  async write(action,fields){
   const view=page,setup=el('deskScheduleSetup'),detail=el('desk-cover-detail');
-  const revision=view==='Forside'?state.desk_cover?.revision:state.desk_schedule?.revision;
+  if(action!=='assign_many'&&setup&&Object.keys(this.assignmentChanges()).length)
+   throw Error(I18n.text('Gem vagterne, før du ændrer mødeplanen.'));
+  const revision=action==='assign_many'?el('deskScheduleAssignments')?.dataset.revision:
+   view==='Forside'?(state.desk_cover?.revision??state.desk_schedule?.revision):state.desk_schedule?.revision;
   await confirmedWrite('/api/desk-schedule',{...fields,action,revision},async response=>{
    const {cover,...plan}=await response.json();
    state.desk_schedule=Object.keys(plan).length?plan:null;
@@ -101,8 +122,11 @@ const DeskScheduleUI={
      const open=[...setup.querySelectorAll('details')].map(section=>section.open);
      setup.outerHTML=this.setup();
      el('deskScheduleSetup')?.querySelectorAll('details').forEach((section,i)=>section.open=open[i]);
+     FormDrafts.capture();
+     el('deskScheduleSetup')?.querySelector('h2')?.focus();
     }
    }
+   else if(page==='Forside'&&state.desk_schedule?.enabled){render();}
    else if(page==='Indstillinger'&&action==='toggle'){
     el('nav').innerHTML=Navigation.html();
     const setting=el('deskScheduleToggle');
@@ -122,12 +146,22 @@ document.addEventListener('submit',async event=>{
  const data=new FormData(form),fields=Object.fromEntries(data);
  if(action==='toggle')fields.enabled=data.has('enabled');
  if(action==='weekdays')fields.days=data.getAll('days').map(Number);
- if(action==='assign')fields.key=form.dataset.key;
- const button=form.querySelector('button');
+ if(action==='assign_many')fields.assignments=DeskScheduleUI.assignmentChanges(form);
+ if(action==='assign_many'&&!Object.keys(fields.assignments).length){delete form.dataset.busy;return;}
+ const button=event.submitter||form.querySelector('button');
+ const fieldsToLock=action==='assign_many'?[...form.querySelectorAll('select')]:[];
+ for(const field of fieldsToLock)field.disabled=true;
  if(button)button.disabled=true;
  try{await DeskScheduleUI.write(action,fields);}
  catch(error){toast(error);}
- finally{delete form.dataset.busy;if(button)button.disabled=false;}
+ finally{delete form.dataset.busy;for(const field of fieldsToLock)field.disabled=false;if(button)button.disabled=false;}
+});
+
+document.addEventListener('change',event=>{
+ const form=event.target.form;
+ if(form?.id!=='deskScheduleAssignments')return;
+ const save=el('deskScheduleSetup')?.querySelector('[form="deskScheduleAssignments"]');
+ if(save)save.disabled=!Object.keys(DeskScheduleUI.assignmentChanges(form)).length;
 });
 
 document.addEventListener('click',async event=>{

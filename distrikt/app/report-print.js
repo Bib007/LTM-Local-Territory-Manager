@@ -81,6 +81,7 @@ async function printReport({withoutBackground=false,s13Only=false,omitMap=false}
   if(win.closed)return;
   if(results.some(r=>r.status==='rejected')){win.document.getElementById('printAssetError').textContent=language==='en'?I18n.english['Printbilleder kunne ikke indlæses. Åbn print igen.']:'Printbilleder kunne ikke indlæses. Åbn print igen.';return;}
   button.disabled=false;button.addEventListener('click',()=>win.print());
+  if(typeof UserJourney!=='undefined')UserJourney.record('report_print');
  }catch(error){if(win?.embedded&&win.closed)return;win?.close();if(buildingMap&&!withoutBackground&&page===origin&&state===originalState&&state.revision===revision&&typeof ReportMap.failed==='function'){
   ReportMap.failed(error,'print');return;
  }throw error;}

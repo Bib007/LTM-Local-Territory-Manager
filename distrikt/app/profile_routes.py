@@ -35,7 +35,7 @@ def profile_error(error):
 class ProfileRuntime:
     def __init__(self,server,accounts):
         self.server=server;self.accounts=accounts
-        self.cookie='ltm_profiles_beta' if server.beta else 'ltm_profiles'
+        self.cookie='ltm_profiles_beta_1x' if server.beta else 'ltm_profiles'
         self.bases=EditSnapshots(capacity=512)
         self.workspace=ProfileWorkspace(accounts,server.store,self.bases)
         self._native_login_window=None
@@ -82,6 +82,7 @@ class ProfileRuntime:
     def state(self,token,raw):
         with self.accounts.authorized_session(token) as user,self.server.store.lock:
             result=state_for(raw,user)
+            result['profile']['journey_available']=True
             from workflow_store import task_visible
             hidden_batches={note['_batch'] for note in self.server.store.all('notes',deleted=True) if not task_visible(note,user['id'])}
             result['recovery']=self.authors([entry for entry in result.get('recovery',[]) if entry['batch'] not in hidden_batches])

@@ -100,6 +100,20 @@ def view(store,accounts,user,today=None):
             **({'weekdays':plan['weekdays'],'moves':plan['moves'],'extras':plan['extras']} if can_edit else {})}
 
 
+def assign(plan,key,assignee,dates,people,accounts):
+    if key not in dates:
+        raise ValueError('Mødet findes ikke længere i vagtplanen.')
+    if assignee is not None and not isinstance(assignee,str):
+        raise ValueError('Vælg en aktiv bruger med adgang til vagtplanen.')
+    if not assignee:
+        plan['assignments'].pop(key,None)
+    elif assignee!=plan['assignments'].get(key,{}).get('user'):
+        person=people.get(assignee)
+        if person is None or not permissions({'permissions':accounts._permissions(accounts.data,person)})[0]:
+            raise ValueError('Vælg en aktiv bruger med adgang til vagtplanen.')
+        plan['assignments'][key]={'user':assignee,'substitute':False}
+
+
 def write(store,accounts,user,data):
     can_view,can_edit,can_configure=permissions(user)
     action=data.get('action')
@@ -140,26 +154,26 @@ def write(store,accounts,user,data):
             else:
                 plan['extras']=[day for day in plan['extras'] if day!=moved]
                 plan['assignments'].pop('extra:'+moved,None)
+        elif action=='assign_many' and can_edit:
+            changes=data.get('assignments')
+            dates=meetings(plan,today)
+            if not isinstance(changes,dict) or not changes or len(changes)>len(dates):
+                raise ValueError('Vælg mindst én vagt at gemme.')
+            people=active_users(accounts)
+            for key,assignee in changes.items():
+                assign(plan,key,assignee,dates,people,accounts)
         else:
             key=data.get('key')
             actor=user['id'] if user else None
             assignment=plan['assignments'].get(key,{}) if isinstance(key,str) else {}
             if not can_view and not (assignment.get('substitute') or assignment.get('user')==actor):
                 raise PermissionError()
-            if not isinstance(key,str) or key not in meetings(plan,today):
+            dates=meetings(plan,today)
+            if not isinstance(key,str) or key not in dates:
                 raise ValueError('Mødet findes ikke længere i vagtplanen.')
             people=active_users(accounts)
             if action=='assign' and can_edit:
-                assignee=data.get('assignee')
-                if assignee is not None and not isinstance(assignee,str):
-                    raise ValueError('Vælg en aktiv bruger med adgang til vagtplanen.')
-                if assignee and assignee!=assignment.get('user'):
-                    person=people.get(assignee)
-                    if person is None or not permissions({'permissions':accounts._permissions(accounts.data,person)})[0]:
-                        raise ValueError('Vælg en aktiv bruger med adgang til vagtplanen.')
-                    plan['assignments'][key]={'user':assignee,'substitute':False}
-                elif not assignee:
-                    plan['assignments'].pop(key,None)
+                assign(plan,key,data.get('assignee'),dates,people,accounts)
             elif action=='request' and assignment.get('user') and (can_edit or actor==assignment['user']):
                 assignment['substitute']=True
             elif action=='accept' and actor in people and assignment.get('substitute') and assignment.get('user')!=actor:

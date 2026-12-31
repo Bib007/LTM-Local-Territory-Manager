@@ -78,7 +78,7 @@ def current_territory_totals(raw):
             'cards_with_ib':len(set(ib_card_ids))}
 
 
-def summaries(raw, *, exclude_planned=False):
+def summaries(raw, *, exclude_planned=False, service_only=False):
     """No raw identifiers/text/addresses leave this projection."""
     if exclude_planned:
         planned_ids={card['id'] for card in raw['cards']+raw.get('archived_cards',[]) if card.get('planned')}
@@ -89,6 +89,8 @@ def summaries(raw, *, exclude_planned=False):
     today=date.fromisoformat(raw['today']);y=today.year;service=y+1 if today.month>=9 else y
     rolling=date(y-1,today.month,min(today.day,monthrange(y-1,today.month)[1]))
     periods={'calendar':(date(y,1,1),today),'service':(date(service-1,9,1),today),'rolling':(rolling,today)}
+    if service_only:
+        periods={'service':periods['service']}
     cards=raw['cards'];ids={c['id'] for c in cards};assigned={l['card_id'] for l in raw['loans'] if not l.get('returned') and l['card_id'] in ids}
     def known_day(value):
         if not isinstance(value,str):return None
@@ -110,8 +112,10 @@ def summaries(raw, *, exclude_planned=False):
         done={ident for ident,days in known.items() if any(a<=day<=b for day in days)}
         missing=ids-done
         result[kind]={'start':a,'end':b,'completions':len(events),'territories':len(ids),'completed_territories':len(done),'missing':len(missing),'assigned':len(assigned),'home':len(ids-assigned),'missing_assigned':len(missing&assigned),'missing_home':len(missing-assigned)}
-    return {'as_of':raw['today'],'revision':raw['revision'],'periods':result,
-            'territory_totals':current_territory_totals(raw)}
+    summary={'as_of':raw['today'],'revision':raw['revision'],'periods':result}
+    if not service_only:
+        summary['territory_totals']=current_territory_totals(raw)
+    return summary
 
 
 def guide_valid(value):

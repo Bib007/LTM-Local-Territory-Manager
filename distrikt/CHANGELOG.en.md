@@ -1,5 +1,14 @@
 # Changelog (English and original historical notes)
 
+## 1.16.1-beta.2 · 2026-12-30
+
+- **Daily use and desk schedule:** Queue multiple assignments, record a completion and keep the card, request cover for your own duty, and see the next two meetings on the home page.
+- **Territory cards:** Find available card numbers, use consistent street labels across card views, and get clearer guidance for splitting cards and reprinting do-not-call backs.
+- **Settings and users:** Settings are grouped by task. The user activity timeline shows recent recorded actions, and role settings explain which permissions a full data backup requires.
+- **Google Drive and readable archive:** Drive is off by default and can be enabled in Connections. The local readable archive also includes separate PNG files for digital maps.
+- **Home Assistant:** Beta keeps its own app, data and sign-in. The app information and default changelog are in English, with a link to the Danish notes.
+- **Home statistics and splitting:** Roles can be granted access to expanded home statistics. The split editor lets you renumber the card that keeps its history. Addresses by rounded outer edges are included, and the editor shows which addresses need a boundary adjustment.
+
 ## 1.16.1-beta.1 · 2026-12-27
 
 - **Home Assistant:** Prepare an independent 1.x beta channel with its own app, data and sign-in alongside the 2.0 beta.

@@ -341,7 +341,7 @@ class WorkflowStore:
             from ib_address_suggestions import split_ib_matches,split_ib_owners,SPLIT_IB_UNRESOLVED
             ib_matches,ib_unresolved=split_ib_matches(self.all('ib'),ids[0],members)
         if plan_only:
-            from territory_partition import split_editor_plan,split_map_context,overlaps
+            from territory_partition import split_editor_plan,split_map_context,overlaps,split_contains
             source=cards[0];poly=source.get('geo_polygon')
             if not poly:raise ValueError('Tegn en grænse på det eksisterende kort før opdeling.')
             raw=data.get('address_ids',[])
@@ -363,7 +363,7 @@ class WorkflowStore:
                 blockers.append('Kortene indeholder dublerede adresser. Ret kortkontrollen først.')
             if any(overlaps(r,c['geo_polygon']) for r in polygons for c in neighbors if len(c.get('geo_polygon') or [])>=3):
                 blockers.append('De redigerede grænser skal dække det oprindelige kort uden overlap eller huller.')
-            if any(not point_in_polygon([a['lng'],a['lat']],poly) for a in members):
+            if any(not split_contains([a['lng'],a['lat']],poly) for a in members):
                 blockers.append('Ret den eksisterende kortgrænse, så alle adresser ligger indenfor.')
             return {'mode':'split','number':'','numbers':[source['number']],'polygons':polygons,'address_ids':moving,'split_basis':basis,'map_context':context,'plan_warnings':warnings,'plan_blockers':blockers}
         moving=set(data.get('address_ids',[])) if mode=='split' else {a['id'] for a in members}
@@ -373,6 +373,11 @@ class WorkflowStore:
         ib=self.all('ib');notes=[n for n in self.all('notes') if n.get('card_id') in ids]
         if mode=='split' and ib_unresolved:raise ValueError('En eller flere IB-adresser kan ikke placeres entydigt. Kontrollér de umatchede IB-adresser på kortet før opdeling.')
         source=cards[0]
+        retained_number=source['number']
+        if mode=='split':
+            from territory_numbers import split_retained_number
+            retained_number=split_retained_number(source,self.all('cards')+self.all('cards',deleted=True),data.get('retained_number'))
+            if retained_number.casefold()==number.casefold():raise ValueError('Det nye kortnummer findes allerede.')
         options={'name':clean_text(data.get('name'),100),'area_id':data.get('area_id',source.get('area_id','')) or '',
                  'kind':data.get('kind',source.get('kind','Ukendt')),'internal_number':clean_text(data.get('internal_number'),30),
                  'internal_name':clean_text(data.get('internal_name'),160),'planned':data.get('planned',False)}
@@ -405,9 +410,11 @@ class WorkflowStore:
                                         dividers=[r for r in context if r['entity']=='divider'],with_basis=True,manual_line=data.get('split_line'))
         ib_destinations=split_ib_owners(ib_matches,{a['id']:int(a['id'] not in moving) for a in members}) if mode=='split' else {}
         completions=sorted((e for e in self.all('completions') if e['card_id']==source['id']),key=lambda e:(e['date'],e['id'])) if mode=='split' else []
-        expected=signature([cards,ib,notes,completions,[(c['id'],c.get('geo_polygon'),c.get('address_ids')) for c in neighbors] if mode=='split' else [],polygons,basis,options,data.get('split_line') if mode=='split' else None,{'mode':mode,'ids':ids,'address_ids':sorted(moving),'number':number}])
+        expected=signature([cards,ib,notes,completions,[(c['id'],c.get('geo_polygon'),c.get('address_ids')) for c in neighbors] if mode=='split' else [],polygons,basis,options,data.get('split_line') if mode=='split' else None,{'mode':mode,'ids':ids,'address_ids':sorted(moving),'number':number,'retained_number':retained_number}])
         result={'expected':expected,'mode':mode,'numbers':[c['number'] for c in cards],'number':number,'moving':len(chosen),'remaining':len(members)-len(chosen),'warning':'Historik bevares på de oprindelige kort. Nye kort får ingen opdigtet gennemgang. Grænser er forslag og skal kontrolleres. Forsider og IB-bagsider skal genprintes.'}
-        if mode=='split':result['warning']='Gennemgangsdatoer kopieres til de nye kort. Udleveringer og noter bevares på det oprindelige kort. Kontrollér grænserne og genprint for- og bagsider.'
+        if mode=='split':
+            result['retained_number']=retained_number
+            result['warning']='Gennemgangsdatoer kopieres til de nye kort. Udleveringer og noter bevares på det oprindelige kort. Kontrollér grænserne og genprint for- og bagsider.'
         if polygons:result.update(polygons=polygons,address_ids=sorted(moving),split_basis=basis,map_context=context,visits=sum(a.get('count',1) for a in chosen),remaining_visits=sum(a.get('count',1) for a in members if a['id'] not in moving))
         if action.endswith('preview'):return result
         if data.get('expected')!=expected or data.get('confirm')!='ÆNDR KORT':raise ValueError('Kontrollér forhåndsvisningen og skriv ÆNDR KORT for at bekræfte.')
@@ -417,7 +424,7 @@ class WorkflowStore:
             self.put('cards',c)
         assign(self.require('cards',ident),chosen,polygons[0] if polygons else None)
         if mode=='split':
-            assign(source,[a for a in members if a['id'] not in moving],polygons[1])
+            assign({**source,'number':retained_number},[a for a in members if a['id'] not in moving],polygons[1])
             self.copy_split_completions(source,ident,completions)
         else:
             for c in cards:

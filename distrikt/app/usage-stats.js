@@ -14,7 +14,7 @@ const UsageStatsUI={
   return heading
    +'<p>'+ui('Se estimeret redigeringstid for hele systemet og for hver bruger, også ud fra tidligere gemte ændringer.')+'</p>'
    +'<p class="hint">'+ui('To gemte redigeringer med højst 15 minutters mellemrum tæller som en aktiv periode. Enkeltstående handlinger og længere pauser giver ingen minutter. Læsetid, ikke-gemte ændringer og tiden før første eller efter sidste handling kan ikke genskabes.')+'</p>'
-   +'<div class="actions"><button type="button" data-usage="load" '+(this.busy?'disabled':'')+'>'+ui(this.data?'Opdater statistik':'Beregn statistik')+'</button><button type="button" data-work="activity">'+ui('Ændringshistorik')+'</button></div>'
+   +'<div class="actions"><button type="button" data-usage="load" '+(this.busy?'disabled':'')+'>'+ui(this.data?'Opdater statistik':'Beregn statistik')+'</button><button type="button" data-work="activity">'+ui('Ændringshistorik')+'</button>'+(state.profile?.journey_available?'<button type="button" data-usage="journey">'+ui('Brugeres forløb')+'</button>':'')+'</div>'
    +'<div id="usageStatsResult" aria-live="polite">'+(this.data?this.results():'<p class="hint">'+ui('Tryk Beregn statistik for at analysere den gemte aktivitetslog. Ingen data ændres.')+'</p>')+'</div></section>';
  },
  results(){
@@ -65,3 +65,67 @@ const UsageStatsUI={
 };
 document.addEventListener('click',e=>{const b=e.target.closest('[data-usage="load"]');if(!b||b.disabled)return;e.preventDefault();UsageStatsUI.load(b);});
 document.addEventListener('change',e=>{if(e.target.id!=='usageStatsFilter')return;UsageStatsUI.selected=e.target.value;const node=document.getElementById('usageStatsResult');if(node&&UsageStatsUI.data)node.innerHTML=UsageStatsUI.results();});
+
+const UserJourney={
+ lastView:null,
+ labels:{
+  daily:'Åbnede Daglig brug',territories:'Åbnede Distriktskort',map:'Åbnede Kortoversigt',
+  card:'Åbnede et distriktskort',card_history:'Så historik for et distriktskort',
+  reports:'Åbnede Rapporter og historik',report_history:'Så rapporthistorik',
+  report_preview:'Viste en rapport',report_print:'Klargjorde en rapport til print',
+  recap:'Åbnede Sket siden sidst',recap_changes:'Så ændringer i Sket siden sidst',
+  recap_detail:'Åbnede en ændring i Sket siden sidst',recap_loan:'Så en udlånsændring i Sket siden sidst',
+  recap_card:'Så en kortændring i Sket siden sidst',recap_ib:'Så en IB-ændring i Sket siden sidst',
+  'loan.issue':'Udleverede kort','loan.finish':'Afleverede kort','loan.keep':'Registrerede gennemgang og beholdt kortet',
+ },
+ record(event,targetId){
+  if(!state?.profile?.journey_available)return;
+  void fetch('/api/profiles/journey',{
+   method:'POST',keepalive:true,headers:{'X-Distrikt-Token':token,'Content-Type':'application/json'},
+   body:JSON.stringify({event,...(targetId?{target_id:targetId}:{})}),
+  }).catch(()=>{});
+ },
+ view(page,tab){
+  const events={Udlevering:'daily',Distrikter:'territories',Kortoversigt:'map',Rapporter:tab==='Historik'||tab==='Besøg'?'report_history':'reports'};
+  const key=page==='Rapporter'?page+':'+tab:page;
+  if(this.lastView===key)return;
+  this.lastView=key;
+  if(events[page])this.record(events[page]);
+ },
+ name(actor){return actor?.actor_name||I18n.text('Tidligere bruger');},
+ async show(){
+  openDialog(`<h2>${ui('Brugeres forløb')}</h2>
+   <p class="hint">${ui('Viser op til 200 handlinger fra de seneste 30 dage. Forløbet gemmes lokalt og registrerer åbning af udvalgte visninger, kort og rapporter.')}</p>
+   <label for="journeyActor">${ui('Bruger')}</label><select id="journeyActor"><option value="">${esc(I18n.text('Alle brugere'))}</option></select>
+   <div id="journeyResults" aria-live="polite"></div>`,I18n.language());
+  await this.load();
+ },
+ async load(){
+  const select=el('journeyActor'),out=el('journeyResults');
+  if(!select||!out)return;
+  const actor=select.value,user=state.profile?.user?.id;
+  const request=(this.request??0)+1;this.request=request;
+  const current=()=>out.isConnected&&request===this.request&&state.profile?.user?.id===user&&UsageStatsUI.allowAnalytics();
+  try{
+   const data=await(await api('/api/profiles/journey'+(actor?'?actor='+encodeURIComponent(actor):''))).json();
+   if(!current())return;
+   const names=new Map(data.actors.map(person=>[person.actor_id,this.name(person)]));
+   const actors=[...names].sort((a,b)=>a[1].localeCompare(b[1],I18n.language()));
+   select.innerHTML='<option value="">'+esc(I18n.text('Alle brugere'))+'</option>'+actors.map(([id,name])=>`<option value="${esc(id)}">${esc(name)}</option>`).join('');
+   select.value=actor;
+   const time=new Intl.DateTimeFormat(I18n.language()==='en'?'en-GB':'da-DK',{dateStyle:'medium',timeStyle:'short'});
+   out.innerHTML=data.items.length?'<ol class="journeyTimeline">'+data.items.map(item=>`<li><time datetime="${esc(item.at)}">${esc(time.format(new Date(item.at)))}</time><div><strong>${esc(names.get(item.actor_id)||I18n.text('Tidligere bruger'))}</strong><br>${ui(this.labels[item.event])}${item.cards?.length?' · '+esc(item.cards.join(', ')):''}${item.detail_at?`<small class="journeyDetail">${ui('Ændring fra {date}',{date:time.format(new Date(item.detail_at))})}</small>`:''}</div></li>`).join('')+'</ol>':`<p>${ui('Ingen handlinger i perioden.')}</p>`;
+  }catch(error){if(current())I18n.errorContent(out,error);}
+ },
+};
+document.addEventListener('change',e=>{if(e.target.id==='journeyActor')void UserJourney.load();});
+document.addEventListener('click',e=>{if(e.target.closest('[data-usage="journey"]')&&state?.profile?.journey_available&&UsageStatsUI.allowAnalytics())void UserJourney.show();});
+document.addEventListener('toggle',e=>{
+ const detail=e.target;
+ if(!detail.open||!detail.closest?.('[data-recap-modal]'))return;
+ if(detail.matches('.recapTimeline'))UserJourney.record('recap_changes');
+ else if(detail.parentElement?.matches('.activityEventCompact')){
+  const id=detail.parentElement.dataset.activityEvent;
+  if(id)UserJourney.record('recap_detail',id);
+ }
+},true);

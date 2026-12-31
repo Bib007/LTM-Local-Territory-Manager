@@ -19,6 +19,7 @@ HISTORY_IMPORT_PERMISSIONS=('cards.view','cards.edit','loans.view','loans.manage
 GET={
  '/api/desk-schedule':(),
  '/api/state':(), '/api/profiles/guide':(), '/api/profiles/session':(), '/api/profiles/conflicts':(),
+ '/api/cards/free-numbers':('cards.view',),
  '/api/profiles/admin':(), '/api/profiles/online':('presence.view',),
  '/api/profiles/backup':('users.manage','roles.manage'),
  '/api/connections/drive':('connections.manage',), '/api/connections/backup':('connections.manage',),
@@ -29,6 +30,7 @@ GET={
  '/api/update-check':(),
  '/task-image.png':('notes.view',),
  '/api/profiles/since-login':(),
+ '/api/profiles/journey':('settings.manage','activity.view'),
  '/api/activity':('activity.view',), '/api/usage-statistics':('settings.manage','activity.view'), '/api/address-source/status':('connections.manage',),
  '/api/share/status':('sharing.manage','cards.view'),
  '/api/share/qr':('sharing.manage','cards.view'), '/card-qr.svg':('sharing.manage','cards.view'),
@@ -46,6 +48,7 @@ POST={
  '/api/desk-schedule':(),
  '/api/logout':(), '/api/profiles/heartbeat':(),
  '/api/profiles/since-login/ack':(), '/api/profiles/since-login/reset':('users.manage',),
+ '/api/profiles/journey':(),
  '/api/profiles/edit-base':(), '/api/profiles/edit-base/release':(),
  '/api/runtime/test':('settings.manage',),
  '/api/profiles/intro/complete':(), '/api/profiles/guide/progress':(), '/api/profiles/guide/replay':(),
@@ -64,6 +67,7 @@ POST={
  '/api/export/readable/finish':READ_ALL|{'backup.export'},
  '/api/export/readable/cancel':READ_ALL|{'backup.export'},
  '/api/connections/restore':('connections.manage',),
+ '/api/connections/drive/enable':('connections.manage',),
  '/api/share/connect':('connections.manage',), '/api/share/check':('connections.manage',),
  '/api/share/disconnect':('connections.manage',),
  '/api/share/prepare':('sharing.manage','cards.view','geo.view','loans.view','history.view'),
@@ -200,13 +204,13 @@ FIELDS={
  'publishers':{'id','name','group','group_role','pioneer','aliases','contact_phone','exclude_from_suggestions'},
  'loans':set('id card_id publisher_id assigned cycle_start returned initial reminder_count'.split()),
  'ib':set('id card_id address_id road number date date_text postcode missing_fields import_note ib_print_blocked manual_ib_print'.split()),
- 'notes':set('id card_id loan_id completion_id text date created resolved resolved_at task ignored recurrence task_history assignee_id followup_key images'.split()),
+ 'notes':set('id card_id loan_id completion_id text date created resolved resolved_at task ignored recurrence task_history assignee_id followup_key task_target images'.split()),
  'completions':set('id card_id loan_id date assigned previous_completed visits visits_unknown source'.split()),
  'visits':{'id','date','note','scheduled'},
 }
 MODULE_RIGHT={'cards':'cards.view','archived_cards':'cards.view','publishers':'publishers.view',
               'loans':'loans.view','ib':'ib.view','notes':'notes.view','completions':'history.view','visits':'history.view'}
-CONFIG_FIELDS=set('id schema dashboard_chart_period dashboard_goal_days congregation folder_minimum rural_mode rural_minimum require_revision folder_minimum_configured publisher_card_guidance publisher_suggestion_limit folder_enabled location_labels history_years overdue_message_template overdue_message_row_template overdue_message_templates split_visit_limit split_suggestion_ignored print_profiles saved_views last_backup backup_snoozed_until backup_history onboarding address_provider international_street_grouping international_number_style ib_auto_match_threshold external_data_enabled drive_map_transparency'.split())
+CONFIG_FIELDS=set('id schema dashboard_chart_period dashboard_goal_days congregation folder_minimum rural_mode rural_minimum require_revision folder_minimum_configured publisher_card_guidance publisher_suggestion_limit folder_enabled location_labels history_years overdue_message_template overdue_message_row_template overdue_message_templates split_visit_limit split_suggestion_ignored print_profiles saved_views last_backup backup_snoozed_until backup_history onboarding address_provider international_street_grouping international_number_style ib_auto_match_threshold external_data_enabled drive_map_transparency drive_sharing_enabled'.split())
 
 def state_for(raw,user):
     p=user['permissions'];result={k:deepcopy(raw[k]) for k in ('version','beta','today','revision')}
@@ -260,6 +264,8 @@ def state_for(raw,user):
         for field in ('dashboard_goal_days','dashboard_chart_period'):
             if field in raw['settings']:result['settings'][field]=deepcopy(raw['settings'][field])
     result['settings']['external_data_enabled']=raw['settings'].get('external_data_enabled',True)
+    if {'sharing.manage','connections.manage'} & p:
+        result['settings']['drive_sharing_enabled']=raw['settings'].get('drive_sharing_enabled') is True
     if 'sharing.manage' in p:result['settings']['drive_map_transparency']=raw['settings'].get('drive_map_transparency',70)
     # Congregation-facing terms and folder workflow are visible to all card readers,
     # including restricted desk accounts, without granting settings.manage.
@@ -308,8 +314,9 @@ def state_for(raw,user):
     if 'backup.notify' in p:result['backup_last_day']=raw['backup_last_day']
     if READ_ALL|WRITE_ALL|{'backup.restore'}<=p:result['recovery']=deepcopy(raw['recovery'])
     for key,permission in (('dashboard_summary','dashboard.view'),('report_summary','reports.view')):
-        summary=summaries(raw,exclude_planned=key=='report_summary') if permission in p else None
-        if summary and 'ib.view' not in p:
+        is_report=key=='report_summary'
+        summary=summaries(raw,exclude_planned=is_report,service_only=not is_report and 'dashboard.statistics' not in p) if permission in p else None
+        if summary and 'territory_totals' in summary and 'ib.view' not in p:
             for field in ('ib_total','ib_on_current_cards','cards_with_ib'):
                 summary['territory_totals'].pop(field,None)
         result[key]=summary
