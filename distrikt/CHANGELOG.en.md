@@ -1,5 +1,13 @@
 # Changelog (English and original historical notes)
 
+## 1.16.1-beta.3 · 2026-12-31
+
+- The home history dialog has a taller chart, a timeline through the next scheduled circuit overseer visit, comparison colors, and average time on loan by month.
+- The assignment queue reports progress without a spinner covering the next assignment dialog while the queue processes.
+- The user journey marks recorded sign-ins and uses icons and color to distinguish actions.
+- The next two shifts appear beside the chart above Next steps. Save shifts and the close button stay at the top of schedule settings when scrolling.
+- The update message shows the guide to available territory numbers and the larger history view.
+
 ## 1.16.1-beta.2 · 2026-12-30
 
 - **Daily use and desk schedule:** Queue multiple assignments, record a completion and keep the card, request cover for your own duty, and see the next two meetings on the home page.

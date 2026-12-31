@@ -2,7 +2,12 @@
 const assert=require('node:assert/strict'),news=require('../app/release-news.js');
 const all=()=>true;
 assert.equal(news.render('1.16.0-beta.2',{has:all}),'');
-assert.equal(news.render('1.16.1',{has:all}),'');
+assert.equal(news.render('1.16.1-beta.2',{has:all}),'');
+const beta3=news.render('1.16.1-beta.3',{has:all});
+assert.equal((beta3.match(/<article class="recapNews">/g)||[]).length,2);
+assert.match(beta3,/available-numbers-da\.png/);
+assert.match(beta3,/Større historikvisning på forsiden/);
+assert.doesNotMatch(news.render('1.16.1-beta.3',{has:(...rights)=>rights.every(r=>r==='cards.view')}),/Større historikvisning/);
 for(const version of ['1.16.0-beta.3','1.16.0-beta.10','1.16.0']){
  const danish=news.render(version,{has:all}),english=news.render(version,{lang:'en',has:all});
  assert.match(danish,/Søg efter specifik forkynder/);

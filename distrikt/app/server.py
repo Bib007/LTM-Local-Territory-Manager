@@ -44,7 +44,7 @@ from update_notice import UpdateChecker
 from connection_backup import export as export_connections,restore as restore_connections
 
 APP=app_dir()
-VERSION='1.16.1-beta.2'
+VERSION='1.16.1-beta.3'
 # Preview installers can share a version number. Do not reuse an older
 # server after any shipped application-code or UI change.
 IMPORT_BUILD=desktop_build_id(APP) if '-beta.' in VERSION else None
@@ -366,7 +366,9 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                 return self.send(result)
             if path=='/api/profiles/journey':
                 from user_journey import entries
-                result=entries(self.server.store,self.profile_user,q.get('actor',[''])[0])
+                with self.server.accounts.lock:
+                    logins=[(actor,at) for _,_,actor,kind,at in self.server.accounts.presence_events if kind=='login']
+                result=entries(self.server.store,self.profile_user,q.get('actor',[''])[0],login_events=logins)
                 result['actors']=self.server.profiles.authors(result['actors'])
                 return self.send(result,headers={'Cache-Control':'no-store'})
             if path=='/api/map':
