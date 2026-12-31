@@ -1,5 +1,14 @@
 # Changelog (English and original historical notes)
 
+## 1.16.1 · 2026-12-31
+
+- **Daily use and tasks:** Queue several territory assignments and continue while they save. Record a completion and keep the territory assigned. Scheduled tasks become open on their due date, and tasks can link directly to the relevant action.
+- **Home:** See the congregation name, the next two shifts and a multi-year history with zoom, monthly details, average time on loan and scheduled circuit overseer visits. Roles can grant access to the service-year overview or expanded statistics.
+- **Territory cards and do-not-call records:** Find available card numbers, use consistent street labels and get clearer help with reprinting card backs. Preview splits, adjust boundaries and house assignments, and choose new numbers while keeping history on the selected card.
+- **Settings and users:** Settings are grouped by task. The user journey shows recent actions first and the sign-in at the bottom of each group. Roles can grant access to full data backups. People on duty can request cover for their own shift, and multiple shifts can be saved together.
+- **Google Drive and readable archive:** Drive sharing is off by default and can be enabled in Connections. The readable archive also includes separate PNG files for offline use.
+- **Home Assistant and PDF:** App information and the default changelog are in English, with a link to the Danish notes. The bundled PDF reader has been updated.
+
 ## 1.16.1-beta.4 · 2026-12-31
 
 - Select a month in the multi-year history chart to open its details below the graph. The selection stays open while scrolling and zooming until you select the same month again or choose another.
