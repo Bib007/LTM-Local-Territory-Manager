@@ -69,6 +69,7 @@ document.addEventListener('change',e=>{if(e.target.id!=='usageStatsFilter')retur
 const UserJourney={
  lastView:null,
  labels:{
+  login:'Loggede ind',
   daily:'Åbnede Daglig brug',territories:'Åbnede Distriktskort',map:'Åbnede Kortoversigt',
   card:'Åbnede et distriktskort',card_history:'Så historik for et distriktskort',
   reports:'Åbnede Rapporter og historik',report_history:'Så rapporthistorik',
@@ -77,6 +78,27 @@ const UserJourney={
   recap_detail:'Åbnede en ændring i Sket siden sidst',recap_loan:'Så en udlånsændring i Sket siden sidst',
   recap_card:'Så en kortændring i Sket siden sidst',recap_ib:'Så en IB-ændring i Sket siden sidst',
   'loan.issue':'Udleverede kort','loan.finish':'Afleverede kort','loan.keep':'Registrerede gennemgang og beholdt kortet',
+ },
+ appearance(event){
+  if(event==='login')return ['login','↪'];
+  if(event.startsWith('loan.'))return ['loan','⇄'];
+  if(event.startsWith('report'))return ['report','▥'];
+  if(event.startsWith('recap'))return ['recap','◷'];
+  return ['view','▤'];
+ },
+ loginGroups(items){
+  const recent=new Map(),groups=[];
+  for(const item of [...items].reverse()){
+   let group=recent.get(item.actor_id);
+   if(!group||item.event==='login'){
+    group={actor:item.actor_id,login:item.event==='login'?item:null,items:[],last:item.at};
+    recent.set(item.actor_id,group);
+    groups.push(group);
+   }
+   if(item.event!=='login')group.items.unshift(item);
+   group.last=item.at;
+  }
+  return groups.sort((a,b)=>b.last.localeCompare(a.last));
  },
  record(event,targetId){
   if(!state?.profile?.journey_available)return;
@@ -114,7 +136,11 @@ const UserJourney={
    select.innerHTML='<option value="">'+esc(I18n.text('Alle brugere'))+'</option>'+actors.map(([id,name])=>`<option value="${esc(id)}">${esc(name)}</option>`).join('');
    select.value=actor;
    const time=new Intl.DateTimeFormat(I18n.language()==='en'?'en-GB':'da-DK',{dateStyle:'medium',timeStyle:'short'});
-   out.innerHTML=data.items.length?'<ol class="journeyTimeline">'+data.items.map(item=>`<li><time datetime="${esc(item.at)}">${esc(time.format(new Date(item.at)))}</time><div><strong>${esc(names.get(item.actor_id)||I18n.text('Tidligere bruger'))}</strong><br>${ui(this.labels[item.event])}${item.cards?.length?' · '+esc(item.cards.join(', ')):''}${item.detail_at?`<small class="journeyDetail">${ui('Ændring fra {date}',{date:time.format(new Date(item.detail_at))})}</small>`:''}</div></li>`).join('')+'</ol>':`<p>${ui('Ingen handlinger i perioden.')}</p>`;
+   const row=item=>{
+    const [style,icon]=this.appearance(item.event);
+    return `<li data-journey-kind="${style}"><time datetime="${esc(item.at)}">${esc(time.format(new Date(item.at)))}</time><div class="journeyEvent"><span class="journeyIcon" aria-hidden="true">${icon}</span><div><strong>${esc(names.get(item.actor_id)||I18n.text('Tidligere bruger'))}</strong><br>${ui(this.labels[item.event])}${item.cards?.length?' · '+esc(item.cards.join(', ')):''}${item.detail_at?`<small class="journeyDetail">${ui('Ændring fra {date}',{date:time.format(new Date(item.detail_at))})}</small>`:''}</div></div></li>`;
+   };
+   out.innerHTML=data.items.length?this.loginGroups(data.items).map(group=>`<ol class="journeyTimeline" aria-label="${esc(names.get(group.actor)||I18n.text('Tidligere bruger'))}">${group.login?row(group.login):''}${group.items.map(row).join('')}</ol>`).join(''):`<p>${ui('Ingen handlinger i perioden.')}</p>`;
   }catch(error){if(current())I18n.errorContent(out,error);}
  },
 };

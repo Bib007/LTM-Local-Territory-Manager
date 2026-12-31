@@ -69,14 +69,16 @@ def record(store, user, data):
             (SELECT id FROM notes.user_journey ORDER BY id DESC LIMIT 1 OFFSET ?)""", (LIMIT,))
 
 
-def entries(store, user, actor=''):
+def entries(store, user, actor='', *, login_events=()):
     if user is None:
         raise PermissionError()
     require(user['permissions'], ('settings.manage', 'activity.view'))
     if len(actor) > 100:
         raise ValueError('Vælg en gyldig bruger.')
     rights = set(user['permissions'])
-    cutoff = (datetime.now(timezone.utc) - WINDOW).isoformat()
+    now = datetime.now(timezone.utc)
+    window_start = now - WINDOW
+    cutoff = window_start.isoformat()
     with store.lock:
         actors = {row[0] for row in store.db.execute(
             "SELECT DISTINCT actor FROM notes.user_journey WHERE at >= ?", (cutoff,))}
@@ -115,5 +117,12 @@ def entries(store, user, actor=''):
                 result.append({'actor_id': audit['actor_id'], 'at': audit['at'],
                                'event': 'loan.keep' if kept else audit['action'],
                                'cards': audit.get('cards', [])})
-        return {'items': sorted(result, key=lambda row: row['at'], reverse=True)[:200],
-                'actors': [{'actor_id': ident} for ident in sorted(actors)]}
+    for ident, milliseconds in login_events:
+        if not window_start.timestamp()*1000 <= milliseconds <= now.timestamp()*1000:
+            continue
+        actors.add(ident)
+        if not actor or actor == ident:
+            result.append({'actor_id': ident, 'at': datetime.fromtimestamp(milliseconds/1000, timezone.utc).isoformat(),
+                           'event': 'login'})
+    return {'items': sorted(result, key=lambda row: row['at'], reverse=True)[:200],
+            'actors': [{'actor_id': ident} for ident in sorted(actors)]}

@@ -774,8 +774,10 @@ class ProfilesIntegrationTests(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as denied:self.value(url,session=reader)
         self.assertEqual(denied.exception.code,403)
         data=self.value(url+'?actor='+actor,session=self.admin)
-        self.assertEqual([(i['event'],i['actor_id'],i['cards']) for i in data['items']],[('card',actor,['F101'])])
-        self.assertEqual(data['actors'],[{'actor_id':actor,'actor_name':'Fiktiv bruger'}])
+        self.assertEqual([(i['event'],i['actor_id'],i.get('cards')) for i in data['items']],
+                         [('card',actor,['F101']),('login',actor,None)])
+        self.assertIn({'actor_id':actor,'actor_name':'Fiktiv bruger'},data['actors'])
+        self.assertEqual({i['actor_name'] for i in data['actors']},{'Fiktiv bruger','Fiktiv admin'})
         with zipfile.ZipFile(io.BytesIO(snapshot(self.store,'fixture'))) as archive:
             notes=archive.read('kortnoter.sqlite3')
             self.assertNotIn(b'user_journey',notes)

@@ -554,7 +554,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
  },
  visitIsUpcoming(v){return v.date>state.today||v.date===state.today&&!!v.scheduled;},
  visitLabel(v){return this.visitIsUpcoming(v)?'Planlagt KTM-besøg':'Tidligere KTM-besøg';},
- visitMarkers(months,step,left=55,print=false,start,end,right=642,showDate=false){
+ visitMarkers(months,step,left=55,print=false,start,end,right=642,showDate=false,baseline=211){
   const visits=this.chartVisits(months,start,end),past=visits.filter(v=>!this.visitIsUpcoming(v)),last=past.at(-1),previous=past.at(-2),next=visits.find(v=>this.visitIsUpcoming(v));
   const tx=key=>esc(print?key:I18n.text(key));
   const markerX=(v,d)=>left+(months.findIndex(m=>m.key===v.date.slice(0,7))+(d.getUTCDate()-.5)/new Date(Date.UTC(d.getUTCFullYear(),d.getUTCMonth()+1,0)).getUTCDate())*step;
@@ -566,7 +566,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
    const label=tx(v===last?'Sidste KTM besøg':v===next?'Næste KTM-besøg':future?'Planlagt KTM-besøg':v===previous?'Forrige KTM-besøg':'Tidligere KTM-besøg');
    const textX=Math.min(right,Math.max(showDate?88:112,x)),free=labels.findIndex(previous=>previous===null||textX-previous>(showDate?170:130)),row=free===-1?labels.length-1:free;
    if(free!==-1)labels[free]=textX;
-   return `<g data-ktm-marker="${future?'scheduled':'previous'}"><title>${label} · ${fmt(v.date)}</title><line x1="${x}" y1="51" x2="${x}" y2="211" stroke="${color}" stroke-width="2" ${future?'stroke-dasharray="5 4"':''}/><path d="M${x-4} 53L${x} 46L${x+4} 53" fill="none" stroke="${color}" stroke-width="2"/>${free!==-1||v===last||v===next?`<text x="${textX}" y="${13+row*13}" text-anchor="middle" fill="currentColor" font-size="10">${label}${showDate?' · '+fmt(v.date):''}</text>`:''}</g>`;
+   return `<g data-ktm-marker="${future?'scheduled':'previous'}"><title>${label} · ${fmt(v.date)}</title><line x1="${x}" y1="51" x2="${x}" y2="${baseline}" stroke="${color}" stroke-width="2" ${future?'stroke-dasharray="5 4"':''}/><path d="M${x-4} 53L${x} 46L${x+4} 53" fill="none" stroke="${color}" stroke-width="2"/>${free!==-1||v===last||v===next?`<text x="${textX}" y="${13+row*13}" text-anchor="middle" fill="currentColor" font-size="10">${label}${showDate?' · '+fmt(v.date):''}</text>`:''}</g>`;
   }).join('');
  },
  visitDates(months,print=false,start,end){
@@ -628,30 +628,45 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
  historyTrendMonths(years){
   const current=new Date(state.today+'T12:00:00Z');
   const first=new Date(Date.UTC(current.getUTCFullYear(),current.getUTCMonth()-years*12+1,1));
-  const last=new Date(Date.UTC(current.getUTCFullYear(),current.getUTCMonth()+1,0));
-  const start=first.toISOString().slice(0,10),end=last.toISOString().slice(0,10),counts=new Map();
-  for(const entry of state.completions){
-   if(entry.date<start||!this.reportDay(entry.date))continue;
+  const next=(state.visits||[]).filter(v=>this.visitIsUpcoming(v)&&this.reportDay(v.date,'9999-12-31')).sort((a,b)=>cmp(a.date,b.date))[0];
+  const last=new Date((next?.date||state.today)+'T12:00:00Z');
+  const start=first.toISOString().slice(0,10),end=next?.date||state.today,counts=new Map(),returns=new Map();
+  for(const entry of state.completions||[]){
+   if(!this.reportDay(entry.date))continue;
    const key=entry.date.slice(0,7);
    counts.set(key,(counts.get(key)||0)+1);
   }
+  for(const loan of state.loans||[]){
+   if(!this.reportDay(loan.returned)||!this.reportDay(loan.assigned)||loan.returned<loan.assigned)continue;
+   const key=loan.returned.slice(0,7),month=returns.get(key)||{days:0,count:0};
+   month.days+=dayDiff(loan.returned,loan.assigned);month.count++;returns.set(key,month);
+  }
   const names=['jan','feb','mar','apr','maj','jun','jul','aug','sep','okt','nov','dec'];
-  const months=Array.from({length:years*12},(_,index)=>{
+  const length=(last.getUTCFullYear()-first.getUTCFullYear())*12+last.getUTCMonth()-first.getUTCMonth()+1;
+  const months=Array.from({length},(_,index)=>{
    const date=new Date(Date.UTC(first.getUTCFullYear(),first.getUTCMonth()+index,1)),key=date.toISOString().slice(0,7);
-   return {key,label:names[date.getUTCMonth()]+' {year}',year:key.slice(2,4),count:counts.get(key)||0};
+   const future=key>state.today.slice(0,7),previousKey=(date.getUTCFullYear()-1)+key.slice(4),previous=counts.get(previousKey);
+   const count=future?null:counts.get(key)||0,loans=returns.get(key);
+   const comparison=future||key===state.today.slice(0,7)||previous===undefined?'unknown':count>previous?'above':count<previous?'below':'same';
+   return {key,label:names[date.getUTCMonth()]+' {year}',year:key.slice(2,4),count,comparison,average:loans?Math.round(loans.days/loans.count):null};
   });
   return {months,start,end};
  },
  openHistoryTrend(){
+  const comparisons={above:'Flere end samme måned sidste år',below:'Færre end samme måned sidste år',same:'Samme antal som sidste år',unknown:'Ingen sammenligning'};
   const controls=`<div class="historyTrendControls toolbar"><label>${ui('Historikperiode')} <select id="historyTrendYears">${[3,5,10].map(years=>`<option value="${years}">${ui('{count} år',{count:years})}</option>`).join('')}</select></label>
    <div class="actions"><button type="button" data-trend-move="older">${ui('Ældre måneder')}</button><button type="button" data-trend-move="newer">${ui('Nyere måneder')}</button></div>
    <div class="actions"><button type="button" data-trend-zoom="out" ${I18n.attribute('aria','Zoom ud')}>−</button><button type="button" data-trend-zoom="in" ${I18n.attribute('aria','Zoom ind')}>+</button></div></div>`;
   openDialog(`<section class="historyTrend"><h2>${ui('Gennemgange over flere år')}</h2>${controls}
+   <p class="historyTrendLegend">${Object.entries(comparisons).map(([comparison,label])=>`<span data-comparison="${comparison}"><i aria-hidden="true"></i>${ui(label)}</span>`).join('')}</p>
    <div id="historyTrendScroll" tabindex="0" role="region" ${I18n.attribute('aria','Rul gennem historikken')}></div><p class="hint">${ui('Diagrammet viser gemte gennemgange. Ældre historik kan mangle.')}</p><div id="historyTrendData"></div></section>`,I18n.language());
   const years=el('historyTrendYears'),scroll=el('historyTrendScroll'),data=el('historyTrendData');
   const dialog=scroll.closest('.historyTrend'),zoomIn=dialog.querySelector('[data-trend-zoom="in"]'),zoomOut=dialog.querySelector('[data-trend-zoom="out"]');
   const older=dialog.querySelector('[data-trend-move="older"]'),newer=dialog.querySelector('[data-trend-move="newer"]');
   const steps=[36,56,86];
+  const info=m=>m.average===null?I18n.text('Ingen data'):m.average===1?I18n.text('1 dag'):I18n.format('{count} dage',{count:m.average});
+  const monthLabel=m=>I18n.format(m.label,{year:m.year});
+  const countText=m=>m.count??'–';
   let zoom=1,span;
   const controlsState=()=>{
    older.disabled=scroll.scrollLeft<=1;
@@ -662,15 +677,17 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
   const paint=zoomOnly=>{
    if(!zoomOnly)span=this.historyTrendMonths(Number(years.value));
    const step=steps[zoom],{months,start,end}=span,left=18,width=months.length*step+left*2;
-   const max=Math.max(1,...months.map(m=>m.count));
-   scroll.innerHTML=`<svg width="${width}" height="252" viewBox="0 0 ${width} 252" role="img" ${I18n.attribute('aria','Gennemgange pr. måned. Tallene findes også i tabellen nedenfor.')}><line x1="${left}" y1="210" x2="${width-left}" y2="210" stroke="currentColor" opacity=".4"/>
+   const max=Math.max(1,...months.map(m=>m.count||0)),baseline=328;
+   scroll.innerHTML=`<svg width="${width}" height="370" viewBox="0 0 ${width} 370" role="img" ${I18n.attribute('aria','Gennemgange pr. måned. Tallene findes også i tabellen nedenfor.')}><line x1="${left}" y1="${baseline}" x2="${width-left}" y2="${baseline}" stroke="currentColor" opacity=".4"/>
     ${months.map((m,i)=>{
-     const center=left+(i+.5)*step,h=m.count/max*145,bar=Math.min(35,step*.55);
-     return `<g data-trend-month="${m.key}"><rect x="${center-bar/2}" y="${210-h}" width="${bar}" height="${h}" rx="3" fill="var(--link)"/>
-      <text x="${center}" y="${202-h}" class="historyTrendCount">${m.count}</text>
-      <text x="${center}" y="232" class="historyTrendMonth" data-ui="${esc(m.label)}" data-ui-params="${esc(JSON.stringify({year:m.year}))}">${esc(I18n.format(m.label,{year:m.year}))}</text></g>`;
-    }).join('')}${this.visitMarkers(months,step,left,false,start,end,width-left-70,true)}</svg>`;
-   if(!zoomOnly)data.innerHTML=this.visitDates(months,false,start,end)+`<details class="chartData"><summary>${ui('Vis månedstallene som tabel')}</summary><div class="tablewrap"><table><thead><tr><th>${ui('Måned')}</th><th>${ui('Gennemgange')}</th></tr></thead><tbody>${months.map(m=>`<tr><td>${ui(m.label,{year:m.year})}</td><td>${m.count}</td></tr>`).join('')}</tbody></table></div></details>`;
+     const center=left+(i+.5)*step,h=(m.count||0)/max*253,bar=Math.min(35,step*.55);
+     return `<g data-trend-month="${m.key}" data-comparison="${m.comparison}"><title>${esc(monthLabel(m)+' · '+I18n.text('Gennemsnitlig udlånstid')+' · '+info(m)+' · '+I18n.text(comparisons[m.comparison]))}</title>
+      <rect x="${center-step/2}" y="59" width="${step}" height="297" fill="transparent"/>
+      ${m.count===null?'':`<rect class="historyTrendBar" x="${center-bar/2}" y="${baseline-h}" width="${bar}" height="${h}" rx="3"/>`}
+      <text x="${center}" y="${baseline-8-h}" class="historyTrendCount">${countText(m)}</text>
+      <text x="${center}" y="350" class="historyTrendMonth">${esc(monthLabel(m))}</text></g>`;
+    }).join('')}${this.visitMarkers(months,step,left,false,start,end,width-left-70,true,baseline+1)}</svg>`;
+   if(!zoomOnly)data.innerHTML=this.visitDates(months,false,start,end)+`<details class="chartData"><summary>${ui('Vis månedstallene som tabel')}</summary><div class="tablewrap"><table><thead><tr><th>${ui('Måned')}</th><th>${ui('Gennemgange')}</th><th>${ui('Gennemsnitlig udlånstid')}</th><th>${ui('Sammenligning med sidste år')}</th></tr></thead><tbody>${months.map(m=>`<tr><td>${esc(monthLabel(m))}</td><td>${countText(m)}</td><td>${esc(info(m))}</td><td>${ui(comparisons[m.comparison])}</td></tr>`).join('')}</tbody></table></div></details>`;
   };
   const latest=()=>{scroll.scrollLeft=scroll.scrollWidth;controlsState();};
   const move=direction=>{scroll.scrollLeft+=direction*Math.max(steps[zoom],scroll.clientWidth-steps[zoom]);controlsState();};
@@ -1109,8 +1126,7 @@ const Workspace={memory:{},taskFilter:'open',taskOwnerFilter:'all',taskQuery:'',
       ${this.dashboardFact('Åbne opgaver',open,{work:'tasks'})}
     </div>
     ${!total?`<section class="dashboardStart panel"><div><h3>${ui('Begynd med dit første kort')}</h3><p class="hint">${ui('Et kortnummer er nok til at komme i gang. Adresser og grænser kan tilføjes senere.')}</p></div><button class="primary" data-action="new-card">${ui('Tilføj første kortnummer')}</button></section>`:''}
-    ${typeof DeskScheduleUI!=='undefined'?DeskScheduleUI.upcomingPanel():''}
-    <div class="dashboardLower"><section class="panel dashboardTrend">${this.dashboardChart(chart.start,chart.end,chart.mode)}</section>${this.followupsSummary()}</div>
+    <div class="dashboardLower"><section class="panel dashboardTrend">${this.dashboardChart(chart.start,chart.end,chart.mode)}</section><div class="dashboardNext">${typeof DeskScheduleUI!=='undefined'?DeskScheduleUI.upcomingPanel():''}${this.followupsSummary()}</div></div>
     ${this.dashboardStatsActions()}
     <div class="dashboardBelow">${typeof Onboarding!=='undefined'?Onboarding.panel():''}${this.backupReminder()}${this.recurringTasks()}${this.addressTaskPanel(true)}</div>
     ${!state.profile||ProfilesUI.canAction('settings.save')?`<div class="actions"><button type="button" data-work="dashboard-goals"><span aria-hidden="true">✎</span> ${ui('Redigér forside')}</button></div>`:''}

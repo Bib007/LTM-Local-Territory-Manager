@@ -57,6 +57,7 @@ async function checkIssueQueue(page,lang){
  await first.arrived.promise;
  assert.ok((await queue.innerText()).includes(prefix+'1, '+prefix+'2'));
  await open(2,'Fictional next publisher');
+ assert.equal(await page.locator('#dialog [data-save-progress]').count(),0,'The preceding queued issue must not cover the new form');
  const choices=await form.locator('[name=card_id] option').evaluateAll(options=>options.map(option=>option.value));
  assert(!choices.includes(seed[0])&&!choices.includes(seed[1]));
  await send();
