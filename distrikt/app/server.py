@@ -29,7 +29,7 @@ from pdf_export import s13_pdf
 from readable_export import ReadableExport
 from geodata import Downloads
 from access import Access, LOGIN, private_client, write_private
-from portable import Restores, write_snapshot, archive_limit_error, MAX_ARCHIVE, checked_safety_archive, require_store_archive_access
+from portable import Restores, write_snapshot, archive_limit_error, MAX_ARCHIVE, checked_safety_archive, require_store_archive_access, VISIBLE_TASKS, PrivateTasksInBackup
 from sharing import Publications
 from address_source import Datafordeler
 from address_schedule import AddressSchedule
@@ -44,7 +44,7 @@ from update_notice import UpdateChecker
 from connection_backup import export as export_connections,restore as restore_connections
 
 APP=app_dir()
-VERSION='1.16.1'
+VERSION='1.16.2'
 # Preview installers can share a version number. Do not reuse an older
 # server after any shipped application-code or UI change.
 IMPORT_BUILD=desktop_build_id(APP) if '-beta.' in VERSION else None
@@ -379,7 +379,18 @@ class Handler(ProfileRoutes,BaseHTTPRequestHandler):
                 year=int(q.get('year',['0'])[0])
                 if not 2000<=year<=2200:raise ValueError('Ugyldigt tjenesteår.')
                 return self.send(s13_pdf(self.server.store.state(),year,q.get('language',['da'])[0]),'application/pdf')
-            if path=='/api/export/backup':return self.archive_response('Distrikt-sikkerhedskopi.zip',lambda out:write_snapshot(self.server.store,VERSION,out,browser=True,actor_id=(self.profile_user or {}).get('id')))
+            if path=='/api/export/backup':
+                scope=q.get('scope',[''])[0]
+                if scope not in ('',VISIBLE_TASKS):raise ValueError('Ukendt type sikkerhedskopi.')
+                visible=scope==VISIBLE_TASKS
+                filename='Distrikt-delvis-sikkerhedskopi.zip' if visible else 'Distrikt-sikkerhedskopi.zip'
+                actor=(self.profile_user or {}).get('id')
+                try:
+                    return self.archive_response(filename,lambda out:write_snapshot(
+                        self.server.store,VERSION,out,browser=True,actor_id=actor,visible_tasks=visible
+                    ))
+                except PrivateTasksInBackup as error:
+                    return self.send(error_payload(error),status=403)
             if path=='/api/address-source/status':return self.send(self.server.address_source.status())
             if path=='/api/connections/backup':return self.send(export_connections(self.server),headers={'Cache-Control':'no-store'})
             if path=='/api/connections/drive':
