@@ -71,7 +71,7 @@ def snapshot(store,version):
     return out.getvalue()
 
 def write_snapshot(store,version,out,*,browser=False,actor_id=None,visible_tasks=False):
-    if visible_tasks and not browser:raise ValueError('Partial backups require browser access.')
+    if visible_tasks and not browser:raise ValueError('Delvis sikkerhedskopi kræver adgang via browseren.')
     with store.lock, tempfile.TemporaryDirectory() as temp:
         excluded_notes=set()
         if browser:
