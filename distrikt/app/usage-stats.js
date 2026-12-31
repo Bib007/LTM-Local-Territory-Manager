@@ -140,7 +140,7 @@ const UserJourney={
     const [style,icon]=this.appearance(item.event);
     return `<li data-journey-kind="${style}"><time datetime="${esc(item.at)}">${esc(time.format(new Date(item.at)))}</time><div class="journeyEvent"><span class="journeyIcon" aria-hidden="true">${icon}</span><div><strong>${esc(names.get(item.actor_id)||I18n.text('Tidligere bruger'))}</strong><br>${ui(this.labels[item.event])}${item.cards?.length?' · '+esc(item.cards.join(', ')):''}${item.detail_at?`<small class="journeyDetail">${ui('Ændring fra {date}',{date:time.format(new Date(item.detail_at))})}</small>`:''}</div></div></li>`;
    };
-   out.innerHTML=data.items.length?this.loginGroups(data.items).map(group=>`<ol class="journeyTimeline" aria-label="${esc(names.get(group.actor)||I18n.text('Tidligere bruger'))}">${group.login?row(group.login):''}${group.items.map(row).join('')}</ol>`).join(''):`<p>${ui('Ingen handlinger i perioden.')}</p>`;
+   out.innerHTML=data.items.length?this.loginGroups(data.items).map(group=>`<ol class="journeyTimeline" aria-label="${esc(names.get(group.actor)||I18n.text('Tidligere bruger'))}">${group.items.map(row).join('')}${group.login?row(group.login):''}</ol>`).join(''):`<p>${ui('Ingen handlinger i perioden.')}</p>`;
   }catch(error){if(current())I18n.errorContent(out,error);}
  },
 };

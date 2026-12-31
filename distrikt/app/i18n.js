@@ -12,6 +12,7 @@ const I18n={
   "Samme antal som sidste år":"Same count as last year",
   "Ingen sammenligning":"No comparison",
   "Sammenligning med sidste år":"Comparison with last year",
+  "Vælg en måned i grafen for at se detaljer.":"Select a month in the chart to see its details.",
   "Vagt":"Shift",
   "Søg afløser":"Request a substitute",
   "Afløs {name}":"Cover for {name}",

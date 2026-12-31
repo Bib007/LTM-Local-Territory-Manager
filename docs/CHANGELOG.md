@@ -1,5 +1,10 @@
 # Ændringslog
 
+## 1.16.1-beta.4 · 2026-12-31
+
+- Vælg en måned i den flerårige historik for at åbne detaljer under grafen. Valget bliver stående ved rulning og zoom, indtil du vælger måneden igen eller vælger en anden.
+- Brugeres forløb viser de nyeste handlinger øverst og login nederst i hver gruppe.
+
 ## 1.16.1-beta.3 · 2026-12-31
 
 - Forsidens historikdialog har en større graf, en markering frem til næste planlagte KTM-besøg, farver til sammenligning og gennemsnitlig udlånstid pr. måned.
