@@ -1,5 +1,5 @@
 name: Local Territory Manager 1.x Beta
-version: "1.16.1-beta.4"
+version: "1.16.2-beta.1"
 slug: distrikt_beta_1x
 init: false
 description: "Local territory cards, assignments, completions and printing"

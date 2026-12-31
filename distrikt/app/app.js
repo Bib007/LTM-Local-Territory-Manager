@@ -92,7 +92,7 @@ function toast(message){I18n.errorContent(el('toast'),message);el('toast').style
 async function api(path,body){
  // Whole-data replacement, exports and session teardown must follow accepted
  // writes. Their existing modal/preview guards remain responsible for approval.
- if(['/api/restore/apply','/api/beta/reset','/api/connections/restore','/api/export/backup','/api/profiles/backup','/api/logout'].includes(path)){const epoch=WriteGuard.epoch;do{await saveQueue;}while(PendingSaves.count);if(body&&path!=='/api/logout')WriteGuard.assert(epoch);}
+ if(['/api/restore/apply','/api/beta/reset','/api/connections/restore','/api/export/backup','/api/profiles/backup','/api/logout'].includes(path.split('?',1)[0])){const epoch=WriteGuard.epoch;do{await saveQueue;}while(PendingSaves.count);if(body&&path!=='/api/logout')WriteGuard.assert(epoch);}
  if(path==='/api/mutate'&&state?.profile&&!['workflow.undo','restore','recovery.purge'].includes(body?.action)&&!ProfilesUI.canAction(body?.action,body?.data))throw new RequestError('Du har ikke rettighed til denne handling.','rejected',403,'',true);
  const explicitBase=Object.prototype.hasOwnProperty.call(body||{},'profile_snapshot');
  if(path==='/api/mutate'&&state?.profile&&!explicitBase){body={...body,profile_snapshot:ProfilesUI.dialogBase||state.profile.snapshot};}
@@ -1108,6 +1108,7 @@ function backHTML(c,ibItems=null,continuation=false,compact=false){
 function canDownloadBackup(){return !state?.profile||ProfilesUI.canRoute('get','/api/export/backup');}
 function backupDownloadControls(){
  if(!canDownloadBackup())return `<p class="hint">${ui('En administrator kan give din rolle adgang til at oprette og hente fuld databackup sammen med de krævede datarettigheder.')}</p>`;
+ if(state.profile?.backup_requires_private_filter)return `<p class="hint">${ui('Denne sikkerhedskopi udelader private opgaver, du ikke har adgang til, samt deres billeder.')}</p><div class="actions"><button data-action="backup-visible">${ui('Hent delvis sikkerhedskopi')}</button></div>`;
  const picker=canChooseBackupLocation();
  return `<div class="actions"><button data-action="backup">${ui(picker?'Gem sikkerhedskopi som…':'Hent lokal sikkerhedskopi')}</button>${picker?`<button data-action="backup-download">${ui('Hent lokal sikkerhedskopi')}</button>`:''}</div>`;
 }
@@ -1152,10 +1153,15 @@ async function download(path,name,options={}){
  catch(error){if(!handle)throw error;throw Error(I18n.text('Sikkerhedskopien kunne ikke gemmes på den valgte placering. Kontrollér adgang og ledig plads, eller brug almindelig download.'));}
  return true;
 }
-async function backup(chooseLocation=false){
+async function backup(chooseLocation=false,visibleTasks=false){
  if(backup.busy)return false;backup.busy=true;
  const id=Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,12);
  try{
+  if(visibleTasks){
+   const completed=await download('/api/export/backup?scope=visible-tasks',archiveName('Distrikt-delvis-sikkerhedskopi'));
+   if(completed)toast(I18n.text('Download af delvis sikkerhedskopi startet'));
+   return completed;
+  }
   const completed=await download('/api/export/backup',archiveName('Distrikt-sikkerhedskopi'),{chooseLocation,onCreated:()=>mutate('backup.record',{id,status:'created'},{close:false,autosave:true})});
   if(!completed)return false;
   await mutate('backup.record',{id,status:chooseLocation?'file_saved':'download_started'},{close:false,message:I18n.text(chooseLocation?'Sikkerhedskopi gemt i valgt fil':'Backupdownload startet · kontrollér filen i browseren')});
@@ -1295,6 +1301,7 @@ case 'open-data':{const r=await(await api('/api/open-data',{})).json();toast(I18
 case 'logout':await api('/api/logout',{});location.replace('/');break;
 case 'backup':case 'backup-save':await backup(canChooseBackupLocation());break;
 case 'backup-download':await backup();break;
+case 'backup-visible':await backup(false,true);break;
 case 'backup-snooze':await mutate('backup.snooze',{}, {close:false,message:I18n.text('Backuppåmindelse udsat til i morgen')});break;
 case 'cleanup':{const generation=openDialog.generation,cutoff=state.profile?state.history_cleanup_cutoff:(await(await api('/api/data-info')).json()).cutoff;if(!cutoff)break;const count=state.loans.filter(l=>l.returned&&l.returned<cutoff).length+state.completions.filter(e=>e.date<cutoff).length;if(target.isConnected===false||openDialog.generation!==generation)return;openDialog(`<h2>${ui('Ryd historik før {date}?',{date:fmt(cutoff)})}</h2><p>${ui('{count} afsluttede udlån / gennemgange fjernes. Aktive udlån, nyere registreringer, IB, forkyndere og KTM-besøg beholdes.',{count})}</p><p class="hint">${ui("Seneste kendte gennemgang på kortet bevares. Gendannelse ved fejl er mulig i 48 timer.")}</p><div class="actions"><button class="danger" data-action="confirm-cleanup">${ui("Fjern den gamle historik")}</button><button data-action="close">${ui("Annuller")}</button></div>`);break;}
 case 'confirm-cleanup':await mutate('history.cleanup',{},{message:I18n.text("Gammel historik fjernet · 48 timers gendannelse ved fejl")});break;
