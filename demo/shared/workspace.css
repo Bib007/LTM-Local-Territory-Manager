@@ -739,5 +739,20 @@ html[data-theme=light] .recap{--recap-in:#216346}
 .issueQueuePanel .actions{gap:6px;margin:0}
 .issueQueuePanel small{color:var(--muted)}
 
+.splitHeading{display:flex;align-items:center;gap:.65rem;flex-wrap:wrap;margin-bottom:.6rem}
+.splitHeading h2{margin:0}
+.splitNumberLookup{display:block;margin:.35rem 0 .65rem}
+#splitFreeNumbersDialog{width:min(36rem,calc(100% - 2rem));max-height:80vh}
 .freeNumberRanges{list-style:none;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,8rem),1fr));gap:.5rem}
 .freeNumberRanges li{padding:.35rem .55rem;border:1px solid var(--line);border-radius:.5rem;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+
+/* Keep the local help control visible without making the mobile header wider. */
+.helpSearchOpen{flex:none;display:inline-flex;align-items:center;gap:.45em;padding:6px 9px;border-color:var(--accent);white-space:nowrap;font-size:13px}
+.helpSearchOpen>span:first-child{font-weight:bold;border:1px solid currentColor;border-radius:50%;width:1.3em;height:1.3em;text-align:center;line-height:1.17}
+#helpSearchDialog{width:min(590px,calc(100vw - 20px));max-height:85dvh;margin:auto;overflow:auto}
+#helpSearchDialog [type=search]{width:100%;margin:.3rem 0 .45rem}
+#helpSearchResults details{border:1px solid var(--line);border-radius:8px;margin:.45rem 0;padding:.6rem .75rem}
+#helpSearchResults summary{cursor:pointer;font-weight:bold}
+#helpSearchResults ol{padding-inline-start:1.5rem}
+#helpSearchResults li + li{margin-top:.4rem}
+@media(max-width:750px){.helpSearchOpen{gap:.22em;padding:4px 6px;font-size:11px}}

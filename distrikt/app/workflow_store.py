@@ -434,5 +434,5 @@ class WorkflowStore:
             if i['card_id'] in ids and (mode=='merge' or ib_destinations.get(i['id'])==0):i['card_id']=ident;self.put('ib',i)
         if mode=='merge':
             for n in notes:n['card_id']=ident;self.put('notes',n)
-        self.put('notes',{'id':uuid.uuid4().hex,'card_id':ident,'date':now()[:10],'created':now(),'text':'Kontrollér den foreslåede grænse og genprint efter '+('opdeling' if mode=='split' else 'sammenlægning')+'. Historik: kort '+', '.join(c['number'] for c in cards)+'.','task':True,'resolved':False})
+            self.put('notes',{'id':uuid.uuid4().hex,'card_id':ident,'date':now()[:10],'created':now(),'text':'Kontrollér den foreslåede grænse og genprint efter sammenlægning. Historik: kort '+', '.join(c['number'] for c in cards)+'.','task':True,'resolved':False})
         return {'id':ident,'count':len(chosen)}

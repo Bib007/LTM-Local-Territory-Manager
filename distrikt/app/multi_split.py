@@ -5,7 +5,6 @@ explicit number and settings. Existing polygon geometry is partitioned once;
 infeasible requests are rejected rather than approximated with independent hulls.
 """
 import re
-import uuid
 from admin_store import signature
 from geography import valid_polygon, street_rows
 from territory_partition import MAX_EXACT_PARTS, partition_exact, area, contained, overlaps, split_map_context, split_contains
@@ -13,7 +12,7 @@ from territory_numbers import split_retained_number
 
 
 def restructure_many(store, action, data):
-    from store import clean_text, now
+    from store import clean_text
     ids=data.get('ids')
     raw=data.get('new_cards')
     plan_only=data.get('plan_only') is True and action=='card.restructure.preview'
@@ -99,7 +98,6 @@ def restructure_many(store, action, data):
     if data.get('expected')!=expected or data.get('confirm')!='ÆNDR KORT':
         raise ValueError('Kontrollér forhåndsvisningen og skriv ÆNDR KORT for at bekræfte.')
     card_ids=[]
-    stamp=now()
     created=[]
     for i,part in enumerate(parts):
         if i:
@@ -112,7 +110,6 @@ def restructure_many(store, action, data):
         store.put('cards',card)
         if i:store.copy_split_completions(source,card['id'],completions)
         card_ids.append(card['id'])
-        store.put('notes',{'id':uuid.uuid4().hex,'card_id':card['id'],'date':stamp[:10],'created':stamp,'text':'Kontrollér den foreslåede grænse og genprint efter opdeling. Historik: kort '+source['number']+'.','task':True,'resolved':False})
     for item in ib:
         region=ib_destinations.get(item['id'])
         if item.get('card_id')==source['id'] and region is not None and region!=0:
