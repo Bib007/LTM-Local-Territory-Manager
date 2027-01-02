@@ -1,5 +1,11 @@
 # Ændringslog
 
+## Ikke udgivet
+
+- Ved kortopdeling bevares printpåmindelsen, uden at der også oprettes en opgave.
+- Find ledige kortnumre øverst i Opdelingsforslag eller ved nummerfeltet uden at miste indtastninger. Distriktsnavn og distriktsnummer er tydeligt adskilt.
+- Søg i lokale trin-for-trin-guider fra toppen af LTM, bl.a. hvordan du ændrer perioden for statistikker på forsiden.
+
 ## 1.16.2-beta.1 · 2026-12-31
 
 - Brugere med backupretten kan hente en delvis sikkerhedskopi, når private opgaver spærrer for en fuld backup. ZIP-filen udelader private opgaver uden adgang og deres billeder. Import stopper, hvis den ville fjerne private opgaver, som mangler i filen.

@@ -167,6 +167,10 @@ class WorkspaceTests(unittest.TestCase):
   self.assertEqual(result['kind'],'Land');self.assertEqual(result['internal_number'],'T002');self.assertEqual(result['map_color'],'#123456');self.assertTrue(result['planned'])
   self.assertEqual(result['geo_polygon'],preview['polygons'][0])
   self.assertEqual(self.s.get('cards',c)['geo_polygon'],preview['polygons'][1])
+  for ident in (c,new):
+   updated=self.s.get('cards',ident)
+   self.assertTrue(updated['front_revision'] and updated['back_revision'])
+  self.assertFalse(any(n.get('task') for n in self.s.all('notes')))
  def test_manual_split_preview_exact_membership_and_stale_line(self):
   from territory_partition import overlaps
   c,records=self.geo_card()
@@ -242,6 +246,8 @@ class WorkspaceTests(unittest.TestCase):
   self.assertEqual(len(self.s.all('cards')),1)
   result=self.s.mutate('card.restructure.apply',dict(payload,expected=preview['expected'],confirm='ÆNDR KORT'))
   self.assertEqual(len(result['ids']),2);self.assertEqual(len(self.s.all('cards')),3)
+  self.assertTrue(all(c['front_revision'] and c['back_revision'] for c in self.s.all('cards')))
+  self.assertFalse(any(n.get('task') for n in self.s.all('notes')))
   self.assertEqual({e['card_id'] for e in self.s.all('completions')},{c,*result['ids']})
   self.assertTrue(all(self.s.get('cards',i)['last_completed']=='2026-01-01' for i in result['ids']))
   for part in preview['parts']:

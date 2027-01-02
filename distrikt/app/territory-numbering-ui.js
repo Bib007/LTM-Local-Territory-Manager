@@ -7,20 +7,41 @@ const TerritoryNumbersUI = {
  options(items, value, label) {
    return items.map(item=>`<option value="${esc(item[value])}">${esc(item[label])}</option>`).join('');
  },
- async freeNumbers() {
+ freeNumbersContent() {
+   return `<h2 id="freeCardNumbersTitle">${ui('Ledige kortnumre')}</h2><p class="hint">${ui('Listen dækker offentlige heltalsnumre fra 1 til det højeste. Aktive, arkiverede og gendannelige kort reserverer deres numre. Numre med bogstaver indgår ikke.')}</p><div id="freeCardNumbers" aria-live="polite">${ui('Henter ledige kortnumre…')}</div>`;
+ },
+ async freeNumbers(trigger) {
    if(!ProfilesUI.has('cards.view'))return;
-   openDialog(`<h2>${ui('Ledige kortnumre')}</h2><p class="hint">${ui('Listen dækker offentlige heltalsnumre fra 1 til det højeste. Aktive, arkiverede og gendannelige kort reserverer deres numre. Numre med bogstaver indgår ikke.')}</p><div id="freeCardNumbers" aria-live="polite">${ui('Henter ledige kortnumre…')}</div>`,I18n.language());
-   const results=el('freeCardNumbers');
+   const owner=el('dialog');
+   if(trigger){
+     if(!owner.open||!owner.contains(trigger)||el('splitFreeNumbersDialog'))return;
+     const popup=document.createElement('dialog');
+     popup.id='splitFreeNumbersDialog';
+     popup.lang=I18n.language();
+     popup.setAttribute('aria-labelledby','freeCardNumbersTitle');
+     popup.innerHTML=this.freeNumbersContent()+`<div class="actions"><button type="button" autofocus>${ui('Luk')}</button></div>`;
+     popup.querySelector('button').addEventListener('click',()=>popup.close());
+     popup.addEventListener('keydown',event=>event.stopPropagation());
+     popup.addEventListener('cancel',event=>event.stopPropagation());
+     popup.addEventListener('close',()=>{popup.remove();if(owner.open&&trigger.isConnected)trigger.focus({preventScroll:true});},{once:true});
+     owner.append(popup);
+     popup.showModal();
+     return this.loadFreeNumbers(popup.querySelector('#freeCardNumbers'),popup);
+   }
+   openDialog(this.freeNumbersContent(),I18n.language());
+   return this.loadFreeNumbers(el('freeCardNumbers'),owner);
+ },
+ async loadFreeNumbers(results,dialog) {
    if(!results)return;
    try {
      const {last,count,ranges}=await(await api('/api/cards/free-numbers')).json();
-     if(!results.isConnected||!el('dialog').open)return;
+     if(!results.isConnected||!dialog.open)return;
      if(last==='0'){results.innerHTML=`<p>${ui('Der er endnu ingen kort med et positivt heltalsnummer.')}</p>`;return;}
      const total=new Intl.NumberFormat(I18n.language()).format(BigInt(count));
      results.innerHTML=`<p>${ui('{count} ledige numre fra 1 til {last}',{count:total,last})}</p>`
        +(ranges.length?`<ul class="freeNumberRanges">${ranges.map(([first,end])=>`<li>${esc(first)}${first===end?'':'–'+esc(end)}</li>`).join('')}</ul>`:'');
    } catch(error) {
-     if(results.isConnected&&el('dialog').open)I18n.errorContent(results,error);
+     if(results.isConnected&&dialog.open)I18n.errorContent(results,error);
    }
  },
  start() {
@@ -111,6 +132,7 @@ document.addEventListener('click',async e=>{
  try{
    if(target.dataset.numbering==='start')TerritoryNumbersUI.start();
    else if(target.dataset.numbering==='free')await TerritoryNumbersUI.freeNumbers();
+   else if(target.dataset.numbering==='free-split')await TerritoryNumbersUI.freeNumbers(target);
    else if(target.dataset.numbering==='scheme')TerritoryNumbersUI.scheme();
    else if(target.dataset.numbering==='undo')await TerritoryNumbersUI.undo();
    else if(target.dataset.numbering==='apply')await TerritoryNumbersUI.apply();

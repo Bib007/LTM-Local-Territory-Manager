@@ -2,6 +2,12 @@
 
 [Dansk / Danish changelog](CHANGELOG.da.md)
 
+## Unreleased
+
+- Splitting a territory keeps the print reminder without creating a duplicate task.
+- Find unused territory numbers from Split Suggestions or beside a number field without losing your edits. Name and number fields have distinct labels.
+- Open searchable, local help from the top of LTM to find step-by-step guides, including how to change the home statistics period.
+
 ## 1.16.2-beta.1 · 2026-12-31
 
 - Users with backup permission can download a partial backup when private tasks block a full backup. The ZIP file omits private tasks they cannot access and their images. Import stops if it would remove private tasks missing from the file.
